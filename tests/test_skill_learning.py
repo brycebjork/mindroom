@@ -30,9 +30,11 @@ from mindroom.config.agent import AgentConfig, AgentPrivateConfig
 from mindroom.config.approval import ApprovalRuleConfig, ToolApprovalConfig
 from mindroom.config.main import Config
 from mindroom.config.models import ModelConfig
+from mindroom.config.runtime import validate_config_with_runtime
 from mindroom.constants import TURN_INTENT_RUN_METADATA_KEY, resolve_runtime_paths
 from mindroom.custom_tools.dynamic_tools import DynamicToolsToolkit
 from mindroom.custom_tools.skill_manage import SkillManageTools
+from mindroom.llm.media import Audio
 from mindroom.llm.messages import Message
 from mindroom.llm.provider import (
     Capabilities,
@@ -1899,7 +1901,7 @@ def test_auto_injected_skill_manage_deferral_rules(tmp_path: Path) -> None:
         raw = config.model_dump(mode="python")
         if plugins:
             raw["plugins"] = plugins
-        config = bind_runtime_paths(Config.validate_with_runtime(raw, paths), paths)
+        config = bind_runtime_paths(validate_config_with_runtime(raw, paths), paths)
         provider = _model()
         if native_tool_search:
             provider.capabilities = Capabilities(native_tool_search=True)
@@ -2107,6 +2109,43 @@ async def test_the_review_replays_the_stored_conversation_when_it_cannot_fork(
     assert len(replay.requests) == 1
     assert "<conversation>" in replay.requests[0][-1]
     assert "tests passed" in replay.requests[0][-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["cold", "route disabled", "override disabled", "rewritten", "answered audio"])
+async def test_skill_review_replays_when_cache_reuse_is_not_proven(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> None:
+    """The review sends a small digest instead of writing another copy of the whole conversation."""
+    config, paths = _learning_agent_with_a_skill(tmp_path)
+    primary = _model()
+    if reason == "route disabled":
+        primary.capabilities = replace(primary.capabilities, prompt_cache=None)
+    settings = replace(
+        EMPTY_REQUEST,
+        overrides=replace(EMPTY_REQUEST.overrides, prompt_cache=reason != "override disabled"),
+    )
+    capture = SkillReviewCapture()
+    await _answer(primary, capture, _agent_tools(config, paths, []), settings=settings)
+    captured = capture.latest
+    assert captured is not None
+    answer = captured.request.messages[-1]
+    if reason == "cold":
+        answer.created_at -= 360
+    elif reason == "rewritten":
+        answer.meta = replace(answer.meta, attempt_rewritten=True)
+    elif reason == "answered audio":
+        *prefix, prompt, answer = captured.request.messages
+        voice = replace(prompt, audio=[Audio(content=b"RIFF", format="wav")])
+        captured = _with_final_request_messages(captured, [*prefix, voice, answer])
+    replay = _model()
+    install_model_providers(monkeypatch, {"default": replay})
+    await _review(config, paths, captured=captured)
+    assert len(primary.requests) == 1
+    assert len(replay.requests) == 1
+    assert "<conversation>" in replay.requests[0][-1]
 
 
 @pytest.mark.asyncio

@@ -1037,7 +1037,8 @@ async def test_a_shell_call_runs_in_the_worker_it_names(
         async with execution_resources(response=True):
             normal = await shell("echo hi")
             first = await shell("echo hi", worker="e2e-0", resource_profile="large")
-            again = await shell(args="echo hi", worker="e2e-0")
+            # The fourth positional argument still names a worker, not the newly added workdir.
+            again = await shell("echo hi", 100, 30, "e2e-0")
             named_endpoint = backend.workers[backend.specs[-1].worker_key].endpoint
 
     assert (normal, first, again) == (
@@ -1051,8 +1052,9 @@ async def test_a_shell_call_runs_in_the_worker_it_names(
     assert pinned_worker_state_scope_key(named_spec.worker_key) == target.worker_key
     assert (named_spec.state_scope_worker_key, named_spec.resource_profile) == (target.worker_key, "large")
     # Each request goes to its own worker and names that worker's key, with the agent's own scope and identity.
-    (normal_url, normal_post), (named_url, named_post), _ = posts
-    assert normal_url != named_url == named_endpoint
+    (normal_url, normal_post), (named_url, named_post), (again_url, again_post) = posts
+    assert normal_url != named_url == again_url == named_endpoint
+    assert again_post["args"] == ["echo hi", 100, 30, "e2e-0"]
     assert (named_post["worker_key"], named_post["worker_scope"]) == (named_spec.worker_key, "user_agent")
     assert named_post["execution_identity"] == normal_post["execution_identity"]
     assert await _retired(backend) == [named_spec.worker_key]
@@ -1386,7 +1388,7 @@ def test_the_shell_offers_named_workers_only_to_an_agent_that_may_run_them(
 
     offered = set(function.parameters["properties"])
     assert ({"worker", "resource_profile", "sandbox", "mount_dir", "mount_read_only"} <= offered) is enabled
-    assert {"args", "tail", "timeout"} <= offered
+    assert {"args", "tail", "timeout", "workdir"} <= offered
     assert ("mindroom-agent workers run" in (function.description or "")) is enabled
 
 
@@ -1736,6 +1738,36 @@ async def test_named_workers_a_restart_left_behind_count_until_the_first_mainten
 
 
 @pytest.mark.asyncio
+async def test_unsandboxed_named_worker_keeps_agent_keys(
+    runtime_paths: RuntimePaths,
+    backend: _FakeBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Naming a worker without enabling sandbox mode does not strip Agent Keys."""
+    from mindroom.egress_broker import service as egress_service  # noqa: PLC0415
+
+    monkeypatch.setattr(sandbox_proxy_module, "egress_broker_enabled", lambda _paths: True)
+    monkeypatch.setattr(sandbox_proxy_module, "egress_agent_scope", lambda _cfg, _name, _paths: "user_agent")
+    monkeypatch.setattr(
+        egress_service,
+        "execution_env_for_worker",
+        lambda *_args, **_kwargs: {"HTTPS_PROXY": "http://broker", "BROKER_KEY": "placeholder"},
+    )
+    posts = _route_through(monkeypatch, backend)
+    shell, _ = _shell(runtime_paths)
+
+    with tool_runtime_context(_tool_context(runtime_paths)):
+        async with execution_resources(response=True):
+            await shell("echo plain", worker="plain")
+
+    ((_, request),) = posts
+    assert pinned_worker_kind(request["worker_key"]) == "named"
+    assert request["sandbox"] is False
+    assert request["execution_env"]["HTTPS_PROXY"] == "http://broker"
+    assert request["execution_env"]["BROKER_KEY"] == "placeholder"
+
+
+@pytest.mark.asyncio
 async def test_sandboxed_shell_proxy_strips_all_trust_surfaces_including_followups(
     tmp_path: Path,
     backend: _FakeBackend,
@@ -1759,7 +1791,7 @@ async def test_sandboxed_shell_proxy_strips_all_trust_surfaces_including_followu
     )
     broker_calls: list[object] = []
     monkeypatch.setattr(sandbox_proxy_module, "egress_broker_enabled", lambda _paths: True)
-    monkeypatch.setattr(sandbox_proxy_module, "egress_agent_scope", lambda _cfg, _name, _paths: "scope-1")
+    monkeypatch.setattr(sandbox_proxy_module, "egress_agent_scope", lambda _cfg, _name, _paths: "user_agent")
     monkeypatch.setattr(
         egress_service,
         "execution_env_for_worker",
@@ -1820,7 +1852,7 @@ async def test_sandboxed_shell_proxy_strips_all_trust_surfaces_including_followu
             ]:
                 with pytest.raises(
                     NamedWorkerError,
-                    match="mindroom_output_path is not supported in a sandboxed named worker",
+                    match="mindroom_output_path is not supported in a sandboxed worker",
                 ):
                     await call_shell("ls", worker=bad_worker, mindroom_output_path="out.txt", **bad_kwargs)
             assert len(backend.specs) == specs_before
@@ -1832,7 +1864,7 @@ async def test_sandboxed_shell_proxy_strips_all_trust_surfaces_including_followu
             # Call 3: follow-up omitting mount_read_only still refuses mindroom_output_path.
             with pytest.raises(
                 NamedWorkerError,
-                match="mindroom_output_path is not supported in a sandboxed named worker",
+                match="mindroom_output_path is not supported in a sandboxed worker",
             ):
                 await call_shell("ls", worker="sbx-dir", mindroom_output_path="out.txt")
 
@@ -1841,11 +1873,11 @@ async def test_sandboxed_shell_proxy_strips_all_trust_surfaces_including_followu
             await call_shell("pwd", worker="sbx-empty")
             with pytest.raises(
                 NamedWorkerError,
-                match="mindroom_output_path is not supported in a sandboxed named worker",
+                match="mindroom_output_path is not supported in a sandboxed worker",
             ):
                 await call_shell("pwd", worker="sbx-empty", mindroom_output_path="out.txt")
 
-    # Agent Keys broker was never invoked for any sandboxed call (still 1 from plain call).
+    # Agent Keys broker was never invoked for any sandboxed call (still 1 from the plain call).
     assert len(broker_calls) == 1
     for idx, expected_base_dir in [
         (1, "agents/code/workspace/scratch/job1"),
@@ -1905,40 +1937,49 @@ async def test_cli_catalog_explains_sandbox_arguments_when_named_workers_hidden(
 
 
 @pytest.mark.asyncio
-async def test_named_worker_mount_dir_fails_fast_when_runtime_class_name_is_set(tmp_path: Path) -> None:
-    """mount_dir fails fast under runtimeClassName (e.g. gVisor), while empty-scratch sandbox=True succeeds."""
+@pytest.mark.parametrize("preserves_inodes", [False, True])
+async def test_named_shell_mount_dir_respects_runtime_class_assertion(
+    tmp_path: Path,
+    backend: _FakeBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    preserves_inodes: bool,
+) -> None:
+    """Named shell calls (including locked follow-ups) respect the opt-in; empty scratch always works."""
+    storage_root = tmp_path / "storage"
+    (storage_root / "agents" / "code" / "workspace" / "scratch" / "job1").mkdir(parents=True)
     runtime_paths = resolve_primary_runtime_paths(
         config_path=tmp_path / "config.yaml",
-        storage_path=tmp_path / "storage",
+        storage_path=storage_root,
         process_env={
             "MINDROOM_WORKER_BACKEND": "kubernetes",
             "MINDROOM_WORKER_CLEANUP_INTERVAL_SECONDS": "30",
-            "MINDROOM_KUBERNETES_WORKER_RUNTIME_CLASS_NAME": "gvisor",
+            "MINDROOM_KUBERNETES_WORKER_RUNTIME_CLASS_NAME": "runc-overhead",
+            "MINDROOM_KUBERNETES_WORKER_RUNTIME_CLASS_PRESERVES_INODES": str(preserves_inodes),
         },
     )
-    with idle_worker_cleanup_owner():
+    posts = _route_through(monkeypatch, backend)
+    shell = get_tool_by_name(
+        "shell",
+        runtime_paths,
+        tools=builtin_tool_registry(),
+        runs_in_worker=True,
+        runtime_config=_CONFIG,
+        worker_target=resolve_worker_target("user_agent", "code", _identity(), private_agent_names=frozenset()),
+    )
+    call_shell = _offered_entrypoint(shell, "run_shell_command")
+    with idle_worker_cleanup_owner(), tool_runtime_context(_tool_context(runtime_paths)):
         async with execution_resources(response=True):
-            with pytest.raises(NamedWorkerError, match=r"runtimeClassName.*gvisor.*sandbox=true without mount_dir"):
-                named_worker_call(
-                    "sbx-dir",
-                    None,
-                    mount_dir="scratch/job1",
-                    agent_name="code",
-                    config=_CONFIG,
-                    runtime_paths=runtime_paths,
-                    turn_id=_TURN,
-                )
-            empty_call = named_worker_call(
-                "sbx-empty",
-                None,
-                sandbox=True,
-                agent_name="code",
-                config=_CONFIG,
-                runtime_paths=runtime_paths,
-                turn_id=_TURN,
-            )
-            assert empty_call is not None
-            assert empty_call.sandbox == WorkerSandboxConfig(mount_dir=None, mount_read_only=False)
+            if preserves_inodes:
+                await call_shell("ls", worker="sbx-dir", mount_dir="scratch/job1")
+                await call_shell("pwd", worker="sbx-dir")
+                assert [body["base_dir"] for _, body in posts] == ["agents/code/workspace/scratch/job1"] * 2
+            else:
+                with pytest.raises(NamedWorkerError, match="runtimeClassPreservesInodes=true"):
+                    await call_shell("ls", worker="sbx-dir", mount_dir="scratch/job1")
+                assert posts == backend.specs == []
+            await call_shell("pwd", worker="sbx-empty", sandbox=True)
+            assert posts[-1][1]["sandbox"] is True
+            assert posts[-1][1]["base_dir"] is None
 
 
 @pytest.mark.asyncio
@@ -2025,7 +2066,7 @@ async def test_sandboxed_writable_mount_dir_rewrites_saved_output_receipt_paths(
             # Explicit mindroom_output_path is refused even on a writable mount_dir follow-up.
             with pytest.raises(
                 NamedWorkerError,
-                match="mindroom_output_path is not supported in a sandboxed named worker",
+                match="mindroom_output_path is not supported in a sandboxed worker",
             ):
                 await call_shell("echo done", worker="sbx-rw", mindroom_output_path="reports/out.txt")
             # Follow-up omitting mount_dir still translates auto-saved receipt paths using the admitted sandbox.

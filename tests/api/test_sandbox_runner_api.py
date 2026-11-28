@@ -50,6 +50,7 @@ from mindroom.api.sandbox_runner_app import app as sandbox_runner_app
 from mindroom.config.agent import AgentConfig, AgentPrivateConfig
 from mindroom.config.authored_overrides import AUTHORED_OVERRIDE_INHERIT
 from mindroom.config.main import Config, ConfigRuntimeValidationError
+from mindroom.config.runtime import validate_config_with_runtime
 from mindroom.constants import (
     resolve_primary_runtime_paths,
     resolve_runtime_paths,
@@ -165,7 +166,7 @@ def _shell_command_output(result: object) -> str:
 def _set_worker_tool_validation_snapshot(monkeypatch: pytest.MonkeyPatch, *tool_names: str) -> None:
     """Set the upstream-authored validation snapshot visible to one worker runtime."""
     runtime_paths = resolve_primary_runtime_paths(process_env=dict(os.environ))
-    config = Config.validate_with_runtime({}, runtime_paths)
+    config = validate_config_with_runtime({}, runtime_paths)
     snapshot = serialize_tool_validation_snapshot(
         config_plugins(config, runtime_paths).tools.validation_snapshot,
     )
@@ -207,7 +208,7 @@ def _set_startup_manifest(
 def test_worker_tool_validation_snapshot_reads_from_startup_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Dedicated workers should load tool validation snapshots from the startup manifest."""
     runtime_paths = resolve_primary_runtime_paths(process_env=dict(os.environ))
-    config = Config.validate_with_runtime({}, runtime_paths)
+    config = validate_config_with_runtime({}, runtime_paths)
     snapshot = serialize_tool_validation_snapshot(
         config_plugins(config, runtime_paths).tools.validation_snapshot,
     )
@@ -7144,7 +7145,7 @@ def test_workspace_env_hook_uses_routed_agent_workspace_without_base_dir(tmp_pat
     config_path = tmp_path / "config.yaml"
     storage_root = tmp_path / "storage"
     runtime_paths = resolve_runtime_paths(config_path=config_path, storage_path=storage_root, process_env={})
-    config = Config.validate_with_runtime(
+    config = validate_config_with_runtime(
         {
             "models": {"default": {"provider": "openai", "id": "gpt-6-astra"}},
             "agents": {
@@ -7190,7 +7191,7 @@ def test_workspace_env_hook_user_agent_routed_request_uses_prepared_private_base
         storage_path=tmp_path / "storage",
         process_env={},
     )
-    config = Config.validate_with_runtime(
+    config = validate_config_with_runtime(
         {
             "models": {"default": {"provider": "openai", "id": "gpt-6-astra"}},
             "agents": {},
@@ -7375,7 +7376,7 @@ def test_workspace_env_hook_subprocess_serializes_overlay_execution_env(
         encoding="utf-8",
     )
     runtime_paths = resolve_runtime_paths(config_path=config_path, storage_path=tmp_path / "storage", process_env={})
-    config = Config.validate_with_runtime({}, runtime_paths)
+    config = validate_config_with_runtime({}, runtime_paths)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_workspace_env_hook(workspace, "export PATH=/hook/bin:$PATH\n")
@@ -7435,7 +7436,7 @@ def test_workspace_env_hook_shell_side_effects_do_not_reach_command(tmp_path: Pa
         encoding="utf-8",
     )
     runtime_paths = resolve_runtime_paths(config_path=config_path, storage_path=tmp_path / "storage", process_env={})
-    config = Config.validate_with_runtime({}, runtime_paths)
+    config = validate_config_with_runtime({}, runtime_paths)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     _write_workspace_env_hook(workspace, "export WORKSPACE_HOOK_TOKEN=hooked\ncd /\n")
@@ -7463,7 +7464,7 @@ def test_workspace_env_hook_skips_non_execution_tools_for_routed_agent(tmp_path:
     config_path = tmp_path / "config.yaml"
     storage_root = tmp_path / "storage"
     runtime_paths = resolve_runtime_paths(config_path=config_path, storage_path=storage_root, process_env={})
-    config = Config.validate_with_runtime(
+    config = validate_config_with_runtime(
         {
             "models": {"default": {"provider": "openai", "id": "gpt-6-astra"}},
             "agents": {
@@ -8811,10 +8812,11 @@ def test_shell_direct_supervised_dispatch_output_files_run_off_loop(
         track_thread(output_files_module._write_atomic, atomic_threads),
     )
 
-    payload_size = output_files_module.DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES + 1024
+    # Cross the generic auto-save threshold without triggering either stream's hard cap.
+    stream_size = output_files_module.DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES // 2 + 512
     with _direct_shell_env(runner_client, monkeypatch, execution_mode) as post_shell:
         auto_saved = post_shell(
-            rf"head -c {payload_size} /dev/zero | tr '\0' 'x'",
+            rf"head -c {stream_size} /dev/zero | tr '\0' 'x'; head -c {stream_size} /dev/zero | tr '\0' 'y' >&2",
             base_dir=str(workspace),
         )
         explicit = post_shell(
@@ -8830,8 +8832,7 @@ def test_shell_direct_supervised_dispatch_output_files_run_off_loop(
     assert receipt["status"] == "saved_to_file"
     assert receipt["auto_saved"] is True
     saved_text = (workspace / cast("str", receipt["path"])).read_text(encoding="utf-8")
-    assert saved_text.endswith("x" * output_files_module.DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES)
-    assert len(saved_text.encode("utf-8")) > output_files_module.DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES
+    assert saved_text == "x" * stream_size + "\nStderr:\n" + "y" * stream_size
 
     assert explicit["ok"] is True, explicit
     assert (workspace / "explicit.txt").read_text(encoding="utf-8") == "explicit-shell-output"

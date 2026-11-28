@@ -145,7 +145,11 @@ from mindroom.teams.spec import TeamMode
 from mindroom.thread_models import set_thread_model_override
 from mindroom.timing import bind_reply_pipeline_timing, timed
 from mindroom.tool_jobs.conversation import unheld_jobs
-from mindroom.tool_jobs.follow_ups import follow_up_envelope, follow_up_jobs, follow_up_key
+from mindroom.tool_jobs.follow_ups import (
+    follow_up_envelope,
+    follow_up_jobs,
+    follow_up_key,
+)
 from mindroom.tool_jobs.runtime import get_background_runtime, saved_jobs
 from mindroom.tool_system.agent_tools import room_turn_offers
 from mindroom.tool_system.context_bound_streams import closing_async_stream
@@ -501,7 +505,7 @@ class ResponseRunner:
     def _set_span_reply_model(self, model_name: str | None) -> None:
         """Record the active model payload on the running span, if any."""
         if model_name is not None and (handle := current_span()) is not None:
-            handle.reply_model = model_payload(self.deps.runtime.config, model_name)
+            handle.set_reply_model(model_payload(self.deps.runtime.config, model_name))
 
     def _agent_placeholder_model_name(
         self,
@@ -897,9 +901,15 @@ class ResponseRunner:
 
     async def _run_job_follow_up(self, event: JournalEvent) -> None:
         """Run the turn a follow-up asks for, then settle a follow-up no reply took."""
-        fate = await self._generate_job_follow_up(
-            self._job_follow_up_request(follow_up_key(event, self.deps.agent_name), event.event_id),
-        )
+        key = follow_up_key(event, self.deps.agent_name)
+        runtime = get_background_runtime(self.deps.runtime_paths)
+        blocker = event.source.get("subagent_update") is True
+        if runtime is not None:
+            active = follow_up_jobs(await runtime.active_blocker_jobs(key))
+            ended = follow_up_jobs(await runtime.ended_jobs(key, include_cancelled=False))
+            # The child can finish before the queued turn runs; then the normal collect prompt applies.
+            blocker = bool(active) and (blocker or not ended)
+        fate = await self._generate_job_follow_up(self._job_follow_up_request(key, event.event_id, blocker=blocker))
         if isinstance(fate, Unclaimed):
             await self.deps.settle_ignored_sources((event.event_id,))
 
@@ -1009,13 +1019,23 @@ class ResponseRunner:
             jobs = follow_up_jobs(await runtime.ended_jobs(key))
             if await unheld_jobs(jobs, replies):
                 return True
+            if await unheld_jobs(follow_up_jobs(await runtime.active_blocker_jobs(key)), replies):
+                return True
         # A follow-up whose own reply a restart cut short answers again, though that reply collected the jobs.
         reply = await replies.for_sources((request.response_envelope.source_event_id,))
         return reply is not None and not reply.terminal
 
-    def _job_follow_up_request(self, key: ConversationKey, follow_up_id: str) -> ResponseRequest:
+    def _job_follow_up_request(
+        self,
+        key: ConversationKey,
+        follow_up_id: str,
+        *,
+        blocker: bool = False,
+    ) -> ResponseRequest:
         """Build the turn that reports a conversation's ended jobs in a new reply; its start note lists the jobs."""
         prompt_name = "BACKGROUND_JOBS_SILENT_FOLLOW_UP_PROMPT" if key.silent else "BACKGROUND_JOBS_FOLLOW_UP_PROMPT"
+        if blocker:
+            prompt_name = "SUBAGENT_UPDATE_FOLLOW_UP_PROMPT"
         prompt = self.deps.runtime.config.get_prompt(prompt_name)
         requester_entity_name = entity_identity_registry(
             self.deps.runtime.config,
@@ -2237,7 +2257,7 @@ class ResponseRunner:
         tool_trace: list[ToolTraceEntry] = []
 
         def note_resolved_model(model_name: str) -> None:
-            handle.reply_model = model_payload(self.deps.runtime.config, model_name)
+            handle.set_reply_model(model_payload(self.deps.runtime.config, model_name))
 
         sinks = TurnSinks(
             turn_recorder=recorder,
@@ -2246,6 +2266,7 @@ class ResponseRunner:
             active_model=lambda: handle.reply_model,
             response_event_id=current_reply_event_id,
             stopped_by_user=current_span_stopped,
+            live_ai_run=handle.ai_run_progress,
         )
 
         def response_stream() -> AsyncIterator[StreamInputChunk]:
@@ -2580,6 +2601,7 @@ class ResponseRunner:
             agent_name=self.deps.agent_name,
             agent_model=resolved_model,
             cheap_model=cheap_model,
+            # The run's stored session is loaded later, after the model is selected.
             idle_seconds=idle_seconds_before_turn(
                 request.thread_history,
                 agent_user_id=self.deps.matrix_full_id,

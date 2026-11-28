@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
@@ -23,12 +24,14 @@ from mindroom.ai_run_metadata import (
     build_ai_run_metadata_content,
     build_prepared_history_metadata_content,
     model_payload,
+    prior_usage_by_run,
     with_prior_usage,
 )
 from mindroom.ai_runtime import EMPTY_RESPONSE_NOTICE
 from mindroom.approval.resume import resume_from_session
 from mindroom.budgets.pricing import model_prices
 from mindroom.config.resolution import memory_backend as agent_memory_backend
+from mindroom.constants import CLAUDE_CODE_PARKED_TTL_SECONDS
 from mindroom.delegation.cost import SubagentCost, receiving_subagent_cost
 from mindroom.delegation.execution import delegation_call_job, drive_delegation_stream
 from mindroom.delegation.lifecycle import (
@@ -59,8 +62,10 @@ from mindroom.hooks import (
 )
 from mindroom.knowledge.utils import resolve_agent_knowledge_access_async
 from mindroom.llm.events import ReasoningDelta, RunFinished, TextDelta, ToolCompleted, ToolProgress, ToolStarted
-from mindroom.llm.messages import Message
+from mindroom.llm.messages import Message, stable_serialize
+from mindroom.llm.prompt_cache import PromptCachePolicy
 from mindroom.llm.request_context import RequestAttribution, bind_llm_request_log_context
+from mindroom.llm.request_identity import cache_routing_digest
 from mindroom.llm.runs import RunRecord, RunStatus
 from mindroom.logging_config import get_logger
 from mindroom.loop_hooks import HookTurn, agent_loop_hooks
@@ -75,6 +80,7 @@ from mindroom.memory import (
 from mindroom.metadata_merge import deep_merge_metadata
 from mindroom.pre_model_preparation import build_agent_off_loop, prepare_prompt_branches
 from mindroom.providers import registry as provider_registry
+from mindroom.providers.names import ROUTE_PROVIDERS
 from mindroom.providers.pipeline.prompt_hold import prompt_hold_path
 from mindroom.redaction import redact_sensitive_text
 from mindroom.response_turn import (
@@ -130,7 +136,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mindroom.agent_loop.build import AgentBuild
-    from mindroom.agent_loop.model_loop import LoopHooks
+    from mindroom.agent_loop.model_loop import LoopHooks, LoopState, TurnProgressHook
     from mindroom.agent_loop.spec import AgentSpec
     from mindroom.approval.resume import ResumeDecisions
     from mindroom.config.main import Config
@@ -145,6 +151,7 @@ if TYPE_CHECKING:
     from mindroom.llm.runs import AnyRunRecord, ToolExecution
     from mindroom.llm.usage import RunMetrics
     from mindroom.media_inputs import MediaInputs
+    from mindroom.reply_ai_run_progress import ReplyAiRunProgress
     from mindroom.response_turn import TurnRunState
     from mindroom.tool_system.events import ToolTraceEntry
     from mindroom.tool_system.worker_routing import ToolExecutionIdentity
@@ -527,9 +534,41 @@ def _begin_attempt(
     return storage, attempt
 
 
+def _prepare_live_ai_run_hook(
+    live_ai_run: ReplyAiRunProgress | None,
+    *,
+    config: Config,
+    prepared_run: _PreparedAgentRun,
+    prior_usage: Sequence[RunMetrics],
+) -> TurnProgressHook | None:
+    """Seed pre-flight provisional metadata and return the loop hook that updates it as requests settle."""
+    if live_ai_run is None:
+        return None
+    live_ai_run.set_prepared_context(
+        config,
+        prepared_run.runtime_model_name,
+        prepared_run.prepared_history,
+        prior_usage=prior_usage,
+    )
+
+    def _note_usage(loop_state: LoopState) -> None:
+        live_ai_run.update_from_run(
+            config,
+            model_name=prepared_run.runtime_model_name,
+            record=loop_state.record,
+            messages=loop_state.messages,
+            prior_usage=tuple(prior_usage_by_run(loop_state.record.metadata).values()),
+            prepared_history=prepared_run.prepared_history,
+        )
+
+    return _note_usage
+
+
 def _agent_loop_hooks(
     run_context: _AgentRunContext,
     storage: RunStorage,
+    *,
+    on_usage_updated: TurnProgressHook | None = None,
 ) -> LoopHooks:
     """Return the hooks of one agent run: the turn's gate, lifecycle, recorder, and skill capture around the shared set.
 
@@ -553,6 +592,8 @@ def _agent_loop_hooks(
             checkpoints=not ctx.inline_tools,
             memory_copy=prepared.memory_copy,
             history_inputs=prepared.prepared_history.resolved_inputs,
+            allow_tool_output_pruning=prepared.prepared_history.allow_tool_output_pruning,
+            on_usage_updated=on_usage_updated,
         ),
         participation=ctx.participation,
         skill_review_capture=ctx.skill_review_capture,
@@ -567,6 +608,7 @@ async def _start_agent_run(
     *,
     storage: RunStorage,
     terminal: TerminalRecord[RunRecord],
+    on_usage_updated: TurnProgressHook | None = None,
 ) -> AsyncIterator[RunEvent]:
     """Run one attempt on the agent loop, storing its terminal record where the turn's scope stores.
 
@@ -585,7 +627,7 @@ async def _start_agent_run(
         model_name=prepared.runtime_model_name,
     )
     spec = prepared.spec
-    hooks = _agent_loop_hooks(run_context, storage)
+    hooks = _agent_loop_hooks(run_context, storage, on_usage_updated=on_usage_updated)
     if build.surface.mode == "minimal":
         spec, hooks = await minimal_attempt(
             build,
@@ -721,6 +763,8 @@ def _memory_conversation(
     ctx: ResponseTurnContext,
     config: Config,
     scope_context: ScopeSessionContext | None,
+    *,
+    provider: ModelProvider,
 ) -> ConversationRef | None:
     """Name the conversation whose cached system prompt the turn's inlined MEMORY.md should keep unchanged.
 
@@ -731,8 +775,15 @@ def _memory_conversation(
     that stores no run (``usage_kind``), as its later turns replay none of its memory writes.
     The copy lies beside the conversation's database, so in a private agent's own state root.
     """
+    policy = provider.capabilities.prompt_cache
+    identity = provider.identity
+    if policy is None and identity.provider in {"claude_code", ROUTE_PROVIDERS["claude_code"]}:
+        # A stable system prompt can continue the live CLI process, even though the route cannot fork a prompt cache.
+        policy = PromptCachePolicy(warm_ttl_seconds=240.0, cold_ttl_seconds=CLAUDE_CODE_PARKED_TTL_SECONDS)
     if (
-        ctx.persona is not None
+        policy is None
+        or ctx.worker_sandbox is not None
+        or ctx.persona is not None
         or ctx.agent_mode == "minimal"
         or ctx.scheduled_history_budget is not None
         or ctx.usage_kind is not None
@@ -745,9 +796,12 @@ def _memory_conversation(
         return None
     session = scope_context.session
     compaction = compaction_marker(session) if session is not None else (None, None)
+    route = (identity.id, identity.provider, identity.endpoint, cache_routing_digest(provider.model_params))
     return ConversationRef(
         compaction,
         entrypoint_snapshot_path(scope_context.storage.path, scope_context.session_id),
+        cache_policy=policy,
+        route_key=hashlib.sha256(stable_serialize(route).encode()).hexdigest(),
     )
 
 
@@ -763,7 +817,8 @@ def _with_prompt_hold(
     (``usage_kind``), which no later turn replays. The file lies in the state root of the conversation's database.
     """
     if (
-        ctx.persona is not None
+        ctx.worker_sandbox is not None
+        or ctx.persona is not None
         or ctx.agent_mode == "minimal"
         or ctx.usage_kind is not None
         or scope_context is None
@@ -781,7 +836,7 @@ async def _prepare_turn_memory(
     conversation: ConversationRef | None,
 ) -> MemoryPromptParts:
     """Recall memories for a configured agent turn; personas and minimal turns recall none automatically."""
-    if ctx.persona is not None or ctx.agent_mode == "minimal":
+    if ctx.worker_sandbox is not None or ctx.persona is not None or ctx.agent_mode == "minimal":
         return MemoryPromptParts()
     return await build_memory_prompt_parts(
         ctx.prompt,
@@ -807,7 +862,7 @@ async def _system_messages_after_compaction(
     That compaction already changes the request after the system prompt, so reloading here costs nothing, while
     waiting for the next turn would make it miss the cache on the whole compacted history.
     """
-    compacted = _memory_conversation(ctx, config, scope_context)
+    compacted = _memory_conversation(ctx, config, scope_context, provider=build.spec.model)
     if compacted is None or compacted == conversation:
         return system_messages
     fresh = await conversation_entrypoint_preamble(
@@ -904,6 +959,7 @@ async def _prepare_agent_and_prompt(
                 inline_tools=ctx.inline_tools,
                 persona=ctx.persona,
                 tool_names=ctx.tool_names,
+                worker_sandbox=ctx.worker_sandbox,
                 delegation_executor=DelegationExecutor(
                     run_child=run_delegated_child_response,
                     run_direct_child=run_delegated_child_response,
@@ -913,7 +969,7 @@ async def _prepare_agent_and_prompt(
         return runtime_model, _with_prompt_hold(ctx, build, scope_context)
 
     memory_backend = agent_memory_backend(config, agent_name)
-    memory_conversation = _memory_conversation(ctx, config, scope_context)
+    memory_conversation = _memory_conversation(ctx, config, scope_context, provider=provider)
     parallel_branches = memory_backend == "mem0"
     serial_reason: str | None = None
     if memory_backend == "file":
@@ -1157,13 +1213,17 @@ async def run_delegated_child_response(
         return authorized_config
     # A caller's pre-approval overlay replaces the live config for the child's run.
     active_config = approval_config if approval_config is not None else authorized_config
-    knowledge = await resolve_agent_knowledge_access_async(
-        child.child_agent_name,
-        active_config,
-        runtime_paths,
-        refresh_scheduler=refresh_scheduler,
-        execution_identity=identity,
-        only=child.persona.kept_knowledge if child.persona is not None else None,
+    knowledge = (
+        None
+        if child.worker_sandbox is not None
+        else await resolve_agent_knowledge_access_async(
+            child.child_agent_name,
+            active_config,
+            runtime_paths,
+            refresh_scheduler=refresh_scheduler,
+            execution_identity=identity,
+            only=child.persona.kept_knowledge if child.persona is not None else None,
+        )
     )
     context = get_tool_runtime_context()
     # The child's tools check reloads against the config its agent was built from, without the caller's approval
@@ -1174,6 +1234,7 @@ async def run_delegated_child_response(
     turn = ResponseTurnContext(
         agent_mode=child.agent_mode,
         persona=child.persona,
+        worker_sandbox=child.worker_sandbox,
         entity_label=child.child_agent_name,
         session_id=child.session_id,
         run_id=child.run_id,
@@ -1184,12 +1245,14 @@ async def run_delegated_child_response(
         requester_id=identity.requester_id,
         matrix_run_metadata=None,
         active_model_name=child.model_name,
-        transient_enrichment_items=tuple(append_knowledge_availability_enrichment((), knowledge.unavailable)),
+        transient_enrichment_items=(
+            () if knowledge is None else tuple(append_knowledge_availability_enrichment((), knowledge.unavailable))
+        ),
         prompt=prompt,
         show_tool_calls=False,
         execution_identity=identity,
         refresh_scheduler=refresh_scheduler,
-        knowledge=knowledge.knowledge,
+        knowledge=None if knowledge is None else knowledge.knowledge,
         include_interactive_questions=False,
         tool_function_filter=context.tool_function_filter if context is not None else None,
         delegation_depth=child.depth,
@@ -1386,6 +1449,7 @@ async def _stream_agent_attempt_chunks(
     storage: RunStorage,
     state: _StreamingAttemptState,
     on_attempt_start: Callable[[str, str], None] | None,
+    on_usage_updated: TurnProgressHook | None = None,
 ) -> AsyncGenerator[AIStreamChunk]:
     """Start and consume one streaming agent attempt."""
     show_tool_calls = run_context.turn.show_tool_calls
@@ -1397,7 +1461,13 @@ async def _stream_agent_attempt_chunks(
         with bind_llm_request_log_context(**request_context):
             if pipeline_timing is not None:
                 pipeline_timing.mark_model_request()
-            run_events = _start_agent_run(run_context, attempt, storage=storage, terminal=state.terminal)
+            run_events = _start_agent_run(
+                run_context,
+                attempt,
+                storage=storage,
+                terminal=state.terminal,
+                on_usage_updated=on_usage_updated,
+            )
         events = stream_with_llm_request_log_context(run_events, request_context=request_context)
         chunks = _process_stream_events(
             events,
@@ -1515,6 +1585,12 @@ async def stream_agent_response(  # noqa: C901, PLR0915
             yield AttemptResolved(HandledAttempt(FailedReply(text, e), error_info=error_info))
             return
         prepared_run = run_context.prepared_run
+        on_usage_updated = _prepare_live_ai_run_hook(
+            sinks.live_ai_run if ctx.delegation_depth == 0 else None,
+            config=config,
+            prepared_run=prepared_run,
+            prior_usage=tuple(run.prior_usage.values()),
+        )
         state = _StreamingAttemptState()
         storage, attempt = _begin_attempt(run, run_context, continuation_state, stream_state=state)
         attempt_stream = _stream_agent_attempt_chunks(
@@ -1523,6 +1599,7 @@ async def stream_agent_response(  # noqa: C901, PLR0915
             storage=storage,
             state=state,
             on_attempt_start=sinks.on_attempt_start,
+            on_usage_updated=on_usage_updated,
         )
         async with closing_async_stream(attempt_stream):
             async for stream_chunk in attempt_stream:

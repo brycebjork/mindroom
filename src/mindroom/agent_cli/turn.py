@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -87,6 +87,12 @@ _STREAM_ATTACH_SECONDS = 60.0
 _STREAM_KEEPALIVE_SECONDS = 5.0
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
+_BASH_DISPATCH_CANCELLED = ToolOutcome(
+    content="Bash cancelled before dispatch: continuation requires a rebuilt tool catalog.",
+    stop_after_call=True,
+    is_error=True,
+)
+
 
 class _StaleAttemptError(ValueError):
     """Admitted work cannot execute after a control boundary."""
@@ -161,10 +167,9 @@ def _with_media(content: object, media_results: list[ToolValue]) -> ToolValue:
 class LiveTurnTools(TurnToolBridge):
     """Own call receipts separately from admitted operation lifetimes.
 
-    The outer mutex spans canonical hooks. Admission opens only around a shell
-    command (minimal Bash's shell leaf or a standard native shell call); tool
-    calls and describes arriving outside their own open Bash window are rejected. Each admitted lifetime gets its own task so a nested
-    shell can wait on another CLI call without blocking its parent window.
+    Admission opens only around a shell command (minimal Bash's shell leaf or a standard native shell call).
+    Calls and describes outside their own open Bash window are rejected. Each admitted operation gets its own
+    task so a nested shell can wait on another CLI call without blocking its parent window.
     """
 
     def __init__(
@@ -174,9 +179,10 @@ class LiveTurnTools(TurnToolBridge):
         catalog: PreparedAgentToolCatalog,
         authorize: Callable[[LiveTurnTools, ToolKey | str, dict[str, object]], Awaitable[None]],
         context: Mapping[str, str],
-        output_file_policy: ToolOutputFilePolicy,
+        output_file_policy: ToolOutputFilePolicy | None,
         delegation_depth: int,
         refresh_scheduler: KnowledgeRefreshScheduler | None,
+        sandbox_only: bool = False,
         run_child: ChildResponseRunner | None = None,
     ) -> None:
         if owner.execution_identity != catalog.runtime_context.execution_identity:
@@ -185,8 +191,9 @@ class LiveTurnTools(TurnToolBridge):
         super().__init__(owner)
         self.catalog = catalog
         self.checkpoint = BatchCheckpoint(catalog)
-        # Set once the response's grant exists, before any Bash call.
+        # Set once the response's grant exists, before any Bash call (remains None when sandbox_only=True).
         self.shell_env: AgentCliShellEnv | None = None
+        self._sandbox_only = sandbox_only
         # Called with this owner, so it holds no reference back to it: that would be a reference cycle, which keeps
         # the turn's whole tool catalog until the cyclic garbage collector runs.
         self._authorize = authorize
@@ -197,7 +204,9 @@ class LiveTurnTools(TurnToolBridge):
         self._delegation_depth = delegation_depth
         self._refresh_scheduler = refresh_scheduler
         self._run_child = run_child
-        self._outer = asyncio.Lock()
+        self._active_bash = 0
+        self._bash_idle = asyncio.Event()
+        self._bash_idle.set()
         self._delegation = asyncio.Lock()
         self._admission = asyncio.Lock()
         self._calls: dict[str, _Call] = {}
@@ -603,31 +612,31 @@ class LiveTurnTools(TurnToolBridge):
 
         try:
             return await wait_for_future_until_complete(task, on_cancel=cancel)
+        except _StaleAttemptError:
+            return _BASH_DISPATCH_CANCELLED
         except CliCatalogReloadedError as exc:
             # The refused call never ran; a minimal turn's run stops at this batch.
             return ToolOutcome(content=str(exc), stop_after_call=bool(self.control_calls), is_error=True)
 
     async def _execute_bash(self, key: ToolKey, arguments: dict[str, object], call_id: str) -> ToolOutcome:
         """Checkpoint exact provider history before any binding, hook or shell IO."""
-        async with self._outer:
-            self._check_live()
-            if self.control_calls:
-                # This call never runs, so it answers as failed, as the loop answers a call it did not run.
-                return ToolOutcome(
-                    content="Bash cancelled before dispatch: continuation requires a rebuilt tool catalog.",
-                    stop_after_call=True,
-                    is_error=True,
-                )
-            if self._binding_retired or key.toolkit != "shell":
-                msg = "Bash binding is unavailable"
-                raise ValueError(msg)
+        self._check_live()
+        if self.control_calls:
+            return _BASH_DISPATCH_CANCELLED
+        if self._binding_retired or key.toolkit != "shell":
+            msg = "Bash binding is unavailable"
+            raise ValueError(msg)
+        self._active_bash += 1
+        self._bash_idle.clear()
+        try:
             await self.checkpoint.persist(call_id)
             await self._authorize(self, key, arguments)
             binding = await self.catalog.bind(key)
 
             async def authorize() -> None:
-                self._check_live()
+                self._check_dispatch()
                 await self._authorize(self, key, arguments)
+                self._check_dispatch()
 
             events = self.execute_shell(
                 binding,
@@ -657,7 +666,13 @@ class LiveTurnTools(TurnToolBridge):
                 saved_output=terminal.saved_output,
             )
             self.checkpoint.complete(call_id, outcome)
+            if self.checkpoint.needs_approval_refresh(call_id):
+                await self.checkpoint.persist(call_id, refresh=True)
             return outcome
+        finally:
+            self._active_bash -= 1
+            if not self._active_bash:
+                self._bash_idle.set()
 
     async def execute_shell(
         self,
@@ -725,11 +740,16 @@ class LiveTurnTools(TurnToolBridge):
     ) -> object:
         """Run the agent's own shell function, wherever it runs, with the CLI environment of ``window``."""
         self._check_live()
-        if self.shell_env is None:
+        if self.shell_env is None and not self._sandbox_only:
             msg = "Minimal Bash has no CLI environment"
             raise RuntimeError(msg)
         entrypoint = binding.function.entrypoint
-        with bound_agent_cli_shell_env(self.shell_env, window=window):
+        env_ctx = (
+            nullcontext()
+            if self._sandbox_only and self.shell_env is None
+            else bound_agent_cli_shell_env(cast("AgentCliShellEnv", self.shell_env), window=window)
+        )
+        with env_ctx:
             if inspect.iscoroutinefunction(entrypoint):
                 return await entrypoint(**arguments)
             # Sync calls must finish before the owning operation's lifetime ends.
@@ -871,7 +891,7 @@ class LiveTurnTools(TurnToolBridge):
                     emit_cli_run_event(event, parent=parent, toolkit_name=child_toolkits[child_call_id])
 
         while True:
-            async with self.catalog.dispatch(binding, authorize):
+            async with self.catalog.dispatch(binding, authorize, exclusive=False):
                 if not started:
                     started = True
                     yield AgentToolCallStep("started", binding.key, requirement.tool_execution.call)
@@ -1090,17 +1110,17 @@ class LiveTurnTools(TurnToolBridge):
     async def retire_binding(self) -> None:
         """Retire this attempt while retaining receipts and the response grant.
 
-        Open shell windows keep its catalog until they drain, and background jobs, which may still open a window
-        once approved, keep it until they settle.
+        Join active minimal Bash calls first. Native shell windows can span rebuilds, and background jobs, which
+        may still open a window once approved, keep the catalog until they settle.
         """
-        async with self._outer:
-            self._binding_retired = True
-            if defer_execution_cleanup(self.catalog.close, resource=self.catalog):
-                return
-            if self._windows:
-                self._retired_catalogs.append(self.catalog)
-            else:
-                await self.catalog.close()
+        self._binding_retired = True
+        await self._bash_idle.wait()
+        if defer_execution_cleanup(self.catalog.close, resource=self.catalog):
+            return
+        if self._windows:
+            self._retired_catalogs.append(self.catalog)
+        else:
+            await self.catalog.close()
 
     def bind_catalog(self, catalog: PreparedAgentToolCatalog, *, context: Mapping[str, str] | None = None) -> None:
         """Install the next attempt only after retiring the previous catalog."""
