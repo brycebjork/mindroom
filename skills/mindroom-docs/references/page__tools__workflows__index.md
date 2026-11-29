@@ -6,6 +6,7 @@ Every `agent()`, `tool()` and `shell()` call of the script is saved with its res
 
 A run that stopped or failed can be resumed: its saved calls are reused, and only what changed or failed runs again.
 A run that a MindRoom restart interrupts is resumed the same way on its own.
+Use the [Python automation chooser](https://docs.mindroom.chat/tools/background-scripts/#choose-the-right-tool) if you need a live process, scheduled check, or quick inline tool batch instead.
 
 Treat `workflow` as trusted arbitrary code with authority comparable to `shell`.
 The script is ordinary Python, so nothing restricts its imports, file access, subprocesses, or network clients.
@@ -420,7 +421,9 @@ The mark is advisory: the run's log says `Large run: <n> agents, about $<project
 A run that started shows one card in its thread: a notice from the run's agent that MindRoom edits as the run goes on.
 A run inside a run has no card; it is a group in the graph of the run around it.
 
-- The card's text is `Workflow "<title>" <status>: <n> done, <n> running, <n> waiting. Stop it with !cancel_job <job id>.`, and the last sentence is left out once the run has ended.
+- The card's text starts with `Workflow "<title>" <status>:` and shows `<n> done`, plus `, <n> running, <n> waiting` while live.
+  If nonzero, the sum of the failed and indeterminate counts appears as `, <m> failed`.
+  `Stop it with !cancel_job <job id>.` follows only for live runs with a job.
 - Its content carries `io.mindroom.workflow_run` with `run`, `job_id`, `requester`, `title`, `status`, `counts`, `usage`, `phases`, `attempt`, `started_at`, `ended_at`, `error` and `large`.
   `counts` has `queued`, `running`, `waiting`, `completed`, `failed`, `indeterminate` and `cached`; a cancelled call counts as failed, and `cached` counts the completed calls whose saved result this attempt reused.
   `usage` is that of [Cost](#cost) plus `projected_cost_usd`: what the run will have cost if every agent still to end costs what a finished turn cost on average.
@@ -486,7 +489,7 @@ def main(args):
   Its message names the failures, for example `2 of 5 calls failed: [1] AgentError(failed): ...; [3] KeyError: 'x'`.
   A `PartialFailure` that the script does not catch fails the run.
 - An exception of the script's own code inside a function, such as a `KeyError`, fails only that item, and the run shows it as a failed call of kind `error` where it happened.
-- A run that completed although calls failed says so in the first line of its report: `3 calls failed (n4, n9, n12); workflow_read(action="get", run_id=..., nodes="failed") shows them.`
+- A run that completed although calls failed says so in the first line of its report: `3 calls failed, handled by script (n4, n9, n12); workflow_read(action="get", run_id=..., nodes="failed") shows them.`
 
 On a resume each item is matched by its value, not by its position, so adding, removing, or reordering items reuses the saved calls of the items that stayed.
 Of two equal items the first and the second are told apart by their order.

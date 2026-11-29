@@ -908,7 +908,7 @@ def test_scratch_sandbox_agent_leaves_workspace_knowledge_links_untouched(tmp_pa
 
 
 def test_sandbox_create_agent_uses_allowlist_prompt_and_strips_ambient_context(tmp_path: Path) -> None:
-    """create_agent(..., worker_sandbox=...) exposes only shell/filesystem and strips all ambient prompt/memory/skills/KB."""
+    """The sandbox offers shell, filesystem and scoped lookup without inheriting ambient context."""
     paths = _paths(tmp_path, _K8S_ENV)
     cfg = _config(paths)
     ws = agent_workspace_root_path(paths.storage_root, "leader")
@@ -934,10 +934,14 @@ def test_sandbox_create_agent_uses_allowlist_prompt_and_strips_ambient_context(t
         worker_sandbox=WorkerSandboxConfig(mount_dir="repo", mount_read_only=True),
     )
 
-    assert {fn.registered_toolkit for fn in build.spec.functions.values()} == {"shell", "filesystem"}
+    assert {fn.registered_toolkit for fn in build.spec.functions.values()} == {
+        "shell",
+        "filesystem",
+        "read_tool_output",
+    }
     assert build.tool_jobs is not None
     assert build.tool_jobs.inline_only is True
-    assert set(build.tool_jobs.tools) == set(build.spec.functions)
+    assert build.tool_jobs.tools.keys() == build.spec.functions.keys() - {"read_tool_output"}
     disabled_cfg = _config(paths, background_tool_jobs=BackgroundToolJobsConfig(enabled=False))
     disabled_build = create_agent(
         "leader",
@@ -1105,7 +1109,7 @@ def test_sandbox_runner_confines_filesystem_tool_autosave_unprefixed_and_enforce
 
 @pytest.mark.asyncio
 async def test_minimal_sandbox_mints_zero_cli_token_and_omits_mindroom_agent(tmp_path: Path) -> None:
-    """minimal=True + sandbox=True runs with orchestrator=None, zero CLI token, Bash-only prompt, while non-sandbox still fails closed."""
+    """Sandboxed minimal exposes Bash and lookup without a CLI token; ordinary minimal still fails closed."""
     paths = _paths(tmp_path, _K8S_ENV)
     cfg = _config(paths)
     identity = _identity("leader", session_id="min-sb-sess")
@@ -1126,7 +1130,7 @@ async def test_minimal_sandbox_mints_zero_cli_token_and_omits_mindroom_agent(tmp
 
     assert build.surface.output_file_policy is None
     presented = presented_build(build)
-    assert list(presented.spec.functions) == ["bash"]
+    assert list(presented.spec.functions) == ["bash", "read_tool_output"]
     assert "mindroom-agent" not in (presented.spec.functions["bash"].description or "")
 
     turn = minimal_turn(
@@ -1138,7 +1142,7 @@ async def test_minimal_sandbox_mints_zero_cli_token_and_omits_mindroom_agent(tmp
     )
     sys_text = system_text(turn.system_messages)
     assert "isolated scratch directory" in sys_text
-    assert "Bash is your only tool" in sys_text
+    assert "Bash runs inside an isolated Kubernetes sandbox." in sys_text
     assert "mindroom-agent" not in sys_text
     assert "TOP_SECRET_AGENT_ROLE" not in sys_text
     assert "LEAKED_MEMORY" not in sys_text
@@ -1184,6 +1188,7 @@ async def test_minimal_sandbox_mints_zero_cli_token_and_omits_mindroom_agent(tmp
             assert lifetime.owner is not None
             assert lifetime.owner.shell_env is None
             assert lifetime.grant_expires_at_ns is None
+            assert list(spec.functions) == ["bash", "read_tool_output"]
             assert "mindroom-agent" not in (spec.functions["bash"].description or "")
 
             ordinary = LiveTurnTools(
@@ -1323,6 +1328,31 @@ def _enable_sandbox_on_stack(stack: WorkflowStack, *, user_scope: bool = False) 
     stack.engine.agents = lambda: agent_nodes.AgentRuntime(stack.jobs, new_cfg, new_paths)
     ws = agent_workspace_root_path(new_paths.storage_root, "watcher")
     (ws / "repo").mkdir(parents=True, exist_ok=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry", ["agent", "spawn"])
+async def test_workflow_refuses_sandbox_dispatch_with_dedicated_worker_false(tmp_path: Path, entry: str) -> None:
+    """Neither an agent call nor a spawned session's first turn can dispatch with contradictory options."""
+    options = {"dedicated_worker": False, "sandbox": True}
+    with workflow_stack(tmp_path, extra_tools=("workflow",), require_approval=()) as stack:
+        _enable_sandbox_on_stack(stack)
+        await stack.open_jobs()
+        try:
+            await stack.start()
+            args: dict[str, object]
+            if entry == "spawn":
+                # spawn records a session; its first ask is what would launch a worker.
+                await stack.result("@0", "session", {"name": "reviewer", **options})
+                kind, args = "turn", {"session": "@0", "turn": 1, "message": "Check the draft."}
+            else:
+                kind, args = "agent", {"prompt": "Check the draft.", **options}
+            with pytest.raises(NodeFailed, match="sandbox requires dedicated_worker=true") as refused:
+                await stack.result("@1", kind, args)
+            assert refused.value.kind == "refused"
+            assert not stack.jobs.retained_jobs()
+        finally:
+            await stack.close()
 
 
 @pytest.mark.asyncio
@@ -1964,7 +1994,11 @@ async def test_sandbox_subagent_tool_jobs_enforces_live_revocation_inline(
     assert child_build.tool_jobs.inline_only is True
     assert depth0_build.tool_jobs is not None
     assert depth0_build.tool_jobs.inline_only is True
-    assert {fn.registered_toolkit for fn in child_build.spec.functions.values()} == {"shell", "filesystem"}
+    assert {fn.registered_toolkit for fn in child_build.spec.functions.values()} == {
+        "shell",
+        "filesystem",
+        "read_tool_output",
+    }
     worker_requests = _record_sandbox_proxy_requests(monkeypatch)
     call_ctx = ToolCallContext(run_id="run-1", call_id="call-1", session_id=child_identity.session_id, user_id=None)
 

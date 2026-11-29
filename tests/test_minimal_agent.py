@@ -335,7 +335,7 @@ def test_minimal_prompt_keeps_context_with_custom_instructions(instructions: lis
     )
     assert "minimal mode" in message
     assert "mindroom-agent --help" in message
-    assert "mindroom-agent tools call TOOLKIT[.FUNCTION] '<json>'" in message
+    assert "mindroom-agent tools call TOOLKIT.FUNCTION '<json>'" in message
     assert "SOUL.md" in message
     assert "context/notes.md" in message
     if instructions:
@@ -819,9 +819,9 @@ async def test_real_response_requests_only_bash_after_deferred_call_and_history(
     [
         (
             ["openclaw_compat"],
-            "attachments, browser, duckduckgo, filesystem, matrix_message, matrix_room, scheduler, shell, website",
+            "attachments, browser, duckduckgo, filesystem, matrix_message, matrix_room, read_tool_output, scheduler, shell, website",
         ),
-        (["shell", "matrix_message"], "attachments, matrix_message, matrix_room, shell"),
+        (["shell", "matrix_message"], "attachments, matrix_message, matrix_room, read_tool_output, shell"),
     ],
     ids=["preset", "implied"],
 )

@@ -134,7 +134,7 @@ The rules are:
 
 1. **Mentioned eligible agents or teams respond**: an explicit `@agent` or `@team` bypasses AI routing, but room configuration and reply permissions still apply.
 2. **Non-thread messages**: a single eligible agent or team can auto-respond, regardless of how many humans are present.
-3. **Threads with one human**: normal auto-response behavior applies, so the agent or team continues the conversation.
+3. **Threads with one human**: a single eligible participant continues directly. If several eligible responders have replied, the [room steward chooses](https://docs.mindroom.chat/configuration/router/#how-routing-works) who should answer the follow-up.
 4. **Threads with two or more humans**: explicit targeting is required, except for agents using adaptive participation.
 5. **Mentioning another joined room participant**: if a message tags only joined users who are neither agents, teams, nor configured bot accounts, agents and teams stay silent.
 
@@ -293,7 +293,7 @@ With TypeSafe or OpenAI Decisions, the task continues only when the probability 
 The judge sees the active request, recent earlier messages in the thread, up to eight queued messages, whether each was sent by the person the agent is answering or by another person, the reply text the agent had published when each message arrived, and your `instructions`.
 Long earlier messages are shortened and the oldest drop out first, so the request fits the judge's 16 KB limit.
 Earlier files and images appear only as their file name and any caption, such as `[file: report.pdf]`.
-Tool calls appear as `<tool name="..." input="..." output="..."/>` tags built from the previews the chat shows in its tool details: up to 1,200 characters of input and 500 of output per call, with recognized secrets already removed.
+Tool calls appear as `<tool name="..." input="..." output="..."/>` tags built from the previews the chat shows in its tool details: up to 2,500 characters of input and 2,000 of output per call by default (see [`defaults.tool_trace_preview`](https://docs.mindroom.chat/configuration/agents/#defaults)), with recognized secrets already removed.
 Attachment contents, full tool output, system prompts, and memory are never sent, but message text and tool previews can still contain private information.
 
 Except for the queued messages described after this list, the agent gets the wrap-up notice without a judgment when:

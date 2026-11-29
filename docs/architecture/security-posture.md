@@ -17,6 +17,15 @@ MindRoom therefore never filters the paths, commands, or imports of code-executi
 
 An agent whose code-execution tools run in the primary process is trusted with everything that process can reach, so restricting its other tools protects nothing.
 The `shell` tool refuses commands in the primary process unless [`defaults.allow_shell_without_worker`](../configuration/agents.md#defaults) records that trust; other code-execution tools have no such setting.
+Operators who trust an agent to run locally can opt its shell into OS-level defense in depth through [`local_sandbox`](../tools/execution-and-coding.md#shell); this does not isolate the agent's other tools or replace worker isolation.
+See [Workers vs. Local OS Sandbox](../tools/execution-and-coding.md#workers-vs-local-os-sandbox) to choose among container isolation, local shell sandboxing, and trusted host execution.
+Treat configured writable roots, their contents, and passed-through values as intentional grants; on Linux a filesystem Unix socket in a mounted directory can still reach its host peer even without IP networking.
+Linux `full` shares the host network namespace; on both platforms `full` permits local IP connections such as the MindRoom API port without giving the command `MINDROOM_API_KEY`.
+The sandbox hides MindRoom's config, storage, and configured file-backed secrets, but separately managed operator files may remain readable under read-only system mounts such as `/etc`.
+Repository metadata outside the sandbox's readable paths, such as an external gitdir used by a Git worktree, is unavailable.
+On macOS, detached process groups can outlive the command without a kernel PID namespace, but remain subject to Seatbelt.
+Only an exact, explicitly approved foreground call may use the local shell's unsandboxed escalation; timed grants, auto-approve windows, background jobs, scripts, and scheduled calls cannot use it.
+An approved host command can execute code planted in a writable workspace, such as `.git/hooks`, so review its executable inputs as well as its text.
 
 An agent whose code-execution tools run in a worker must not reach more through its primary-process tools than its worker can.
 Tools such as `browser`, `attachments`, `matrix_message`, `gmail`, and `google_drive` run in the primary process by default even then, so they follow the agent's [`file_access`](#file-access) setting, which by default keeps them inside the agent workspace.
@@ -220,6 +229,11 @@ Every tool, including plugin tools, must declare one of these file access classe
 
 MCP servers on the local `stdio` transport are unconfined too, because they are operator-launched programs; remote `sse` and `streamable-http` servers take no local file paths.
 Whether a tool executes code is a separate metadata flag from its file access class; only the code-execution tools above, `script`, `workflow`, and `terminal` carry it.
+[`python_sandbox`](../tools/execution-and-coding.md#python_sandbox) declares `executes_code=False` and `file_access=NONE` because the Monty language sandbox exposes no host mounts, environment variables, network, subprocesses, or external calls to snippets.
+Each call starts a fresh subprocess under the runtime's OS user and network namespace (the primary by default), with an empty environment except for `SystemRoot` on Windows.
+Memory, execution time (CPU time on Linux), wall time, and output are capped.
+The output cap defaults to 50 KiB and limits collected prints and rendered text, not the memory Monty uses to decode a returned value in the runtime.
+This is language-level isolation, not a worker-container boundary.
 A worker isolates the unconfined tools that support worker routing (`shell`, `docker`, `csv`, `postgres`, `redshift`).
 The rest require the primary runtime and cannot run in a worker (`claude_agent`, `duckdb`, `pandas`, `sql`, `composio`, `browserbase`, and `stdio` MCP servers), so enable them only for agents trusted with everything the primary runtime can reach.
 `script` also runs in the primary process, but there it only reads the one source file it launches, from the agent workspace through no-follow descriptors whatever the agent's `file_access`, so it declares no file access; its scripts run on the worker backend.

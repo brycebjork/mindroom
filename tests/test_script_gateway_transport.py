@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import json
 import socket
+import subprocess
 import sys
 import threading
 from contextlib import contextmanager
@@ -16,7 +16,14 @@ from typing import TYPE_CHECKING
 import pytest
 
 import mindroom.workflow as workflow_sdk
-from mindroom.script_runs.launch_contract import GATEWAY_URL_ENV, MAX_TOKEN_BYTES, RUN_ID_ENV, TOKEN_PATH_ENV
+from mindroom.script_runs.launch_contract import (
+    ENTRY_ENV,
+    GATEWAY_URL_ENV,
+    MAX_TOKEN_BYTES,
+    RUN_ID_ENV,
+    TOKEN_PATH_ENV,
+    digest_arguments,
+)
 from mindroom.script_runs.transport import (
     GatewayDecodeError,
     GatewayHTTPError,
@@ -24,6 +31,7 @@ from mindroom.script_runs.transport import (
     ScriptGatewayTransport,
 )
 from mindroom.script_sdk import MindRoomToolCallError, MindRoomTools
+from mindroom.workflow import ToolError, tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -96,6 +104,70 @@ def _send(handler: BaseHTTPRequestHandler, status: int, body: bytes, *, headers:
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body)
+
+
+@pytest.mark.parametrize(
+    ("state", "gateway_kind", "kind"),
+    [
+        ("failed", "tool_failure", "failed"),
+        ("failed", "capability_revoked", "unavailable"),
+        ("failed", "approval_denied", "denied"),
+        ("failed", "result_too_large", "result_unavailable"),
+        ("failed", "cancelled", "cancelled"),
+        ("indeterminate", "indeterminate", "indeterminate"),
+    ],
+)
+def test_plain_script_tool_translates_gateway_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    state: str,
+    gateway_kind: str,
+    kind: str,
+) -> None:
+    """The shared ToolError preserves what a script can conclude about the call."""
+
+    def respond(handler: BaseHTTPRequestHandler) -> None:
+        request = json.loads(seen[-1][-1])
+        response = {
+            **request,
+            "arguments_digest": digest_arguments(request["arguments"]),
+            "state": state,
+            "error": {"kind": gateway_kind, "message": "Gateway detail"},
+        }
+        _send(handler, 200, json.dumps(response).encode())
+
+    with _serve(respond) as (url, seen):
+        _configure(monkeypatch, tmp_path, gateway_url=url)
+        monkeypatch.setenv(ENTRY_ENV, "script")
+        with pytest.raises(ToolError, match="Gateway detail") as exc:
+            tool("website", "read_url")
+        assert exc.value.kind == kind
+    assert [(method, path) for method, path, *_ in seen] == [("POST", "/api/script-gateway/calls")]
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_plain_script_gateway_refusal_after_acceptance_preserves_uncertainty(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    accepted: bool,
+) -> None:
+    """A missing grant prevents dispatch; a missing receipt does not prove that the tool never ran."""
+
+    def respond(handler: BaseHTTPRequestHandler) -> None:
+        if accepted and handler.command == "POST":
+            request = json.loads(seen[-1][-1])
+            response = {**request, "arguments_digest": digest_arguments(request["arguments"]), "state": "pending"}
+            _send(handler, 202, json.dumps(response).encode())
+        else:
+            _send(handler, 404, b'{"detail": "Background script call is unavailable."}')
+
+    with _serve(respond) as (url, seen):
+        _configure(monkeypatch, tmp_path, gateway_url=url)
+        monkeypatch.setenv(ENTRY_ENV, "script")
+        with pytest.raises(ToolError, match="Background script call is unavailable") as exc:
+            tool("website", "read_url")
+        assert exc.value.kind == ("indeterminate" if accepted else "unavailable")
+    assert [method for method, *_ in seen] == (["POST", "GET"] if accepted else ["POST"])
 
 
 def test_transport_bypasses_env_proxy_and_sends_auth_and_headers(
@@ -325,7 +397,21 @@ def test_invalid_2xx_json_raises_decode_error_and_workflow_error(
         ("mindroom.script_runs.launch_contract", set()),
         ("mindroom.script_runs.transport", {"mindroom.script_runs.launch_contract"}),
         ("mindroom.script_sdk", {"mindroom.script_runs.launch_contract", "mindroom.script_runs.transport"}),
-        ("mindroom.workflow", {"mindroom.script_runs.transport"}),
+        (
+            "mindroom.workflow",
+            {
+                "mindroom.script_runs.launch_contract",
+                "mindroom.script_runs.transport",
+                "mindroom.agent_cli.workflow_bridge",
+                "mindroom.script_sdk",
+            },
+        ),
+        ("mindroom.agent_cli.workflow_bridge", {"mindroom.agent_cli.client", "mindroom.workflow"}),
+        ("mindroom.agent_cli.ptc_runner", {"mindroom.workflow"}),
+        ("mindroom.agent_cli.client", {"mindroom.agent_cli.json_io", "mindroom.agent_cli.shell_contract"}),
+        ("mindroom.agent_cli.json_io", {"mindroom.json_utils"}),
+        ("mindroom.agent_cli.shell_contract", set()),
+        ("mindroom.json_utils", set()),
     ],
 )
 def test_script_process_modules_import_only_stdlib_and_declared_closure(
@@ -333,15 +419,50 @@ def test_script_process_modules_import_only_stdlib_and_declared_closure(
     expected_non_stdlib: set[str],
 ) -> None:
     """Each listed script-process module's direct imports stay within stdlib and the declared closure."""
-    module = importlib.import_module(module_name)
-    assert module.__file__ is not None
-    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    source = Path(__file__).resolve().parents[1] / "src" / Path(*module_name.split(".")).with_suffix(".py")
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 0
-            imported.add(node.module or "")
+            if node.module == "mindroom":
+                imported.update(f"mindroom.{alias.name}" for alias in node.names)
+            else:
+                imported.add(node.module or "")
     foreign = {name for name in imported if name.partition(".")[0] not in sys.stdlib_module_names}
     assert foreign == expected_non_stdlib
+
+
+def test_durable_workflow_import_does_not_load_the_cli_bridge() -> None:
+    """Start a fresh durable interpreter, with an inherited CLI token that must not win."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-P",
+            "-c",
+            """\
+import os
+import sys
+
+os.environ['MINDROOM_SCRIPT_RUN_ID'] = 'durable'
+os.environ['MINDROOM_SCRIPT_ENTRY'] = 'workflow'
+os.environ['MINDROOM_AGENT_CLI_TOKEN'] = 'unused'
+from mindroom.workflow import WorkflowError, tool
+
+try:
+    tool('files', 'read', path='example.txt')
+except WorkflowError as exc:
+    assert 'inside main(args)' in str(exc), exc
+else:
+    raise AssertionError('A durable call needs a workflow lane')
+assert not any(name.startswith('mindroom.agent_cli') for name in sys.modules)
+""",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

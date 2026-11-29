@@ -1838,6 +1838,15 @@
           "title": "Show Tool Calls",
           "type": "boolean"
         },
+        "tool_trace_preview": {
+          "$ref": "#/$defs/ToolTracePreviewConfig",
+          "default": {
+            "max_arg_value_chars": 2000,
+            "max_args_chars": 2500,
+            "max_result_chars": 2000
+          },
+          "description": "Character limits for redacted tool call previews in responses"
+        },
         "show_reasoning": {
           "default": true,
           "description": "Whether streamed replies show the model's reasoning to the room",
@@ -2007,7 +2016,7 @@
             }
           ],
           "default": 0.2,
-          "description": "Temperature override for automatic thread summaries. Set to null to omit temperature and use provider defaults. MindRoom always uses provider temperature defaults for OpenAI GPT-5 and GPT-6 models, Vertex Claude, Claude Opus 4.7, Opus 4.8, Mythos Preview, Claude 5 and 5.x models, and direct Google Gemini 4 Carbon, Argon, and Hydrogen, Gemini 3.8 Flash, Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite thread summaries.",
+          "description": "Temperature override for automatic thread summaries. Set to null to omit temperature and use provider defaults. MindRoom always uses provider temperature defaults for OpenAI GPT-5 and GPT-6 models, Vertex Claude, Claude Opus 4.7, Opus 4.8, Mythos Preview, Claude 5 and 5.x models, and direct Google Gemini 4 Neon, Carbon, Argon, and Hydrogen, Gemini 3.8 Flash, Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite thread summaries.",
           "title": "Thread Summary Temperature"
         },
         "thread_summary_first_threshold": {
@@ -4586,7 +4595,7 @@
             }
           ],
           "default": null,
-          "description": "OpenAI API transport; unset keeps automatic model/endpoint selection",
+          "description": "API transport for openai or openrouter; unset selects automatically for openai and uses Chat Completions for openrouter",
           "title": "Api"
         },
         "host": {
@@ -5164,23 +5173,6 @@
       "title": "PluginEntryConfig",
       "type": "object"
     },
-    "ProbabilityJudgmentConfig": {
-      "discriminator": {
-        "mapping": {
-          "openai_decisions": "#/$defs/OpenAIDecisionsJudgmentConfig",
-          "typesafe": "#/$defs/TypeSafeJudgmentConfig"
-        },
-        "propertyName": "provider"
-      },
-      "oneOf": [
-        {
-          "$ref": "#/$defs/TypeSafeJudgmentConfig"
-        },
-        {
-          "$ref": "#/$defs/OpenAIDecisionsJudgmentConfig"
-        }
-      ]
-    },
     "PromptCurationAutomation": {
       "additionalProperties": false,
       "description": "Daily check that asks the agent to condense its always-loaded prompt files once they grow too large.",
@@ -5639,14 +5631,14 @@
         "judgment": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ProbabilityJudgmentConfig"
+              "$ref": "#/$defs/JudgmentConfig"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Optional System One or OpenAI Decisions responder selection before the LLM router"
+          "description": "Optional System One, OpenAI Decisions, or tool-free LLM judgment for responder and team-mode selection"
         },
         "accept_invites": {
           "anyOf": [
@@ -6197,6 +6189,38 @@
         "name"
       ],
       "title": "ToolConfigEntry",
+      "type": "object"
+    },
+    "ToolTracePreviewConfig": {
+      "additionalProperties": false,
+      "description": "Character limits for redacted tool trace previews, not for tool execution.",
+      "properties": {
+        "max_arg_value_chars": {
+          "default": 2000,
+          "description": "Maximum characters per argument value before fitting the whole argument preview",
+          "maximum": 65024,
+          "minimum": 1,
+          "title": "Max Arg Value Chars",
+          "type": "integer"
+        },
+        "max_args_chars": {
+          "default": 2500,
+          "description": "Maximum characters in the whole argument preview per tool call",
+          "maximum": 65024,
+          "minimum": 1,
+          "title": "Max Args Chars",
+          "type": "integer"
+        },
+        "max_result_chars": {
+          "default": 2000,
+          "description": "Maximum characters in the result preview per tool call",
+          "maximum": 65024,
+          "minimum": 1,
+          "title": "Max Result Chars",
+          "type": "integer"
+        }
+      },
+      "title": "ToolTracePreviewConfig",
       "type": "object"
     },
     "TypeSafeJudgmentConfig": {
@@ -6761,6 +6785,11 @@
         "max_tool_calls_from_history": null,
         "max_tool_calls_per_turn": 1000,
         "show_tool_calls": true,
+        "tool_trace_preview": {
+          "max_arg_value_chars": 2000,
+          "max_args_chars": 2500,
+          "max_result_chars": 2000
+        },
         "show_reasoning": true,
         "file_access": "workspace",
         "worker_tools": null,

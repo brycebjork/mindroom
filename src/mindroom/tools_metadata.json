@@ -5480,6 +5480,82 @@
       "config_fields": [
         {
           "authored_override": true,
+          "default": 64,
+          "description": null,
+          "env": [],
+          "label": "Maximum Memory (MiB)",
+          "name": "max_memory_mb",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "number",
+          "validation": {
+            "max": 512,
+            "min": 8
+          }
+        },
+        {
+          "authored_override": true,
+          "default": 10,
+          "description": null,
+          "env": [],
+          "label": "Timeout (Seconds)",
+          "name": "timeout_seconds",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "number",
+          "validation": {
+            "max": 60,
+            "min": 0.5
+          }
+        },
+        {
+          "authored_override": true,
+          "default": 51200,
+          "description": null,
+          "env": [],
+          "label": "Maximum Output (Bytes)",
+          "name": "max_output_bytes",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "number",
+          "validation": {
+            "max": 1048576,
+            "min": 1024
+          }
+        }
+      ],
+      "consumes_workspace_paths": false,
+      "default_execution_target": "primary",
+      "dependencies": [
+        "pydantic-monty"
+      ],
+      "description": "Run sandboxed Python code (Monty) for math, data parsing, dates, and text processing with no filesystem, network, or environment access",
+      "display_name": "Python Sandbox",
+      "docs_url": "https://docs.mindroom.chat/tools/execution-and-coding/#python_sandbox",
+      "executes_code": false,
+      "file_access": "none",
+      "function_names": [
+        "python_sandbox"
+      ],
+      "helper_text": null,
+      "icon": "FileCode2",
+      "icon_color": "text-emerald-500",
+      "name": "python_sandbox",
+      "requires_conversation": false,
+      "requires_room_context": false,
+      "setup_type": "none",
+      "status": "available"
+    },
+    {
+      "agent_override_fields": null,
+      "auth_provider": null,
+      "category": "development",
+      "config_fields": [
+        {
+          "authored_override": true,
           "default": true,
           "description": null,
           "env": [],
@@ -6021,6 +6097,58 @@
       "agent_override_fields": [
         {
           "authored_override": true,
+          "default": "off",
+          "description": "Run host shell commands inside bubblewrap (Linux) or Seatbelt (macOS). Ignored when this agent runs in a worker.",
+          "env": [],
+          "label": "Local OS Sandbox",
+          "name": "local_sandbox",
+          "options": [
+            {
+              "label": "Off",
+              "value": "off"
+            },
+            {
+              "label": "Read-only",
+              "value": "read_only"
+            },
+            {
+              "label": "Workspace write",
+              "value": "workspace_write"
+            }
+          ],
+          "placeholder": null,
+          "required": false,
+          "type": "select",
+          "validation": null
+        },
+        {
+          "authored_override": true,
+          "default": "off",
+          "description": "Network access inside the local OS sandbox. Ignored when this agent runs in a worker; broker-only needs egress_credentials and a running broker.",
+          "env": [],
+          "label": "Local Sandbox Network",
+          "name": "local_sandbox_network",
+          "options": [
+            {
+              "label": "Off",
+              "value": "off"
+            },
+            {
+              "label": "Egress broker only",
+              "value": "broker_only"
+            },
+            {
+              "label": "Full",
+              "value": "full"
+            }
+          ],
+          "placeholder": null,
+          "required": false,
+          "type": "select",
+          "validation": null
+        },
+        {
+          "authored_override": true,
           "default": null,
           "description": "Extra env var names or glob patterns exposed to shell execution for this agent only.",
           "env": [],
@@ -6049,6 +6177,58 @@
       "auth_provider": null,
       "category": "development",
       "config_fields": [
+        {
+          "authored_override": true,
+          "default": "off",
+          "description": "Run host shell commands inside bubblewrap (Linux) or Seatbelt (macOS). Ignored when this agent runs in a worker.",
+          "env": [],
+          "label": "Local OS Sandbox",
+          "name": "local_sandbox",
+          "options": [
+            {
+              "label": "Off",
+              "value": "off"
+            },
+            {
+              "label": "Read-only",
+              "value": "read_only"
+            },
+            {
+              "label": "Workspace write",
+              "value": "workspace_write"
+            }
+          ],
+          "placeholder": null,
+          "required": false,
+          "type": "select",
+          "validation": null
+        },
+        {
+          "authored_override": true,
+          "default": "off",
+          "description": "Network access inside the local OS sandbox. Ignored when this agent runs in a worker; broker-only needs egress_credentials and a running broker.",
+          "env": [],
+          "label": "Local Sandbox Network",
+          "name": "local_sandbox_network",
+          "options": [
+            {
+              "label": "Off",
+              "value": "off"
+            },
+            {
+              "label": "Egress broker only",
+              "value": "broker_only"
+            },
+            {
+              "label": "Full",
+              "value": "full"
+            }
+          ],
+          "placeholder": null,
+          "required": false,
+          "type": "select",
+          "validation": null
+        },
         {
           "authored_override": false,
           "default": null,
@@ -6124,7 +6304,8 @@
       "executes_code": true,
       "file_access": "unconfined",
       "function_names": [
-        "run_shell_command"
+        "run_shell_command",
+        "run_unsandboxed_shell_command"
       ],
       "helper_text": null,
       "icon": "Terminal",
@@ -8216,14 +8397,15 @@
       "consumes_workspace_paths": false,
       "default_execution_target": "primary",
       "dependencies": [],
-      "description": "Start allowed subagents, continue their conversations, and return their results",
+      "description": "Start, steer, and continue allowed subagents",
       "display_name": "Subagents",
       "docs_url": "https://docs.mindroom.chat/tools/agent-orchestration/#delegate",
       "executes_code": false,
       "file_access": "none",
       "function_names": [
         "run_subagent",
-        "continue_subagent"
+        "continue_subagent",
+        "steer_subagent"
       ],
       "helper_text": null,
       "icon": "Users",

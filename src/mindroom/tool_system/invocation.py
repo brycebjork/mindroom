@@ -42,6 +42,7 @@ from mindroom.tool_system.toolkits import StreamCollector, model_arguments
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from mindroom.history.tool_output_lookup import ToolOutputReader
     from mindroom.history.types import HistoryScope
     from mindroom.tool_system.tool_function import ToolFunction
 
@@ -82,7 +83,7 @@ class ToolCallContext:
     context's ``active_model_name`` around the call's middleware; None leaves that as the surrounding context names it.
     A team member's call carries the leader's model; its innermost step (``teams.members``) shows the tool the member's.
     ``compaction_requests`` is the enclosing run's shared set of scopes queued for immediate mid-turn compaction, or
-    None when the call runs outside a model loop.
+    None when the call runs outside a model loop. ``tool_output_reader`` reads pruned results from the run's history.
     """
 
     run_id: str
@@ -94,6 +95,7 @@ class ToolCallContext:
     history_scope: HistoryScope | None = None
     model_name: str | None = None
     compaction_requests: set[HistoryScope] | None = None
+    tool_output_reader: ToolOutputReader | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -344,6 +346,11 @@ async def execute_tool_call(
     minimal mode's Bash does after a control tool it ran.
     """
     result = await run_tool_call(function, arguments, context, middleware=middleware)
+    return model_tool_outcome(function, result)
+
+
+def model_tool_outcome(function: ToolFunction, result: CallResult) -> ToolOutcome:
+    """Project the executed call for a model or tool trace, separately from its structured return value."""
     if result.error is not None:
         return ToolOutcome(content=result.failure_text, stop_after_call=function.stop_after_call, is_error=True)
     if isinstance(result.value, ToolOutcome):
@@ -456,6 +463,7 @@ __all__ = [
     "client_tool_result",
     "current_tool_call",
     "execute_tool_call",
+    "model_tool_outcome",
     "parse_tool_arguments",
     "run_tool_call",
     "tool_outcome",

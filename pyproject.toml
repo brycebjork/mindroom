@@ -385,6 +385,9 @@ postgres = [
 pubmed = [
   "httpx>=0.27",
 ]
+python_sandbox = [
+  "pydantic-monty>=1.7",
+]
 react = []
 reasoning = []
 reddit = [

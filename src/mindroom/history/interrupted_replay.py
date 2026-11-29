@@ -10,11 +10,12 @@ from typing import TYPE_CHECKING, Any
 from mindroom.constants import MATRIX_EVENT_ID_METADATA_KEY, MATRIX_RESPONSE_EVENT_ID_METADATA_KEY
 from mindroom.history.storage import run_folded_tool_call_ids
 from mindroom.history.summary_message import is_compaction_summary, mark_summary_follows, summary_follows
-from mindroom.llm.messages import Message, is_own_model_message, is_queued_notice_message
+from mindroom.llm.messages import Message, is_own_model_message, is_parent_steering_message, is_queued_notice_message
 from mindroom.llm.runs import RunRecord, RunStatus, TeamRunRecord
 from mindroom.prompt_message_tags import render_msg_tag
 from mindroom.redaction import redact_sensitive_text
 from mindroom.tool_system.events import (
+    DEFAULT_TOOL_TRACE_PREVIEW_LIMITS,
     ToolTraceEntry,
     format_tool_completed_event,
     format_tool_started_event,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from mindroom.llm.runs import AnyRunRecord, ToolExecution
     from mindroom.session_storage.store import ConversationStore
     from mindroom.session_storage.types import ConversationSession
+    from mindroom.tool_system.events import ToolTracePreviewLimits
 
 _INTERRUPTED_REPLAY_STATE_KEY = "mindroom_replay_state"
 _ORIGINAL_STATUS_KEY = "mindroom_original_status"
@@ -74,7 +76,12 @@ def stored_turn_input(messages: Sequence[Message]) -> TurnInput:
 
 def _is_turn_input(message: Message) -> bool:
     """Return whether a stored message, read in order after the run's system messages, still belongs to its input."""
-    if message.is_turn_context or is_own_model_message(message) or is_queued_notice_message(message):
+    if (
+        message.is_turn_context
+        or is_own_model_message(message)
+        or is_queued_notice_message(message)
+        or is_parent_steering_message(message)
+    ):
         return False
     # LEGACY_COMPAT: Paused rows whose model answers name no model.
     # Legacy format: a paused run's row, or a minimal-mode checkpoint of it, whose assistant answers carry no
@@ -111,6 +118,8 @@ def is_interrupted_replay_run(run: AnyRunRecord) -> bool:
 
 def split_interrupted_tool_trace(
     tools: Sequence[ToolExecution] | None,
+    *,
+    preview_limits: ToolTracePreviewLimits = DEFAULT_TOOL_TRACE_PREVIEW_LIMITS,
 ) -> tuple[list[ToolTraceEntry], list[ToolTraceEntry]]:
     """Split cancelled-run tools into completed and still-interrupted traces.
 
@@ -120,9 +129,9 @@ def split_interrupted_tool_trace(
     interrupted: list[ToolTraceEntry] = []
     for tool in tools or ():
         if tool.result is None and tool.is_error is None:
-            interrupted.append(format_tool_started_event(tool.call)[1])
+            interrupted.append(format_tool_started_event(tool.call, preview_limits=preview_limits)[1])
         else:
-            completed.append(format_tool_completed_event(tool.call))
+            completed.append(format_tool_completed_event(tool.call, preview_limits=preview_limits))
     return completed, interrupted
 
 

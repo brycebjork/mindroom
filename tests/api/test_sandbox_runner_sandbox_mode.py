@@ -156,6 +156,8 @@ def sandbox_runner_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Itera
         {
             "RUNNER_SECRET": "must-never-leak",
             "MINDROOM_AGENT_CLI_TOKEN": "cli-must-never-leak",
+            "VIRTUAL_ENV": str(tmp_path / "runner-venv"),
+            "PYTHONPATH": str(sandbox_exec._project_src_path()),
         },
     )
     _clear_dedicated_runner_env(monkeypatch)
@@ -218,7 +220,10 @@ def test_empty_scratch_sandbox_uses_worker_workspace_without_resolve_agent_runti
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("request_execution_env must not run")),
     )
 
-    cmd = 'printf \'%s|%s|%s|%s\' "$(pwd)" "$MINDROOM_AGENT_WORKSPACE" "$HOME" "${RUNNER_SECRET:-unset}:${MINDROOM_AGENT_CLI_TOKEN:-unset}"'
+    cmd = (
+        'printf \'%s|%s|%s|%s|%s\' "$(pwd)" "$MINDROOM_AGENT_WORKSPACE" "$HOME" '
+        '"${RUNNER_SECRET:-unset}:${MINDROOM_AGENT_CLI_TOKEN:-unset}" "${VIRTUAL_ENV-unset}:${PYTHONPATH-unset}"'
+    )
     frames = _post_execute(
         client,
         worker_key=worker_key,
@@ -230,11 +235,11 @@ def test_empty_scratch_sandbox_uses_worker_workspace_without_resolve_agent_runti
         sandbox=True,
         stream_io=stream_io,
     )
-    assert frames[-1]["ok"] is True
+    assert frames[-1]["ok"] is True, frames[-1]
     output = _streamed_stdout(frames) if stream_io else frames[-1]["result"]
     worker_root = worker_root_path(storage_root, worker_key).resolve()
     expected_workspace = (worker_root / "workspace").resolve()
-    assert output == f"{expected_workspace}|{expected_workspace}|{worker_root}|unset:unset"
+    assert output == f"{expected_workspace}|{expected_workspace}|{worker_root}|unset:unset|unset:unset"
     assert not (storage_root / "agents" / "code" / "workspace").exists()
 
     if not stream_io:
@@ -660,11 +665,13 @@ def test_writable_mount_dir_autosaves_and_refuses_explicit_output_path(
         assert "mindroom_output_path is not supported in a sandboxed worker" in refused[-1]["error"]
 
 
-def test_dedicated_worker_refuses_sandbox_mount_dir_without_startup_pin(
+@pytest.mark.parametrize("stream_io", [False, True], ids=["execute", "stream_io"])
+def test_dedicated_sandbox_runner_keeps_its_pins_out_of_shell_commands(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    stream_io: bool,
 ) -> None:
-    """Dedicated workers fail closed when a sandbox mount_dir request arrives without a pinned sandbox_mount."""
+    """Dedicated runners keep checking worker and mount pins without exporting them to Bash."""
     _mounted_dir, worker_key, _expected_ino = _setup_manifest_runner(
         monkeypatch,
         tmp_path,
@@ -675,6 +682,19 @@ def test_dedicated_worker_refuses_sandbox_mount_dir_without_startup_pin(
     try:
         sandbox_runner_app.state.sandbox_runner_context = None
         with TestClient(sandbox_runner_app) as client:
+            runtime_paths = sandbox_runner_module.app_runtime_paths(sandbox_runner_app)
+            assert sandbox_exec.runner_dedicated_worker_key(runtime_paths) == worker_key
+            mismatch = _post_execute(
+                client,
+                worker_key=named_worker_key(_NORMAL_KEY, "7" * 32),
+                base_dir=None,
+                args=["printf unexpected"],
+                sandbox=True,
+                stream_io=stream_io,
+            )[-1]
+            assert (mismatch["ok"], mismatch["failure_kind"]) == (False, "tool")
+            assert "is pinned to" in mismatch["error"]
+
             refused = _post_execute(
                 client,
                 worker_key=worker_key,
@@ -682,21 +702,33 @@ def test_dedicated_worker_refuses_sandbox_mount_dir_without_startup_pin(
                 args=["pwd"],
                 kwargs={"worker": "unpinned", "mount_dir": "scratch/unpinned"},
                 sandbox=True,
+                stream_io=stream_io,
             )
             assert refused[-1]["ok"] is False
             assert refused[-1]["failure_kind"] == "worker"
             assert "pinned sandbox_mount" in refused[-1]["error"]
 
             # Empty-scratch sandbox (base_dir=None) does not require a mount pin.
+            runner_names = (
+                "MINDROOM_SANDBOX_DEDICATED_WORKER_KEY",
+                "MINDROOM_SANDBOX_DEDICATED_WORKER_ROOT",
+                "MINDROOM_SANDBOX_RUNNER_MODE",
+                "MINDROOM_SANDBOX_SHARED_STORAGE_ROOT",
+            )
+            assert all(name in runtime_paths.process_env for name in runner_names)
+            present = "".join(f"${{{name}+x}}" for name in runner_names)
+            cmd = f'test -z "{present}" && printf ok'
             empty_ok = _post_execute(
                 client,
                 worker_key=worker_key,
                 base_dir=None,
-                args=["echo ok"],
-                kwargs={"worker": "unpinned", "sandbox": True},
+                args=[cmd],
+                kwargs={"worker": "unpinned"},
                 sandbox=True,
+                stream_io=stream_io,
             )
             assert empty_ok[-1]["ok"] is True
-            assert empty_ok[-1]["result"].strip() == "ok"
+            output = _streamed_stdout(empty_ok) if stream_io else empty_ok[-1]["result"]
+            assert output == "ok"
     finally:
         sandbox_runner_app.state.sandbox_runner_context = None

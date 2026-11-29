@@ -43,6 +43,26 @@ PROMPT_CACHE_IDLE_SECONDS = 3600
 CLAUDE_CODE_PARKED_TTL_SECONDS = 30 * 60.0
 DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES = 50 * 1024
 DEFAULT_TOOL_OUTPUT_MAX_BYTES = 64 * 1024 * 1024
+DEFAULT_MAX_TOOL_ARG_VALUE_PREVIEW_CHARS = 2000
+DEFAULT_MAX_TOOL_ARGS_PREVIEW_CHARS = 2500
+DEFAULT_MAX_TOOL_RESULT_DISPLAY_CHARS = 2000
+REDACTION_MAX_TEXT_INPUT_CHARS = 64 * 1024
+REDACTION_LOOKAHEAD_CHARS = 512
+MAX_TOOL_TRACE_PREVIEW_CHARS = REDACTION_MAX_TEXT_INPUT_CHARS - REDACTION_LOOKAHEAD_CHARS
+
+
+@dataclass(frozen=True, slots=True)
+class ToolTracePreviewLimits:
+    """Character budgets for the previews of one tool call."""
+
+    max_arg_value_chars: int = DEFAULT_MAX_TOOL_ARG_VALUE_PREVIEW_CHARS
+    max_args_chars: int = DEFAULT_MAX_TOOL_ARGS_PREVIEW_CHARS
+    max_result_chars: int = DEFAULT_MAX_TOOL_RESULT_DISPLAY_CHARS
+
+
+DEFAULT_TOOL_TRACE_PREVIEW_LIMITS = ToolTracePreviewLimits()
+
+
 # Largest attachment MindRoom retains, received from Matrix or registered by a tool;
 # also the default inline primary-to-worker save cap, so every retained attachment can reach a worker.
 RETAINED_MEDIA_MAX_BYTES = 64 * 1024 * 1024
@@ -1115,9 +1135,11 @@ SCHEDULED_HISTORY_LIMIT_KEY = "com.mindroom.history_limit"
 SCHEDULED_MODEL_KEY = "com.mindroom.scheduled_model"
 SILENT_SCHEDULE_EVENT_TYPE = "io.mindroom.scheduled.trigger"
 # The hidden event a room's steward sends to the responder it selected for a message that names nobody.
-# Its content holds, under this same key, the responder's Matrix ID as `entity`, the person's events it routes as
+# Its content holds, under this same key, the responder's Matrix ID as `entity`, optional team member IDs as `entities`, the person's events as
 # `event_ids` (the answer replies to the last), and the thread the answer belongs in as `thread_id`.
 ROUTE_EVENT_TYPE = "io.mindroom.route"
+# Journal-only field outside the normalized message content: which bot may execute a team route.
+ROUTE_TEAM_OWNER_KEY = "io.mindroom.route_team_owner"
 # In a route's content: whether its `body`, the steward's prompt for the turn, holds the steward's own message tags.
 ROUTE_PROMPT_STRUCTURED_KEY = "io.mindroom.route_prompt_structured"
 # In a route handed to its responder: the long-text file of a route whose prompt is too long for one event.
@@ -1158,6 +1180,8 @@ VOICE_RAW_AUDIO_FALLBACK_KEY = "com.mindroom.voice_raw_audio_fallback"
 VOICE_TRANSCRIPT_KEY = "com.mindroom.voice_transcript"
 ATTACHMENT_IDS_KEY = "com.mindroom.attachment_ids"
 AI_RUN_METADATA_KEY = "io.mindroom.ai_run"
+# Agent names on a managed account's ad hoc team reply.
+TEAM_MEMBERS_CONTENT_KEY = "io.mindroom.team_members"
 MATRIX_TURN_DISCOVERY_EVENT_IDS_METADATA_KEY = "matrix_turn_discovery_event_ids"
 MATRIX_EVENT_ID_METADATA_KEY = "matrix_event_id"
 # Run metadata key holding the trusted hook source of the message that started the run, such as an automation prompt.
@@ -1213,6 +1237,8 @@ REASONING_CONTENT_KEY = "io.mindroom.reasoning"
 STREAM_VISIBLE_BODY_KEY = "io.mindroom.visible_body"
 STREAM_WARMUP_SUFFIX_KEY = "io.mindroom.warmup_suffix"
 TOOL_TRACE_CONTENT_KEY = "io.mindroom.tool_trace"
+# Rich payloads that belong to a Matrix edit's replacement, not its fallback.
+EDIT_REPLACEMENT_ONLY_CONTENT_KEYS = frozenset({INLINE_MEDIA_CONTENT_KEY, TOOL_TRACE_CONTENT_KEY})
 # The identity of the outbox row a payload was frozen for; a write sent outside the outbox carries none.
 DURABLE_DELIVERY_ID_KEY = "io.mindroom.delivery_id"
 STREAM_STATUS_PENDING = "pending"

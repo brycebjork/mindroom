@@ -28,6 +28,7 @@ def saas_config() -> dict:
     # Hosted tenants choose from the central OpenRouter presets in the dashboard.
     config["models"] = {name: preset.to_config_dict() for name, preset in model_defaults.SAAS_MODEL_PRESETS.items()}
     config["router"]["model"] = "luna"
+    config["defaults"]["compaction"] = {"enabled": True, "threshold_tokens": 200_000}
 
     # The instance image does not ship sentence_transformers (torch), and Hobby/Pro
     # tenants may only have an OpenRouter key, so semantic memory search embeds via OpenRouter.
@@ -71,6 +72,41 @@ def saas_config() -> dict:
             for tool in agent["tools"]
             if (tool["name"] if isinstance(tool, dict) else tool) not in hosted_excluded_tools
         ]
+
+    mind = config["agents"]["mind"]
+    del mind["access"]
+    mind.update(
+        display_name="{user_first_name}'s Mind",
+        role="Personal assistant for {user} with persistent file-based identity and memory",
+        worker_scope="user",
+        rooms=[],
+        accept_invites=True,
+        delegate_to=["mind"],
+    )
+    config["agents"] = {}
+    config["personal_agents"] = {
+        "mind": {
+            "name": "{username}_mind",
+            "workspace_template": "mind",
+            "agent": mind,
+        },
+    }
+
+    # The homeserver auto-joins humans to the lobby, where MindRoom onboards each user's own assistant.
+    del config["rooms"]["personal"]
+    config["rooms"]["lobby"] = {
+        "description": "Shared room for everyone on this MindRoom instance",
+        "join_policy": "public",
+        "listed": False,
+    }
+    config["personal_rooms"] = {
+        "agent": "mind",
+        "onboarding_rooms": ["lobby"],
+        "commands": ["!personal"],
+        "welcome_dispatch": True,
+        "requester_admin": True,
+        "backfill": True,
+    }
     return config
 
 

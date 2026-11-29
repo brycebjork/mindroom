@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 
 from mindroom.config.access import InviteAcceptancePolicy, ResponderAccessConfig  # noqa: TC001
 from mindroom.config.automations import AutomationList  # noqa: TC001
-from mindroom.config.judgment import ProbabilityJudgmentConfig  # noqa: TC001
+from mindroom.config.judgment import JudgmentConfig  # noqa: TC001
 from mindroom.config.legacy_fields import (
     RETIRED_DEFAULTS_FIELDS,
     drop_retired_fields,
@@ -31,7 +31,12 @@ from mindroom.config.validation import (
 )
 from mindroom.constants import (
     DEFAULT_COMPACTION_TIMEOUT_SECONDS,
+    DEFAULT_MAX_TOOL_ARG_VALUE_PREVIEW_CHARS,
+    DEFAULT_MAX_TOOL_ARGS_PREVIEW_CHARS,
+    DEFAULT_MAX_TOOL_RESULT_DISPLAY_CHARS,
     DEFAULT_TOOL_OUTPUT_AUTO_SAVE_THRESHOLD_BYTES,
+    MAX_TOOL_TRACE_PREVIEW_CHARS,
+    ToolTracePreviewLimits,
 )
 from mindroom.credentials.manager import validate_service_name
 from mindroom.credentials.policy import credential_service_policy
@@ -133,6 +138,36 @@ class CoalescingConfig(BaseModel):
             "marked as part of a composer submission wait for its last event instead"
         ),
     )
+
+
+class ToolTracePreviewConfig(BaseModel):
+    """Character limits for redacted tool trace previews, not for tool execution."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    max_arg_value_chars: int = Field(
+        default=DEFAULT_MAX_TOOL_ARG_VALUE_PREVIEW_CHARS,
+        ge=1,
+        # Leave room for the redactor's lookahead when scanning oversized text.
+        le=MAX_TOOL_TRACE_PREVIEW_CHARS,
+        description="Maximum characters per argument value before fitting the whole argument preview",
+    )
+    max_args_chars: int = Field(
+        default=DEFAULT_MAX_TOOL_ARGS_PREVIEW_CHARS,
+        ge=1,
+        le=MAX_TOOL_TRACE_PREVIEW_CHARS,
+        description="Maximum characters in the whole argument preview per tool call",
+    )
+    max_result_chars: int = Field(
+        default=DEFAULT_MAX_TOOL_RESULT_DISPLAY_CHARS,
+        ge=1,
+        le=MAX_TOOL_TRACE_PREVIEW_CHARS,
+        description="Maximum characters in the result preview per tool call",
+    )
+
+    def to_limits(self) -> ToolTracePreviewLimits:
+        """Take an immutable snapshot for the trace formatter."""
+        return ToolTracePreviewLimits(self.max_arg_value_chars, self.max_args_chars, self.max_result_chars)
 
 
 class BackgroundToolJobsConfig(BaseModel):
@@ -625,6 +660,10 @@ class DefaultsConfig(BaseModel):
         default=True,
         description="Whether to show tool call details inline in responses",
     )
+    tool_trace_preview: ToolTracePreviewConfig = Field(
+        default_factory=ToolTracePreviewConfig,
+        description="Character limits for redacted tool call previews in responses",
+    )
     show_reasoning: bool = Field(
         default=True,
         description="Whether streamed replies show the model's reasoning to the room",
@@ -720,8 +759,8 @@ class DefaultsConfig(BaseModel):
             "Temperature override for automatic thread summaries. "
             "Set to null to omit temperature and use provider defaults. "
             "MindRoom always uses provider temperature defaults for OpenAI GPT-5 and GPT-6 models, Vertex Claude, "
-            "Claude Opus 4.7, Opus 4.8, Mythos Preview, Claude 5 and 5.x models, and direct Google Gemini 4 Carbon, "
-            "Argon, and Hydrogen, Gemini 3.8 Flash, Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite thread summaries."
+            "Claude Opus 4.7, Opus 4.8, Mythos Preview, Claude 5 and 5.x models, and direct Google Gemini 4 Neon, "
+            "Carbon, Argon, and Hydrogen, Gemini 3.8 Flash, Gemini 3.6 Flash, and Gemini 3.5 Flash-Lite thread summaries."
         ),
     )
     thread_summary_first_threshold: int = Field(
@@ -955,7 +994,10 @@ class ModelConfig(BaseModel):
     icon: str | None = Field(default=None, description="Config-relative image path or Matrix mxc URI")
     api: Literal["responses", "chat_completions"] | None = Field(
         default=None,
-        description="OpenAI API transport; unset keeps automatic model/endpoint selection",
+        description=(
+            "API transport for openai or openrouter; unset selects automatically for openai and uses "
+            "Chat Completions for openrouter"
+        ),
     )
     host: str | None = Field(default=None, description="Optional host URL (e.g., for Ollama)")
     api_key: OptionalNonBlankStr = Field(
@@ -1088,8 +1130,8 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_api_provider(self) -> Self:
-        if self.api is not None and self.provider.strip().lower() != "openai":
-            msg = "Model api is only supported for provider: openai"
+        if self.api is not None and provider_route(self.provider) not in {"openai", "openrouter"}:
+            msg = "Model api is only supported for providers: openai, openrouter"
             raise ValueError(msg)
         return self
 
@@ -1190,9 +1232,9 @@ class RouterConfig(BaseModel):
         description="Model to use for routing decisions",
         json_schema_extra=dashboard_hint(reference="model"),
     )
-    judgment: ProbabilityJudgmentConfig | None = Field(
+    judgment: JudgmentConfig | None = Field(
         default=None,
-        description="Optional System One or OpenAI Decisions responder selection before the LLM router",
+        description="Optional System One, OpenAI Decisions, or tool-free LLM judgment for responder and team-mode selection",
     )
     # LEGACY_COMPAT: `router.accept_invites` in a config file.
     # Legacy format: `accept_invites: true|false|[patterns]` under `router:`, which chose the invites the router took.
