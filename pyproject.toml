@@ -85,6 +85,9 @@ agentql = [
   "playwright",
 ]
 airflow = []
+alpaca = [
+  "httpx>=0.27",
+]
 apify = [
   "apify-client>=1.12.2",
 ]
