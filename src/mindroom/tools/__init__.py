@@ -34,6 +34,7 @@ from mindroom.tools import (
 )
 from mindroom.tools.agentql import agentql_tools
 from mindroom.tools.airflow import airflow_tools
+from mindroom.tools.alpaca import alpaca_tools
 from mindroom.tools.apify import apify_tools
 from mindroom.tools.approved_egress import approved_egress_tools
 from mindroom.tools.arxiv import arxiv_tools

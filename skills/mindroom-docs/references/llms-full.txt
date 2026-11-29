@@ -12314,6 +12314,7 @@ Use it to pick a tool, configure its connection, and understand why a tool is un
 | [`simplefin`](#simplefin) | Balances and transactions of your bank and card accounts linked in SimpleFIN Bridge | SimpleFIN Setup Token |
 | [`garmin_connect`](#garmin_connect) | Sleep, heart rate, HRV, stress, Body Battery, steps, activities, and weigh-ins from Garmin Connect | Garmin email and password |
 | [`hevy`](#hevy) | Workouts, exercise history, and body measurements from Hevy, and routines written to it | Hevy API key (Hevy Pro) |
+| [`alpaca`](#alpaca) | Practice trading stocks and crypto with simulated money in an Alpaca paper account, plus market data | Alpaca Paper account API keys |
 
 ## Setup and Trust
 
@@ -12752,6 +12753,24 @@ Create an API key at [hevy.com/settings?developer](https://hevy.com/settings?dev
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `api_key` | `password` | `null` | Hevy API key. |
+
+## [`alpaca`]
+
+`alpaca` trades stocks and crypto with simulated money in an [Alpaca](https://alpaca.markets) paper account, for practicing strategies without real funds.
+It always talks to Alpaca's paper endpoint (`paper-api.alpaca.markets`), so live account keys are rejected and real money is never reached.
+Account tools are `get_paper_account()` (cash, buying power, equity, today's change), `get_paper_positions()`, `get_paper_orders(status="open", limit=50, symbols=None)`, and `get_paper_portfolio_history(period="1M", timeframe="1D")`.
+Trading tools are `place_paper_order(symbol, side, qty, notional, order_type="market", time_in_force, limit_price, stop_price, trail_percent, extended_hours=False)`, `cancel_paper_order(order_id)`, and `close_paper_position(symbol, qty, percentage)`.
+An order gives exactly one of `qty` (shares or coins, fractions allowed) or `notional` (dollars); `time_in_force` defaults to `day` for stocks and `gtc` for crypto pairs such as `BTC/USD`.
+Market data tools are `get_market_snapshot(symbols)` (latest trade, quote, and daily bars), `get_price_bars(symbol, timeframe="1Day", start, end, limit=100)`, `get_market_clock()`, and `get_asset_info(symbol)`.
+Stock data comes from the free IEX feed unless `stock_feed` is set to `sip`, which needs a paid Alpaca data plan.
+Options and multi-leg orders are not covered.
+In the Alpaca dashboard, switch to your Paper account, generate API keys, and save them as `api_key` and `secret_key` in the dashboard, or set `ALPACA_API_KEY` and `ALPACA_SECRET_KEY`.
+
+| Option | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `api_key` | `password` | `null` | Paper account API key ID. |
+| `secret_key` | `password` | `null` | Paper account secret key. |
+| `stock_feed` | `text` | `iex` | Stock market data feed: `iex` or `sip`. |
 
 ## Related Docs
 
