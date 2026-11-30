@@ -7,12 +7,24 @@ from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import regex
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationInfo, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from mindroom.config.judgment import JudgmentAlias, JudgmentThreshold, reject_disabled_judgment
 
 TRIGGER_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _GITHUB_REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+ScriptCheckRuntime = Literal["monty", "worker"]
 SourceType = Literal["room_message", "thread_tag", "external_event", "github_pr", "script_check"]
 FiringStatus = Literal["pending", "triaged_no", "claimed", "delivered", "failed", "skipped"]
 DisabledReason = Literal["manual", "once_consumed", "pr_closed"]
@@ -190,10 +202,21 @@ class ScriptCheckSourceSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_type: Literal["script_check"] = "script_check"
+    # LEGACY_COMPAT: Older watch_script rules did not record a runtime.
+    # Legacy format: A script_check source without runtime.
+    # Last legacy release: v2026.11.739 at this base; new authors record a resolved runtime.
+    # Handling: Keep running existing checks on the process backend.
+    # Coverage: tests/test_script_check_execution.py (worker runner tests).
+    runtime: ScriptCheckRuntime = "worker"
     agent: str
     room_id: str
     source_digest: str
     poll_interval_seconds: StrictInt = Field(default=300, ge=30, le=86400)
+
+    @property
+    def requires_placement(self) -> bool:
+        """Whether this watch needs a supported CPython process placement."""
+        return self.runtime == "worker"
 
     @field_validator("agent", "room_id")
     @classmethod
@@ -222,41 +245,16 @@ class TriageSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    instructions: str = Field(min_length=1, max_length=1000)
-    provider: Literal["llm", "typesafe", "openai_decisions"] = "llm"
-    model: str | None = None
-    threshold: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
-    timeout_seconds: float | None = Field(default=None, gt=0.0, le=30.0, allow_inf_nan=False)
+    instructions: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    judgment: JudgmentAlias | None = None
+    threshold: JudgmentThreshold = 0.8
 
-    @field_validator("instructions")
+    @field_validator("judgment")
     @classmethod
-    def validate_instructions(cls, value: str) -> str:
-        """Require non-empty triage instructions."""
-        return _strip_non_empty(value, field_name="instructions")
-
-    @field_validator("model")
-    @classmethod
-    def validate_model(cls, value: str | None) -> str | None:
-        """Reject empty model strings."""
-        return _strip_optional_non_empty(value, field_name="model")
-
-    @model_validator(mode="after")
-    def validate_provider_options(self) -> TriageSpec:
-        """Enforce provider-specific model and threshold rules."""
-        if self.provider == "llm":
-            if self.model is None:
-                msg = "model is required when triage provider is 'llm'"
-                raise ValueError(msg)
-            if self.threshold is not None:
-                msg = "threshold is not supported when triage provider is 'llm'"
-                raise ValueError(msg)
-        else:
-            if self.model is not None:
-                msg = "model must be None when triage provider is not 'llm'"
-                raise ValueError(msg)
-            if self.threshold is None:
-                self.threshold = 0.8
-        return self
+    def validate_judgment(cls, value: str | None) -> str | None:
+        """Triage must evaluate a judgment whenever it is configured."""
+        alias = None if value is None else value.strip()
+        return reject_disabled_judgment(alias, message="Triage judgment cannot be 'disabled'.")
 
 
 class TriggerTargetSpec(BaseModel):

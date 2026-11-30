@@ -23,6 +23,7 @@ from mindroom.final_delivery import (
     Owed,
     Suppressed,
     Suppression,
+    TurnEnd,
     hook_failure_reason,
     outcome_label,
 )
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
     from mindroom.message_target import MessageTarget
     from mindroom.mid_turn import MidTurnGate
     from mindroom.post_response_effects import PostResponseEffectsDeps, ResponseOutcome
+    from mindroom.run_telemetry import RunTelemetry, TurnTelemetry
     from mindroom.timing import DispatchPipelineTiming
     from mindroom.tool_system.events import ToolTraceEntry
 
@@ -230,6 +232,7 @@ class _Conversation:
     # Work that is no reply and waits here without a begun turn; the record, and so its one lock, stays while any does.
     pins: int = 0
     calls: ReplyToolCalls = field(init=False)
+    _activity_watchers: set[Callable[[], None]] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         self._idle_event.set()
@@ -280,6 +283,7 @@ class _Conversation:
         existing_turn = self._active_response_turns > 0
         self._active_response_turns += 1
         self._idle_event.clear()
+        self._notify_activity()
         return existing_turn
 
     def finish_response_turn(self) -> None:
@@ -306,6 +310,7 @@ class _Conversation:
         if self._steers_directly(message):
             self.requester_steer_event_ids.add(source_event_id)
         self._notify_changed()
+        self._notify_activity()
         return True
 
     def update_waiting_human_message(self, source_event_id: str, *, text: str | None, mentions_nobody: bool) -> None:
@@ -335,6 +340,10 @@ class _Conversation:
     def _notify_changed(self) -> None:
         self._changed.set()
         self._changed = asyncio.Event()
+
+    def _notify_activity(self) -> None:
+        for on_active in tuple(self._activity_watchers):
+            on_active()
 
     def has_pending_human_messages(self) -> bool:
         return self.pending_human_messages > 0
@@ -498,6 +507,57 @@ class ResponseLifecycleCoordinator:
         lifecycle_key = ResponseLifecycleKey(room_id=room_id, thread_id=thread_id)
         return tuple(approval_id for approval_id, key in self._approval_holds.items() if key == lifecycle_key)
 
+    def is_conversation_busy(self, room_id: str, thread_id: str | None) -> bool:
+        """Return whether a turn, approval, queued message or locked op owns the conversation."""
+        conversation = self._conversations.get(ResponseLifecycleKey(room_id, thread_id))
+        return bool(self.approval_holds(room_id, thread_id)) or (
+            conversation is not None
+            and (
+                conversation.has_active_response_turn()
+                or conversation.has_pending_human_messages()
+                or conversation.lock.locked()
+                or conversation.pins > 0
+            )
+        )
+
+    @contextmanager
+    def watch_conversation_activity(
+        self,
+        room_id: str,
+        thread_id: str | None,
+        on_active: Callable[[], None],
+    ) -> Iterator[None]:
+        """Notify synchronously when a turn or other foreground operation claims the conversation."""
+        conversation = self._conversation_for_key(ResponseLifecycleKey(room_id, thread_id))
+        conversation._activity_watchers.add(on_active)
+        try:
+            if self.is_conversation_busy(room_id, thread_id):
+                on_active()
+            yield
+        finally:
+            conversation._activity_watchers.discard(on_active)
+
+    async def run_idle_commit(
+        self,
+        room_id: str,
+        thread_id: str | None,
+        *,
+        is_still_idle: Callable[[], bool],
+        operation: Callable[[], Awaitable[bool]],
+    ) -> bool:
+        """Commit only if the conversation is idle now, without waiting behind foreground work."""
+        if self.is_conversation_busy(room_id, thread_id) or not is_still_idle():
+            return False
+        conversation = self._conversation_for_key(ResponseLifecycleKey(room_id, thread_id))
+        # No turn or pin means no lock waiter, so acquisition cannot suspend after the checks above.
+        async with conversation.lock:
+            conversation.pins += 1
+            try:
+                # The storage operation drains an accepted write even if its caller is cancelled.
+                return await operation()
+            finally:
+                conversation.pins -= 1
+
     def note_edited_source(self, source_event_id: str) -> None:
         """Count a continued reply's source as news again once its sender edits it."""
         self.continued_sources -= {source_event_id}
@@ -574,7 +634,7 @@ class ResponseLifecycleCoordinator:
         conversation = self._conversations.get(lifecycle_key)
         if conversation is not None:
             return conversation
-        # The table is capped softly: an entry stays while a turn is begun on it or a human message waits in it.
+        # The table is capped softly: an entry stays while there is unfinished work or a watcher on it.
         # A held lock always has a begun turn or a pin; checking it too keeps a mistake from making a second lock.
         if len(self._conversations) >= 100:
             for key, candidate in list(self._conversations.items()):
@@ -583,6 +643,7 @@ class ResponseLifecycleCoordinator:
                     or candidate.has_active_response_turn()
                     or candidate.lock.locked()
                     or candidate.pins
+                    or candidate._activity_watchers
                 ):
                     del self._conversations[key]
                     if len(self._conversations) < 100:
@@ -673,15 +734,17 @@ class ResponseLifecycleCoordinator:
     async def run_locked[T](self, target: MessageTarget, runtime: BotRuntimeView, op: Callable[[], Awaitable[T]]) -> T:
         """Run work that is no reply under one conversation's lock, in turn with its replies, through a reply's claim.
 
-        It begins no turn, so the conversation is not busy, and it waits out a pending approval without holding
+        It begins no response turn, and it waits out a pending approval without holding
         admission. ``op`` starts only while ``runtime`` accepts work, checked under the lock; only an approval that
         appears while this waits for the lock makes it wait and admit again.
         """
         key = target.lifecycle_key
         while True:
-            claim = _ResponseLifecycleReservation(self, key, self._conversation_for(target), None, _turn=False)
+            conversation = self._conversation_for(target)
+            claim = _ResponseLifecycleReservation(self, key, conversation, None, _turn=False)
             paused = False
             try:
+                conversation._notify_activity()
                 while key in self._approval_holds.values():
                     if not await runtime.wait_for_admission_or_shutdown(self._approval_released.wait()):
                         raise ResponseAdmissionRefusedError
@@ -834,6 +897,7 @@ class ResponseHookService:
         response_text: str,
         response_event_id: str,
         delivery_kind: Literal["sent", "edited"],
+        run: RunTelemetry | None = None,
     ) -> None:
         if identity.response_kind == "ai" and self.reply_mirror is not None:
             try:
@@ -864,6 +928,7 @@ class ResponseHookService:
                 response_kind=identity.response_kind,
                 envelope=identity.response_envelope,
             ),
+            run=run,
         )
         await emit(
             self.hook_context.registry,
@@ -879,6 +944,7 @@ class ResponseHookService:
         identity: ResponseIdentity,
         visible_response_event_id: str | None = None,
         failure_reason: str | None = None,
+        run: RunTelemetry | None = None,
     ) -> None:
         if not self.hook_context.registry.has_hooks(EVENT_MESSAGE_CANCELLED):
             return
@@ -891,6 +957,7 @@ class ResponseHookService:
                 response_kind=identity.response_kind,
                 failure_reason=failure_reason,
             ),
+            run=run,
         )
         await emit(self.hook_context.registry, EVENT_MESSAGE_CANCELLED, context)
 
@@ -899,6 +966,9 @@ class ResponseHookService:
         event_name: str,
         identity: ResponseIdentity,
         outcome: TurnOutcome | None = None,
+        *,
+        run: RunTelemetry | None = None,
+        routing_metadata: dict[str, object] | None = None,
     ) -> None:
         """Run one turn lifecycle event's hooks for the turn ``identity`` names."""
         if not self.hook_context.registry.has_hooks(event_name):
@@ -908,6 +978,8 @@ class ResponseHookService:
             turn_id=identity.turn_id,
             envelope=identity.response_envelope,
             outcome=outcome,
+            run=run,
+            routing_metadata=routing_metadata,
         )
         # How the turn settled is decided: one cancelled observer of its pause or end does not keep the rest from it.
         await emit(
@@ -988,12 +1060,14 @@ class ResponseLifecycle:
         *,
         identity: ResponseIdentity,
         pipeline_timing: DispatchPipelineTiming | None,
+        telemetry: TurnTelemetry | None = None,
     ) -> None:
         self.deps = deps
         self.identity = identity
         self.pipeline_timing = pipeline_timing
         # How the last finalization settled the turn; None until one ran.
         self._turn_end: TurnOutcome | Literal["paused"] | None = None
+        self._telemetry = telemetry
 
     async def start_turn(self, *, resumed: bool) -> None:
         """Emit ``turn:started``, or ``turn:resumed`` when the turn's approval resumes it."""
@@ -1003,7 +1077,7 @@ class ResponseLifecycle:
         )
 
     @asynccontextmanager
-    async def turn(self, *, approval_owns_end: Callable[[TurnOutcome], Awaitable[bool]]) -> AsyncIterator[None]:
+    async def turn(self, *, approval_owns_end: Callable[[TurnEnd], Awaitable[bool]]) -> AsyncIterator[None]:
         """Run one settlement of the turn, then emit its ``turn:paused``, or its ``turn:ended`` unless an approval owns it.
 
         How the block's finalization settled the turn decides the event; a block that raised before any finalization
@@ -1022,12 +1096,25 @@ class ResponseLifecycle:
             if end == "paused":
                 await hooks._emit_turn_event(EVENT_TURN_PAUSED, self.identity)
             # With no turn:ended hook there is no end to emit, so no journal read decides who owns it.
-            elif hooks.hook_context.registry.has_hooks(EVENT_TURN_ENDED) and not await approval_owns_end(end):
-                await self.end_turn(end)
+            elif hooks.hook_context.registry.has_hooks(EVENT_TURN_ENDED):
+                telemetry = self._telemetry
+                settled = TurnEnd(
+                    end,
+                    telemetry.run if telemetry is not None else None,
+                    telemetry.routing_metadata if telemetry is not None else None,
+                )
+                if not await approval_owns_end(settled):
+                    await self.end_turn(settled)
 
-    async def end_turn(self, outcome: TurnOutcome) -> None:
+    async def end_turn(self, end: TurnEnd) -> None:
         """Emit the turn's ``turn:ended``."""
-        await self.deps.response_hooks._emit_turn_event(EVENT_TURN_ENDED, self.identity, outcome)
+        await self.deps.response_hooks._emit_turn_event(
+            EVENT_TURN_ENDED,
+            self.identity,
+            end.outcome,
+            run=end.run,
+            routing_metadata=end.routing_metadata,
+        )
 
     def _raise_if_process_shutdown(self) -> None:
         """Stop best-effort lifecycle work once orderly process shutdown owns cancellation."""
@@ -1055,9 +1142,12 @@ class ResponseLifecycle:
         *,
         build_post_response_outcome: Callable[[FinalDeliveryOutcome], ResponseOutcome],
         post_response_deps: Callable[[], PostResponseEffectsDeps],
+        run: RunTelemetry | None = None,
     ) -> FinalDeliveryOutcome:
         """Run outer lifecycle finalization and return the canonical terminal outcome."""
         post_response_outcome = build_post_response_outcome(final_delivery_outcome)
+        if run is None and self._telemetry is not None:
+            run = self._telemetry.run
         self._turn_end = _turn_end_for(final_delivery_outcome.ending, run_succeeded=post_response_outcome.run_succeeded)
         if isinstance(final_delivery_outcome.ending, AwaitingApproval | Owed):
             await self._finalize_suspended(
@@ -1080,12 +1170,14 @@ class ResponseLifecycle:
                         response_text=final_delivery_outcome.final_visible_body,
                         response_event_id=response_event_id,
                         delivery_kind=final_delivery_outcome.delivery_kind,
+                        run=run,
                     )
             elif (failure_reason := hook_failure_reason(final_delivery_outcome.ending)) is not None:
                 await self.deps.response_hooks._emit_cancelled_response(
                     identity=self.identity,
                     visible_response_event_id=response_event_id,
                     failure_reason=failure_reason,
+                    run=run,
                 )
             self._raise_if_process_shutdown()
         await self._apply_effects_safely(

@@ -84,12 +84,15 @@ Matrix sync callback
 | `participation.py` | Framework-independent participation state: one immutable decision, concurrent checks, and approval-preserving settlement |
 | `participation_hook.py` | The reply's participation check as a pre-request loop hook: the configured judgment backend on a projection with tool calls and files as placeholders, or a decision request on the reply's exact messages, ending the run when it stays silent |
 | `judgment/` | Backend-independent boolean and choice questions, minimized context, shared execution limits, the bounded HTTP client, and LLM, System One, and OpenAI Decisions adapters |
-| `participation_judgment.py` | Bind the participation rubric to an opt-in LLM, TypeSafe, or OpenAI Decisions judge and map its result to a participation decision |
+| `config/judgment.py` | Provider definitions for the named `judgments` registry; probability thresholds belong to each use site |
+| `config/judgment_resolution.py` | Named judgment lookup and inheritance for agent participation, mid-turn, and cold-cache settings |
+| `config/participation.py` | Inheritable adaptive participation settings, including the judgment alias and threshold |
+| `participation_judgment.py` | Bind the participation rubric to the resolved judge and map its result to a participation decision |
 | `mid_turn.py` | Per-response finish-or-wrap-up decisions over immutable queued-message snapshots |
 | `mid_turn_judgment.py` | Bind the active request and agent settings to the shared LLM, TypeSafe, or OpenAI Decisions judgment backend |
-| `config/mid_turn.py` | Opt-in agent settings for the mid-turn judgment backend and decision instructions |
+| `config/mid_turn.py` | Inheritable mid-turn settings, including the judgment alias, threshold, and instructions |
 | `judgment/cold_cache.py` | Decide from a thread's idle time and an opt-in judge whether the thread moves to the agent's cheap model |
-| `config/cold_cache.py` | Opt-in agent settings for the cold-cache judgment backend |
+| `config/cold_cache.py` | Inheritable cold-cache settings, including the judgment alias and threshold |
 | `config/room_activity.py` | `defaults.room_activity` and its per-agent field overrides for the other-threads note |
 | `providers/tool_policy.py` | A decision request's tool policy: `tool_choice` "none" keeps tool schemas and allows no tool use, native tools included |
 | `config/participation.py` | Opt-in participation settings for existing thread agents: bounded pause and decision instructions |
@@ -123,6 +126,8 @@ Matrix sync callback
 | `pending_event_worker.py` | Decides when pending journal work runs, and wakes itself again whenever a pass stops early |
 | `command_turn_executor.py` | Command execution and durable command/config mutation journals |
 | `reaction_dispatch.py` | Durable semantic routing for Matrix reactions, and the `reaction:received` hooks for reactions no built-in consumer took |
+| `turn_plan.py` | Builds the planner context and applies the winning per-turn proposal without changing conversation settings |
+| `turn_rerun.py` | Validates a reaction against the reply and its source turn, then admits a new reply without editing the original |
 | `user_stop_reconciliation.py` | Records a Stop reaction on the reply it stops |
 | `visible_response_reconciliation.py` | Visible Matrix response recovery, adoption, and replay reconciliation, and the settlement of the sources a turn's response left unclaimed |
 | `turn_store.py` | One agent's turn state for the runtime: awaited reads and writes over `event_journal/turn_rows.py`, the in-process claim registry, and locked source and edit-snapshot preparation |
@@ -134,6 +139,8 @@ Matrix sync callback
 | `response_turn.py` | The streaming response-turn driver behind agent and team turns and the collector blocking callers read it with (attempt loop, model-switch continuation, empty-run retry, the turn record and its interrupted row), `ResponseTurnContext` with a turn's inputs, and the run metadata and request-log context a turn binds around its model requests and stream pulls |
 | `loop_hooks.py` | The hooks every run or resume installs on the agent loop, composed once in the order the turn applies them; `agent_loop_hooks` and `leader_loop_hooks` name what an agent's and a team leader's run differ by, and `HookTurn` holds what every run takes from its turn |
 | `run_storage.py` | Where an agent or team run stores (`RunStorage`, taken from a scope context or bound to a turn), the terminal record it hands over and the error when it hands none, and the persist callback that keeps and stores it |
+| `judgment/observation.py` | Content-free judgment summaries and scope binding for their observer |
+| `run_telemetry.py` | Typed run identity, model, usage, and provider-attempt summary for terminal turn hooks |
 | `response_attempt.py` | Runs one visible response attempt as its reply span's cancellable task |
 | `final_delivery.py` | `TurnEnding`, the one typed value of how a reply turn ended, the delivery outcome that carries it, and the views derived from it: an approval's failure, the `message:cancelled` reason, and the timing label |
 | `response_lifecycle.py` | Shared response lifecycle helpers, the response hooks and silent-schedule result record, queued-notice state, and the approval holds it follows from `ApprovalSignals` |
@@ -247,6 +254,7 @@ Matrix sync callback
 | `orchestration/server_state.py` | Each entity's runtime origin, worker computer, and role, published per room as state so MindRoom Chat finds its server and shows what the entity does |
 | `orchestration/services.py` | `RuntimeService`, the sync-and-stop shape of the long-running services that follow the active config |
 | `orchestration/call_transcripts_runtime.py` | The call transcript service in the runtime: the steward it reads each room through and the poster it posts through, the loop that checks calls every 15 seconds (while call transcripts are off, only holding calls to the one-day limit), the service the API routes reach, and the agent call in a room, read through the agent answering calls there |
+| `orchestration/idle_compaction_runtime.py` | Supervised idle-compaction sweep: scope and cursor discovery, foreground guards, and optimistic commit admission |
 | `orchestration/tool_job_runtime.py` | Managed job lifecycle: recovery, revocation, published jobs state, follow-ups, and retention |
 | `orchestration/script_runtime.py` | Background script lifecycle: startup recovery of preserved runs, reload revocation, maintenance passes, the published worker lease, and when script tools are served |
 | `orchestration/workflow_runtime.py` | Builds the workflow store and engine on the script runtime, ties the engine's life to the orchestrator's, and follows each script-runtime pass by settling runs whose attempts ended, resuming interrupted ones with their owner's live context, and pruning runs past the script retention |
@@ -299,12 +307,12 @@ Matrix sync callback
 | `config/main.py` | Root Pydantic schema, validation, and serialization without loading providers or building tool registries |
 | `config/runtime.py` | Load authored YAML, expand the agent roster, and validate against providers and tool registries |
 | `config/authored_overrides.py` | Layers authored tool overrides and defines the sentinel that clears an inherited override |
-| `config/resolution.py` | What one agent, team, or scope gets from the config, every inherited value filled in (`resolve_scope`, `resolve_agent`, and one function per fact) |
+| `config/resolution.py` | What one agent, team, or scope gets from the config, with inherited settings applied (`resolve_scope`, `resolve_agent`, and one function per fact) |
 | `config/personal_rooms.py` | Opt-in personal-room settings and validation for commands, aliases, and message templates |
 | `config/personal_agents.py` | `personal_agents` templates, the roster store, and expansion of roster entries into ordinary agents before config validation |
 | `config/slack.py` | The top-level `slack:` section: the email domain and Matrix user ID template that map Slack workspace members to Matrix users; also validates the `slack` tool's `channels` and `room` across agents and lists the agents that answer Slack channels |
 | `routing.py` | Intelligent responder selection when no agent or team is mentioned |
-| `routing_judgment.py` | Opt-in bounded System One or OpenAI Decisions responder selection, with explicit no-fit outcomes and existing LLM routing fallback |
+| `routing_judgment.py` | Bounded responder selection using a named judgment backend, with explicit no-fit outcomes and ordinary LLM routing fallback |
 | `teams/formation.py` | Forming a team from one turn: who was asked, who is eligible, which members can be materialized, and the execution-time mode choice for an ad hoc team |
 | `teams/members.py` | Resolving a team's exact members without silent shrinkage, the leader's and members' model aliases for a turn, and `build_team_spec`: the leader's model, prompt, job controls, call budget, and history settings with each member's roster entry and the build its first delegation makes |
 | `teams/spec.py` | `TeamMode`, `TeamMember` with its `MemberBuild`, and `TeamSpec`: what a team run is built from |
@@ -409,6 +417,8 @@ Matrix sync callback
 | `providers/identity.py` | `model_identity`, a configured model's provider name and effective model ID read from its config alone, which every provider builder and pricing take |
 | `providers/anthropic/messages.py` | The Claude adapter (`ModelProvider`) for the direct API, Vertex AI, and Bedrock Mantle routes, with their client factories, error mapping, and `build_provider` |
 | `providers/claude_code/` | Claude Code subscription adapter: lazy SDK loading, isolated prompts and MCP tools, and parked process continuation |
+| `providers/github_copilot/` | GitHub Copilot adapter: spawned SDK runtime, verified tool inventory, and external tool handoff |
+| `providers/session_prompt.py` | SDK-free cold checkpoint and continuation matching shared by Claude Code and Copilot |
 | `claude_sdk_process.py` | Shared Claude Agent SDK process ownership, message draining, and user-message envelope |
 | `providers/anthropic/settings.py` | Claude route settings parsed from `extra_kwargs` under Agno's field names, and the keys each route accepts |
 | `providers/anthropic/wire.py` | Claude Messages API formatting of messages and tools, and parsing of the finished response into an assistant message that stores its blocks once, in request shape |
@@ -479,6 +489,7 @@ Matrix sync callback
 | `llm/prompt_cache.py` | Decide when a cache is safe to reuse or its prefix safe to change, independently of reported token usage |
 | `history/request_size.py` | The one sizing rule of every model request: the latest answer's reported size when the request extends that answer's request, else the route's estimate; and the frame a reply's requests hold around its history |
 | `history/runtime.py` | Prepares a scope's history before a reply (replay plan and compaction check), runs live manual compaction, and coordinates compaction lifecycle reporting |
+| `history/idle_compaction.py` | Cache-aware quietness, spend and gain checks, and portable compaction of a loaded idle conversation |
 | `history/compaction.py` | Scoped compaction persistence, hook emission, and lifecycle orchestration for stored scopes and running turns |
 | `history/summarizer.py` | Pure compaction summarization engine: summary model loading, cache-warm fork attempt, lazy native-checkpoint scan, and XML chunking |
 | `token_counting/families.py` | The local token counter of each model: its own tiktoken encoding on routes serving OpenAI's models, else o200k_base scaled by a per-family margin; loads o200k_base in the background |
@@ -586,7 +597,6 @@ Matrix sync callback
 | `workers/backends/dedicated_launch.py` | The runner environment and startup manifest every dedicated Docker or Kubernetes worker starts with, from its backend's container layout |
 | `shell/process.py` | Managed OS process lifecycle, Linux idle/systemd slice launch wrapping, and Bash 126/127 launch classification (with `shell/_process_target.py` for verified cgroup v2 scope/session targeting and `shell/parent_death_exec.py` for parent-death supervision) |
 | `shell/output.py` | Pure shell output primitives: rolling tail buffers, bounded temp spools (`SpoolCapture`), stream draining, and completion/timeout formatters |
-| `shell/spill_receipt.py` | SDK- and filesystem-free recognition of shell output spill receipts |
 | `shell/output_capture.py` | Workspace output-file destination policy, completion validation, and atomic publication composing `SpoolCapture` |
 | `shell/background_log.py` | Bounded live log files, rotation/sweeping, and status trailers for auto-backgrounded shell runs |
 | `shell/environment.py` | Child environment and Bash startup handling for shell tool launches |
@@ -694,7 +704,7 @@ Matrix sync callback
 | `authorization.py` | Sender and per-agent authorization checks |
 | `room_agent_access.py` | The room access check the worker Computer and plugin routes share, and each admitted agent's workspace root and file and terminal access for one caller in one room |
 | `api/agent_profiles.py` | `GET /api/rooms/{room_id}/agents/{agent_user_id}/profile`: an agent's role, the model it runs in the room, and a catalog of the toolkits its config gives its Matrix turns there (registry names, descriptions, categories; no toolkit is built), for Chat's agent card |
-| `api/room_triggers.py` | `GET`/`PATCH`/`DELETE /api/rooms/{room_id}/triggers`: client-session room-scoped trigger listing (with cross-room watch redaction and allowlisted fields) plus strict owner-only enable/disable and delete |
+| `api/room_triggers.py` | `GET`/`PATCH`/`DELETE /api/rooms/{room_id}/triggers`: client-session room-scoped trigger listing (with cross-room watch redaction and allowlisted fields) plus strict owner-only enable/disable and delete; `GET /api/client/triggers`: same listing grouped by joined room |
 | `api/workspace_files.py` | Chat clients' `/api/rooms/{room_id}` routes to the workspaces of a room's agents: list them, read and change their files, follow changes |
 | `workspace_files/operations.py` | The file operations behind those routes, confined to the workspace without following links out, and the credentials they hide (`is_hidden`) |
 | `workspace_files/watch.py` | One scanner per workspace that feeds its change streams the changed paths, scanning without following links |
@@ -703,7 +713,7 @@ Matrix sync callback
 | `config/legacy_access.py` | One-shot migration from retired access fields to the membership schema; delete with the retired fields |
 | `thread_utils.py` | Thread analysis and agent detection |
 | `session_ids.py` | Leaf helpers for the canonical persisted room/thread session ID |
-| `turn_model.py` | The model one turn runs: explicit choice, thread and room overrides, authored model, the team rule, then the budget fallback |
+| `turn_model.py` | The model one turn runs: explicit choice, thread and room overrides, a per-turn plan, authored model, the team rule, then the budget fallback |
 | `thread_models.py` | Durable per-thread model overrides backing `!model` and the `thread_model` tool |
 | `room_settings.py` | The runtime's copy of each room's `reply_mode`, `model` and `thread_mode` settings in `io.mindroom.room_settings` state: reads, writes through the steward, live events, backing `!reply_mode`, `!room_model`, `!thread_mode`, plugin routes and clients |
 | `legacy_room_settings.py` | Reads and removes the per-room override files older runtimes stored, as each override moves into its room's setting |
@@ -755,12 +765,13 @@ Matrix sync callback
 | `slack/legacy_watch_migration.py` | One-time atomic migration of legacy `<control_state>/slack/watches.json` rules and unexpired replay watch thread roots into `reactive_triggers.db` before archiving `watches.json.migrated` |
 | `custom_tools/slack.py` | The `slack` toolkit: personal calls with the requester's own Slack user token, project calls with the app's bot token only in listed channels the bot belongs to; search, recent conversations, read, post, edit, delete, react, workspace downloads and uploads through `slack/files.py`, rendered by `slack/render.py`, refusing writes during Slack trigger turns |
 | `event_sources.py` | Slim internal and plugin-extensible `EventSource` base class, descriptors, `EventSourceContext`, `ValidatedSubscription`, reload-safe token-fenced `EventSourceRegistry`, and `EventSourceEmitter` seam |
+| `config/triggers.py` | The top-level `triggers:` section for direct signed webhooks, reactive watches, shared event sources, and script checks |
 | `external_triggers/heartbeat.py` | Supervised monitor for reusable webhooks that posts quiet-period notices without waking agents |
 | `reactive_triggers/` | Durable event-driven reactive triggers in the primary runtime: room messages, thread tag transitions, GitHub PR watches, scheduled `script_check` triggers, YAML webhook and registered `EventSource` external event sources, tool-less cheap triage, and owner-scoped Matrix wake-agent dispatch |
 | `reactive_triggers/models.py` | Validated Pydantic models for reactive trigger rules, source specs (`room_message`, `thread_tag`, `external_event`, `github_pr`, `script_check`), checkpoints (`ScriptCheckCheckpoint`), triage specs, target specs, normalized `TriggerEvent`, and firing records |
 | `reactive_triggers/store.py` | Primary-only SQLite store (`<control_state>/reactive_triggers.db`) for reactive trigger rules, in-place rule updates, monotonic room cursors, thread tag, GitHub PR, and `script_check_checkpoints` tables, `applied_migrations`, idempotent firing queues, recent firing history, atomic `once`/rate-limit/cooldown/quota claims, and 30-day pruning |
 | `reactive_triggers/matching.py` | Deterministic event matching for room messages (room, thread, alias-aware senders, timeout-bounded regex) and external events (structured field equality with dot-path lookup), plus trigger loop-protection guards |
-| `reactive_triggers/triage.py` | Strictly tool-less, fail-closed cheap triage over untrusted event payloads via the `judgment` subsystem (`llm`, `typesafe`, and `openai_decisions`) |
+| `reactive_triggers/triage.py` | Strictly tool-less, fail-closed triage of untrusted event payloads using a named backend from `judgments` |
 | `reactive_triggers/dispatch.py` | Owner-scoped Matrix wake-agent delivery: re-checks policy, owner authorization, room membership, and `include_bots` target self-loop guards at fire time, formats `<untrusted_event_data>` payloads, and stamps owner and loop-guard metadata |
 | `reactive_triggers/external_sources.py` | Verification, payload normalization (including canonical `allowed_repos` casing), subscriber authorization, and SQLite fan-out for shared `github` (HMAC-SHA256), generic `hmac` (HMAC-SHA256), and `ed25519` event sources served at `POST /api/event-sources/{source_id}` |
 | `reactive_triggers/script_check.py` | Fixed stdlib bootstrap (`SCRIPT_CHECK_BOOTSTRAP_SOURCE`), authoring AST/size validation, finite-JSON state and event normalization, and unified live access checks (`check_script_check_access`) for scheduled `script_check` triggers |

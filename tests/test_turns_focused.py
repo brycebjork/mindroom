@@ -5178,6 +5178,7 @@ async def test_scheduled_new_thread_survives_router_handoff_in_room_mode(
         "entity": _entity_user_id(config, "general"),
         "event_ids": [scheduled_event.event_id],
         "thread_id": scheduled_event.event_id,
+        "has_media": False,
     }
     # The route carries the prompt its steward read, the task's own text.
     assert route["body"] == scheduled_event.body
@@ -7541,7 +7542,7 @@ async def test_adaptive_text_admission_delays_then_passes_participation(
     """Agent participation delays ad hoc room text and follows it through response admission."""
     config.agents["general"].rooms = []
     config.rooms = {}
-    config.agents["general"].participation = ParticipationConfig(
+    config.defaults.participation = ParticipationConfig(
         debounce_seconds=30.0 if mention else 0.1,
         decline_reaction="👍",
     )
@@ -7569,7 +7570,7 @@ async def test_adaptive_text_admission_delays_then_passes_participation(
         assert harness.runner.requests[0].participation is None
         assert "my thought" in harness.runner.requests[0].prompt
     else:
-        assert harness.runner.requests[0].participation is config.agents["general"].participation
+        assert harness.runner.requests[0].participation == config.defaults.participation
         assert harness.runner.requests[0].participation.decline_reaction == "👍"
     await harness.gate.drain_all()
 
@@ -8881,16 +8882,25 @@ async def test_a_persons_own_message_cannot_make_an_agent_post_its_text(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_route_too_large_for_one_event_is_read_whole_from_its_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "originals",
+    [("$question:localhost",), ("$question:localhost", "$followup:localhost")],
+    ids=["single", "batch"],
+)
+async def test_a_route_too_large_for_one_event_is_read_whole_from_its_file(
+    tmp_path: Path,
+    originals: tuple[str, ...],
+) -> None:
     """A prompt too long for one event travels as the route's long-text file, which its responder reads whole.
 
     While the file cannot be downloaded the responder waits: the route's own text is only a preview of the prompt.
+    Only a route with one original can safely keep the full prompt in the turn ledger.
     """
     config = _two_agent_config(tmp_path)
     harness = _build_harness(config, tmp_path)
     room = _room_with_members(config, "general", "research")
     prompt = "Which release is next? " + "Details. " * 8_000
-    sent = _route_content(config, thread_id="$question:localhost", body=prompt)
+    sent = _route_content(config, thread_id=originals[0], event_ids=originals, body=prompt)
     settings = {constants.SCHEDULED_MODEL_KEY: "default", constants.SCHEDULED_HISTORY_LIMIT_KEY: 3}
     sent |= {constants.ROUTE_PROMPT_STRUCTURED_KEY: True, **settings}
     wire, file = await _route_with_file(sent)
@@ -8914,7 +8924,12 @@ async def test_a_route_too_large_for_one_event_is_read_whole_from_its_file(tmp_p
     assert request.prompt == prompt
     assert request.current_prompt_is_structured is True
     assert request.user_id == _SENDER
-    assert request.prompt_source_event_ids == ("$question:localhost",)
+    assert request.prompt_source_event_ids == originals
+    # Multiple originals share a single physical route, so never store the full joined prompt under that ID.
+    source = request.response_envelope.source_event_id
+    stored = await harness.turn_store.get_turn_record(source)
+    assert stored is not None
+    assert stored.source_event_prompts == {source: prompt if len(originals) == 1 else wire["body"]}
     client.room_get_event.assert_not_awaited()
 
 
@@ -9328,6 +9343,7 @@ async def test_an_upload_with_a_long_caption_is_routed_and_answered_whole(
 
     [route] = steward.gateway.routes
     assert route[constants.ROUTE_EVENT_TYPE]["event_ids"] == [upload.event_id, text.event_id]
+    assert route[constants.ROUTE_EVENT_TYPE]["has_media"] is True
     assert caption in route["body"]
 
     responder = _build_harness(config, tmp_path / "responder")
@@ -9336,6 +9352,9 @@ async def test_an_upload_with_a_long_caption_is_routed_and_answered_whole(
 
     [request] = responder.runner.requests
     assert request.prompt == route["body"]
+    recorded = await responder.turn_store.get_turn_record(request.response_envelope.source_event_id)
+    assert recorded is not None
+    assert recorded.has_media is True
     responder.runtime.client.room_get_event.assert_not_awaited()
 
 
@@ -9851,7 +9870,8 @@ async def test_ordinary_explicit_team_keeps_coordinate_fallback_despite_route_ow
 ) -> None:
     """An ordinary message cannot opt in to the routed team's collaboration fallback."""
     config = _two_agent_config(tmp_path)
-    config.router.judgment = LLMJudgmentConfig(provider="llm", model="default")
+    config.judgments["router"] = LLMJudgmentConfig(provider="llm", model="default")
+    config.router.judgment = "router"
     install_model_providers(monkeypatch, {"default": ScriptedModel([answer('{"choice":null}')])})
     harness = _build_harness(config, tmp_path)
     room = _room_with_members(config, "general", "research")

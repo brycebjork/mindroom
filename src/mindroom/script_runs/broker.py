@@ -54,8 +54,8 @@ from mindroom.tool_system.invocation import (
 )
 from mindroom.tool_system.progress import structured_tool_result
 from mindroom.tool_system.runtime_context import (
-    ToolRuntimeContext,
-    tool_runtime_context,
+    DetachedToolRuntime,
+    tool_execution_scope,
 )
 from mindroom.tool_system.tool_calls import sanitize_failure_text
 from mindroom.tool_system.tool_function import ToolGate, ToolOutcome
@@ -70,6 +70,7 @@ from mindroom.tool_system.worker_proxy_client import to_json_compatible
 from mindroom.tool_system.worker_routing import (
     ResolvedWorkerTarget,
     build_agent_toolkit_worker_target,
+    durable_conversation_scope,
     parse_tool_execution_identity_payload,
 )
 from mindroom.workflow_runs.faults import hold
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
 
     from mindroom.config.main import Config
     from mindroom.tool_system.authoring import Toolkit
+    from mindroom.tool_system.runtime_context import ToolExecutionContext, ToolRuntimeContext
     from mindroom.tool_system.tool_function import ToolFunction
 
 __all__ = [
@@ -152,7 +154,7 @@ class ScriptRuntimeResolver(Protocol):
         """Return allowed, denied, or unavailable live room-and-agent authority."""
         ...
 
-    def resolve(self, run: ScriptRunRecord, *, correlation_id: str) -> ToolRuntimeContext:
+    def resolve(self, run: ScriptRunRecord, *, correlation_id: str) -> ToolExecutionContext:
         """Rebuild the live context for the durable run owner."""
         ...
 
@@ -160,7 +162,7 @@ class ScriptRuntimeResolver(Protocol):
         self,
         run: ScriptRunRecord,
         *,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
     ) -> ScriptRuntimeWorkerAuthority:
         """Resolve the live worker allocation and context-derived routing authority."""
         ...
@@ -206,7 +208,7 @@ class ScriptRuntimeWorkerAuthority:
 
 @dataclass(frozen=True, slots=True)
 class _PreparedExecution:
-    context: ToolRuntimeContext
+    context: ToolExecutionContext
     correlation_id: str
     source_config: Config
     toolkit: Toolkit
@@ -434,9 +436,21 @@ class ScriptToolBroker:
             run = None
         expected_hash = run.token_hash if run is not None else "0" * len(token_hash)
         matches = hmac.compare_digest(expected_hash, token_hash)
-        if run is not None and matches and not run.accepts_calls and run.run_kind == "workflow":
+        if (
+            run is not None
+            and matches
+            and not run.accepts_calls
+            and run.run_kind == "workflow"
+            and (run.execution_identity.get("channel") != "headless" or self._live_authorization(run))
+        ):
             raise WorkflowAttemptRevokedError(_CALL_UNAVAILABLE)
-        if run is None or not matches or not run.accepts_calls or not self._live_authorization(run):
+        if (
+            run is None
+            or run.runtime == "monty"
+            or not matches
+            or not run.accepts_calls
+            or not self._live_authorization(run)
+        ):
             raise ScriptBrokerAuthenticationError(_CALL_UNAVAILABLE)
         return run
 
@@ -510,14 +524,34 @@ class ScriptToolBroker:
         # The call's task is created in here and keeps the context it is created in.
         token = _WORKFLOW_CALL.set(_WorkflowCall(waits=waits, gate_only=gate_only))
         try:
-            await run_coroutine_until_complete(
-                self._accept_prepared_call(request, authorization=None, authenticated=True),
-            )
+            return await self._execute_trusted_call(request)
         finally:
             _WORKFLOW_CALL.reset(token)
-        task = self._tasks.get((run.run_id, call_id))
+
+    async def execute_for_script_check(
+        self,
+        run: ScriptRunRecord,
+        *,
+        call_id: str,
+        grant: ScriptToolGrant,
+        arguments: dict[str, object],
+    ) -> ScriptCallRecord:
+        """Broker an in-process Monty request with the same live grants and sticky denials as worker ticks."""
+        if run.runtime != "monty" or not self.has_active_check_tick(run.run_id):
+            raise ScriptBrokerAuthenticationError(_CALL_UNAVAILABLE)
+        try:
+            return await self._execute_trusted_call(ScriptToolCallRequest(run.run_id, call_id, grant, arguments))
+        except (ScriptCapabilityError, ScriptBrokerAuthenticationError):
+            self._mark_script_check_tool_denied(run.run_id)
+            raise
+
+    async def _execute_trusted_call(self, request: ScriptToolCallRequest) -> ScriptCallRecord:
+        await run_coroutine_until_complete(
+            self._accept_prepared_call(request, authorization=None, authenticated=True),
+        )
+        task = self._tasks.get((request.run_id, request.call_id))
         if task is None:
-            return await asyncio.to_thread(self.get_call, run.run_id, call_id)
+            return await asyncio.to_thread(self.get_call, request.run_id, request.call_id)
         # The call stays the broker's: a caller that is cancelled must not stop a tool mid-effect.
         return await asyncio.shield(task)
 
@@ -768,7 +802,7 @@ class ScriptToolBroker:
         context = prepared.context
         function = prepared.function
         tick_slot = self._check_ticks.get(run.run_id) if run.run_kind == "script_check" else None
-        with tool_runtime_context(context):
+        with tool_execution_scope(context):
             authored_decision = await _request_authored_confirmation(
                 runtime_resolver=self.runtime_resolver,
                 origin=origin,
@@ -975,7 +1009,7 @@ def _bearer_token(authorization: str | None) -> str:
 
 def _validate_resolved_authority(
     run: ScriptRunRecord,
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     worker_authority: ScriptRuntimeWorkerAuthority,
 ) -> None:
     durable_identity = parse_tool_execution_identity_payload(
@@ -999,7 +1033,7 @@ def _validate_resolved_authority(
     ).worker_target
     expected_durable_worker_key = (
         None
-        if run.local_unsafe or expected_process_worker_target.worker_key is None
+        if run.runtime == "monty" or run.local_unsafe or expected_process_worker_target.worker_key is None
         else script_worker_key_for_run(expected_process_worker_target.worker_key, run.run_id)
     )
     if run.worker_key != expected_durable_worker_key:
@@ -1009,7 +1043,7 @@ def _validate_resolved_authority(
         durable_identity != live_identity
         or durable_identity.agent_name != run.agent_name
         or durable_identity.requester_id != run.owner_user_id
-        or durable_identity.room_id != run.room_id
+        or durable_conversation_scope(durable_identity) != run.room_id
         or durable_identity.resolved_thread_id != run.thread_root_event_id
         or worker_authority.worker_id != run.worker_id
         or worker_authority.local_unsafe != run.local_unsafe
@@ -1023,7 +1057,7 @@ async def _request_approval(runtime_resolver: ScriptRuntimeResolver, **request: 
     """Ask for the requester's decision on one call, and tell the workflow call that waits for it while it does."""
     workflow_call = _WORKFLOW_CALL.get()
     waits = None if workflow_call is None else workflow_call.waits
-    if waits is None:
+    if waits is None or isinstance(request["context"], DetachedToolRuntime):
         return await runtime_resolver.request_approval(**request)
     await waits("approval")
     decision = await runtime_resolver.request_approval(**request)
@@ -1041,7 +1075,7 @@ def _deny_script_check_approval(tick_slot: ScriptCheckTickSlot | None, reason: s
 def _build_background_approval_gate(
     *,
     runtime_resolver: ScriptRuntimeResolver,
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     run: ScriptRunRecord,
     call: ScriptCallRecord,
     approval_config: Config,
@@ -1098,7 +1132,7 @@ async def _request_authored_confirmation(
     *,
     runtime_resolver: ScriptRuntimeResolver,
     origin: BackgroundScriptToolOrigin,
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     run: ScriptRunRecord,
     call: ScriptCallRecord,
     arguments: dict[str, object],
@@ -1135,7 +1169,7 @@ async def _request_authored_confirmation(
 
 
 def _background_approval_config(
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     run: ScriptRunRecord,
 ) -> Config:
     if run.run_kind != "script":

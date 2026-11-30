@@ -133,6 +133,7 @@ from .orchestration.config_updates import (
 from .orchestration.config_warnings import warn_about_config_risks
 from .orchestration.entity_fleet import EntityFleet, EntityFleetHooks, EntityStartResults
 from .orchestration.external_trigger_runtime import ExternalTriggerRuntimeCoordinator
+from .orchestration.idle_compaction_runtime import IdleCompactionService
 from .orchestration.plugin_http_runtime import bind_room_members, unbind_room_members
 from .orchestration.plugin_watch import PluginWatchState, watch_plugins_task
 from .orchestration.rooms import RoomSetup
@@ -297,6 +298,7 @@ class _MultiAgentOrchestrator:
     _open_journal: OpenEventJournal | None = field(default=None, init=False, repr=False)
     _journal_held: bool = field(default=False, init=False, repr=False)
     running: bool = field(default=False, init=False)
+    _idle_compaction: IdleCompactionService = field(init=False, repr=False)
     _memory_auto_flush: MemoryAutoFlushService = field(init=False, repr=False)
     _listening: ListeningService = field(init=False, repr=False)
     # Services whose lifecycle follows the active config, in start order; they stop in reverse.
@@ -383,6 +385,7 @@ class _MultiAgentOrchestrator:
             config_provider=lambda: self.config,
             bots=lambda: self.agent_bots,
             memberships=self.agent_reply_memberships,
+            hook_bindings=self.service_hook_bindings,
         )
         self._knowledge_refresh_scheduler = runtime_refresh_scheduler(self.runtime_paths)
         self._knowledge_source_watcher = KnowledgeSourceWatcher(self._knowledge_refresh_scheduler, self.runtime_paths)
@@ -468,6 +471,12 @@ class _MultiAgentOrchestrator:
             config_provider=lambda: self.config,
             redacted_event_ids=self.redacted_event_ids,
         )
+        self._idle_compaction = IdleCompactionService(
+            runtime_paths=self.runtime_paths,
+            config_provider=lambda: self.config,
+            bot_provider=lambda entity_name: self.agent_bots.get(entity_name),
+            budget_monitor=self._budgets,
+        )
         self._listening = ListeningService(
             self.runtime_paths,
             lambda: self.config,
@@ -487,6 +496,7 @@ class _MultiAgentOrchestrator:
             self._automations,
             self._budgets,
             self._thread_export_runner,
+            self._idle_compaction,
         )
         self._script_runtime = build_script_runtime(
             self.runtime_paths,
@@ -758,6 +768,7 @@ class _MultiAgentOrchestrator:
             transport=self._approval_transport,
             cards=self._approval_cards(),
             recovery=self._approval_recovery,
+            config_getter=lambda: self.config,
         )
 
     def _running_bots_for_entities(self, entity_names: Iterable[str]) -> list[AgentBot]:
@@ -1599,6 +1610,8 @@ class _MultiAgentOrchestrator:
             await run_shutdown_step("tool_job_execution", self._tool_job_runtime.quiesce())
         except Exception:
             logger.exception("Background tool job runtime shutdown failed")
+        else:
+            await run_shutdown_step("workflow_store", self._workflow_runtime.close_store())
         await run_shutdown_step("approval_runtime", shutdown_approval_runtime())
         await run_shutdown_step("config_reload", self.config_reload.cancel())
         owner = self._mcp_catalog_change_task_owner

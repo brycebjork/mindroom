@@ -54,7 +54,7 @@ from mindroom.script_runs.reasons import (
     WORKFLOW_TOOL_REMOVED,
 )
 from mindroom.script_runs.recovery import run_matches_recovery_signature, script_process_authority
-from mindroom.script_runs.store import ScriptRunStore, ScriptRunStoreError
+from mindroom.script_runs.store import ScriptRunNotFoundError, ScriptRunStore, ScriptRunStoreError
 from mindroom.script_runs.worker_client import ScriptWorkerClient
 from mindroom.tool_system.worker_routing import (
     parse_tool_execution_identity_payload,
@@ -73,7 +73,7 @@ if TYPE_CHECKING:
     from mindroom.constants import RuntimePaths
     from mindroom.event_journal import BackgroundApprovalDecision
     from mindroom.orchestration.config_updates import ConfigUpdatePlan
-    from mindroom.tool_system.runtime_context import ToolRuntimeContext
+    from mindroom.tool_system.runtime_context import ToolExecutionContext, ToolRuntimeContext
     from mindroom.tool_system.worker_routing import ToolExecutionIdentity
     from mindroom.workers.backend import WorkerBackend
     from mindroom.workflow_runs.models import WorkflowRun
@@ -290,7 +290,7 @@ class _LiveScriptRuntimeResolver:
         self,
         run: ScriptRunRecord,
         *,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
     ) -> ScriptRuntimeWorkerAuthority:
         """Resolve process presence and current configured tool routing independently."""
         worker_id: str | None = None
@@ -802,6 +802,9 @@ class ScriptRuntimeLifecycle:
                         run_id=run.run_id,
                         reason=reason_for(run),
                     )
+                except ScriptRunNotFoundError:
+                    logger.debug("script_run_revocation_skipped_missing", run_id=run.run_id, agent_name=run.agent_name)
+                    return True
                 except (ScriptRunManagerError, ScriptRunStoreError):
                     logger.warning(
                         "script_reload_durable_revocation_pending",
@@ -836,8 +839,9 @@ class ScriptRuntimeLifecycle:
                     self.manager.reconcile_revoked_process(run_id=run.run_id),
                     return_exceptions=True,
                 )
+                process_missing = isinstance(process_result, ScriptRunNotFoundError)
                 process_reconciled = not isinstance(process_result, BaseException)
-                if not process_reconciled:
+                if not process_reconciled and not process_missing:
                     logger.warning(
                         "script_reload_process_reconciliation_pending",
                         run_id=run.run_id,
@@ -845,33 +849,39 @@ class ScriptRuntimeLifecycle:
                         exc_info=process_result,
                     )
                 final_broker_result = broker_result
-                if process_reconciled and isinstance(broker_result, BaseException):
+                broker_missing = isinstance(broker_result, ScriptRunNotFoundError)
+                if process_reconciled and not broker_missing and isinstance(broker_result, BaseException):
                     (final_broker_result,) = await asyncio.gather(
                         self.manager.revoke(run.run_id, reason=reason_for(run)),
                         return_exceptions=True,
                     )
+                    broker_missing = isinstance(final_broker_result, ScriptRunNotFoundError)
                 broker_revoked = not isinstance(final_broker_result, BaseException)
-                if not broker_revoked:
+                if not broker_revoked and not broker_missing:
                     logger.warning(
                         "script_reload_broker_revocation_pending",
                         run_id=run.run_id,
                         agent_name=run.agent_name,
                         exc_info=final_broker_result,
                     )
-                    if final_broker_result is not broker_result:
-                        logger.warning(
-                            "script_reload_initial_broker_revocation_failed",
-                            run_id=run.run_id,
-                            agent_name=run.agent_name,
-                            exc_info=broker_result,
-                        )
+                if not broker_revoked and final_broker_result is not broker_result:
+                    logger.warning(
+                        "script_reload_initial_broker_revocation_failed",
+                        run_id=run.run_id,
+                        agent_name=run.agent_name,
+                        exc_info=broker_result,
+                    )
+                if process_missing or broker_missing:
+                    logger.debug("script_run_interrupt_skipped_missing", run_id=run.run_id, agent_name=run.agent_name)
                 if not broker_revoked or not process_reconciled:
                     return
                 (finalization_result,) = await asyncio.gather(
                     self.manager.reconcile_durable(run_id=run.run_id, broker_revoked=True),
                     return_exceptions=True,
                 )
-                if isinstance(finalization_result, BaseException):
+                if isinstance(finalization_result, ScriptRunNotFoundError):
+                    logger.debug("script_run_interrupt_skipped_missing", run_id=run.run_id, agent_name=run.agent_name)
+                elif isinstance(finalization_result, BaseException):
                     logger.warning(
                         "script_reload_resource_finalization_pending",
                         run_id=run.run_id,
@@ -915,6 +925,12 @@ class ScriptRuntimeLifecycle:
             async with semaphore:
                 try:
                     await self.manager.reconcile_durable(run_id=run.run_id)
+                except ScriptRunNotFoundError:
+                    logger.debug(
+                        "script_run_reconciliation_skipped_missing",
+                        run_id=run.run_id,
+                        agent_name=run.agent_name,
+                    )
                 except ScriptRunManagerError:
                     logger.warning(
                         "script_run_reconciliation_pending",
@@ -1319,7 +1335,7 @@ def _agent_has_tool(config: Config, agent_name: str, tool_name: str) -> bool:
 
 
 def _script_check_policy_enabled(config: Config) -> bool:
-    pol = config.external_trigger_policy
+    pol = config.triggers
     return pol.is_reactive_active and pol.script_check_enabled
 
 

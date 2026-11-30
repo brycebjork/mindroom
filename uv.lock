@@ -3938,6 +3938,19 @@ wheels = [
 ]
 
 [[package]]
+name = "microsoft-copilot-sdk"
+version = "2.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "python-dateutil" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/cf/38/ca9acee4fbe47fcf355a472d485c1787bf966737478761fd9bdfc790ea7c/microsoft_copilot_sdk-2.0.4-py3-none-any.whl", hash = "sha256:935e5b064810a9b1b79686bf1c124badc47013e1550663d90d1f66f916391afb", size = 1304160, upload-time = "2026-11-27T13:16:40.394Z" },
+]
+
+[[package]]
 name = "mindroom"
 source = { editable = "." }
 dependencies = [
@@ -4127,6 +4140,9 @@ giphy = [
 ]
 github = [
     { name = "pygithub" },
+]
+github-copilot = [
+    { name = "microsoft-copilot-sdk" },
 ]
 gmail = [
     { name = "google-api-python-client" },
@@ -4374,6 +4390,7 @@ desktop-helper = [
     { name = "mindroom-nio", extra = ["e2e"] },
     { name = "pillow", version = "10.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14'" },
     { name = "pillow", version = "11.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
+    { name = "playwright" },
     { name = "pyautogui" },
     { name = "pyinstaller" },
     { name = "pyobjc-framework-applicationservices", marker = "sys_platform == 'darwin'" },
@@ -4516,7 +4533,8 @@ requires-dist = [
     { name = "mcp", extras = ["cli"], specifier = ">=2.3,<3" },
     { name = "mdit-py-plugins", specifier = ">=0.5" },
     { name = "mem0ai", marker = "extra == 'mem0'", specifier = ">=2.2.1" },
-    { name = "mindroom-nio", extras = ["e2e"], specifier = "==1.4.4" },
+    { name = "microsoft-copilot-sdk", marker = "extra == 'github-copilot'", specifier = "~=2.0.4" },
+    { name = "mindroom-nio", extras = ["e2e"], specifier = "==1.4.5" },
     { name = "moviepy", marker = "extra == 'moviepy-video-tools'" },
     { name = "neo4j", marker = "extra == 'neo4j'" },
     { name = "newspaper4k", marker = "extra == 'newspaper'" },
@@ -4609,7 +4627,7 @@ requires-dist = [
     { name = "youtube-transcript-api", marker = "extra == 'youtube'" },
     { name = "zep-cloud", marker = "extra == 'zep'", specifier = ">=3.3,<4" },
 ]
-provides-extras = ["agent-manager", "agentql", "airflow", "alpaca", "apify", "approved-egress", "arxiv", "atlassian", "attachments", "aws-bedrock", "aws-lambda", "aws-ses", "baidusearch", "beeper", "bitbucket", "brandfetch", "brightdata", "browser", "browser-mcp", "browserbase", "cal-com", "calculator", "callback-manager", "cartesia", "chat-ui", "chromadb", "claude-agent", "clickup", "coding", "compact-context", "composio", "config-manager", "contacts", "crawl4ai", "csv", "custom-api", "daytona", "delegate", "desktop", "discord", "docker", "duckdb", "duckduckgo", "dynamic-tools", "dynamic-workflow", "e2b", "egress-credentials", "eleven-labs", "email", "email-invite", "exa", "external-trigger-manager", "fal", "file", "file-generation", "filesystem", "financial-datasets-api", "firecrawl", "garmin-connect", "gemini", "giphy", "github", "gmail", "goodreads", "google-bigquery", "google-calendar", "google-docs", "google-drive", "google-maps", "google-scholar", "google-sheets", "google-tasks", "googlesearch", "groq", "hackernews", "hevy", "homeassistant", "invite-router", "jina", "knowledge-graph", "kubernetes", "linear", "linkup", "lumalabs", "matrix-api", "matrix-calls", "matrix-e2ee", "matrix-message", "matrix-room", "matrix-user", "matrix-voice-message", "mem0", "memory", "microsoft-files", "microsoft-meetings", "microsoft-onenote", "microsoft-people", "microsoft-sharepoint", "microsoft-teams", "microsoft-todo", "modelslabs", "moviepy-video-tools", "neo4j", "newspaper", "notion", "numpy", "oauth-connections", "openai", "openbb", "openclaw-compat", "openweather", "outlook-calendar", "outlook-mail", "oxylabs", "pandas", "postgres", "pubmed", "python-sandbox", "react", "reasoning", "reddit", "redshift", "replicate", "report-publishing", "resend", "scheduler", "scrapegraph", "script", "searxng", "self-config", "sentence-transformers", "serpapi", "serper", "shared-directories", "shell", "shopify", "simplefin", "skill-manage", "slack", "sleep", "spider", "spotify", "sql", "stop-reply", "supabase", "tavily", "telegram", "temporary-secrets", "terminal", "thread-model", "thread-move", "thread-resolution", "thread-snooze", "thread-summary", "thread-tags", "todo", "todoist", "trafilatura", "trello", "triggers", "twilio", "unsplash", "update-awareness", "usage-stats", "visualization", "webex", "website", "whatsapp", "wikipedia", "workflow", "x", "yfinance", "youtube", "zendesk", "zep", "zoom"]
+provides-extras = ["agent-manager", "agentql", "airflow", "alpaca", "apify", "approved-egress", "arxiv", "atlassian", "attachments", "aws-bedrock", "aws-lambda", "aws-ses", "baidusearch", "beeper", "bitbucket", "brandfetch", "brightdata", "browser", "browser-mcp", "browserbase", "cal-com", "calculator", "callback-manager", "cartesia", "chat-ui", "chromadb", "claude-agent", "clickup", "coding", "compact-context", "composio", "config-manager", "contacts", "crawl4ai", "csv", "custom-api", "daytona", "delegate", "desktop", "discord", "docker", "duckdb", "duckduckgo", "dynamic-tools", "dynamic-workflow", "e2b", "egress-credentials", "eleven-labs", "email", "email-invite", "exa", "external-trigger-manager", "fal", "file", "file-generation", "filesystem", "financial-datasets-api", "firecrawl", "garmin-connect", "gemini", "giphy", "github", "github-copilot", "gmail", "goodreads", "google-bigquery", "google-calendar", "google-docs", "google-drive", "google-maps", "google-scholar", "google-sheets", "google-tasks", "googlesearch", "groq", "hackernews", "hevy", "homeassistant", "invite-router", "jina", "knowledge-graph", "kubernetes", "linear", "linkup", "lumalabs", "matrix-api", "matrix-calls", "matrix-e2ee", "matrix-message", "matrix-room", "matrix-user", "matrix-voice-message", "mem0", "memory", "microsoft-files", "microsoft-meetings", "microsoft-onenote", "microsoft-people", "microsoft-sharepoint", "microsoft-teams", "microsoft-todo", "modelslabs", "moviepy-video-tools", "neo4j", "newspaper", "notion", "numpy", "oauth-connections", "openai", "openbb", "openclaw-compat", "openweather", "outlook-calendar", "outlook-mail", "oxylabs", "pandas", "postgres", "pubmed", "python-sandbox", "react", "reasoning", "reddit", "redshift", "replicate", "report-publishing", "resend", "scheduler", "scrapegraph", "script", "searxng", "self-config", "sentence-transformers", "serpapi", "serper", "shared-directories", "shell", "shopify", "simplefin", "skill-manage", "slack", "sleep", "spider", "spotify", "sql", "stop-reply", "supabase", "tavily", "telegram", "temporary-secrets", "terminal", "thread-model", "thread-move", "thread-resolution", "thread-snooze", "thread-summary", "thread-tags", "todo", "todoist", "trafilatura", "trello", "triggers", "twilio", "unsplash", "update-awareness", "usage-stats", "visualization", "webex", "website", "whatsapp", "wikipedia", "workflow", "x", "yfinance", "youtube", "zendesk", "zep", "zoom"]
 
 [package.metadata.requires-dev]
 desktop-helper = [
@@ -4618,6 +4636,7 @@ desktop-helper = [
     { name = "mcp", extras = ["cli"], specifier = ">=2.3,<3" },
     { name = "mindroom-nio", extras = ["e2e"] },
     { name = "pillow", specifier = ">=10.2" },
+    { name = "playwright" },
     { name = "pyautogui", specifier = ">=0.9.54" },
     { name = "pyinstaller", specifier = "==6.22.3" },
     { name = "pyobjc-framework-applicationservices", marker = "sys_platform == 'darwin'", specifier = ">=12.2.1" },
@@ -4653,7 +4672,7 @@ dev = [
 
 [[package]]
 name = "mindroom-nio"
-version = "1.4.4"
+version = "1.4.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -4665,9 +4684,9 @@ dependencies = [
     { name = "pycryptodome" },
     { name = "unpaddedbase64" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/8b/83/150c44d8dd71b6115dc6ea08ba615fccd39aa53e5643eafaa144dea71e4f/mindroom_nio-1.4.4.tar.gz", hash = "sha256:46daf21cc246ec165e9c8210e3a3e6931f1dbe0c6938da1701f497e7e515ed97", size = 222852, upload-time = "2026-11-22T19:33:24.028Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/2b/5d538a6e60f6f344fcfb5e54e486641751d0316a2825d1403db249af7ddb/mindroom_nio-1.4.5.tar.gz", hash = "sha256:04fe445981cdd01628706808533c3deb117fa56e4feee6d1a215e648f5bbe1c8", size = 223011, upload-time = "2026-11-29T18:19:21.951Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/66/8d/4e185530734005d0c34404a3ee425a257fb718c340542829dc31b5ca0d67/mindroom_nio-1.4.4-py3-none-any.whl", hash = "sha256:f3f8fd7f1f639186515e8f18237085d3008b8b36ab7c9c10c7cdac9e91ada98f", size = 259117, upload-time = "2026-11-22T19:33:22.461Z" },
+    { url = "https://files.pythonhosted.org/packages/0c/88/74fe01dc612f5b73b583bdaa430e8117ab66caa3ae55b935f018e4b7b642/mindroom_nio-1.4.5-py3-none-any.whl", hash = "sha256:d2d5cce3411827aabbef762248bdad9109398593ebddd232633e9bbc38d2bf89", size = 259347, upload-time = "2026-11-29T18:19:20.252Z" },
 ]
 
 [package.optional-dependencies]
@@ -9218,11 +9237,11 @@ wheels = [
 
 [[package]]
 name = "ua-generator"
-version = "2.1.9"
+version = "2.1.10"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4e/fb/fdb3455b63d5ad3aa2576cf5117fe34672cbde093904fbd1235b4ffcee10/ua_generator-2.1.9.tar.gz", hash = "sha256:c16108880cfe0f9fa6addc36b017b23e1262c04bc01ca01f6e991cfb606beb8e", size = 30444, upload-time = "2026-11-15T04:41:14.066Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/37/b76279795b31b88ade5ce574a1d739aa37720a5350a6e6093a020c71a9d4/ua_generator-2.1.10.tar.gz", hash = "sha256:1f6144b7dbe676e94768c29ef0adddef877f10603b8ddbdb83dd1c1f3e2365a7", size = 30447, upload-time = "2026-11-29T12:17:49.31Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/78/50/cb001d19c918502dd8becb141186ab76ed04080a31f9ef0dbe17103b7d6a/ua_generator-2.1.9-py3-none-any.whl", hash = "sha256:b374201f7ee01ca694b1fa333f5c684c863cc377db223cbf87f96ef9a2058bfe", size = 32966, upload-time = "2026-11-15T04:41:12.782Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/11/3db3e9a400b526daa549bf1ff3e3fd65a80fbf7595ee53f8a3c0e47d128f/ua_generator-2.1.10-py3-none-any.whl", hash = "sha256:7b89fa92ad10cff441d8be6af9eb29af1c4620242dd3be6ea294325fab36e4f3", size = 32990, upload-time = "2026-11-29T12:17:48.033Z" },
 ]
 
 [[package]]

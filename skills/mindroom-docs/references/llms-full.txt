@@ -496,7 +496,7 @@ Before you start:
 uvx mindroom run
 ```
 
-When no config exists and MindRoom runs in a terminal, it checks for local logins (`claude`, `codex`, `kimi`), provider API keys in your environment, and running local Ollama chat models, then asks a few setup questions:
+When no config exists and MindRoom runs in a terminal, it checks for local logins (`claude`, `codex`, `copilot`, `kimi`), provider API keys and Copilot tokens in your environment, and running local Ollama chat models, then asks a few setup questions:
 
 1. Choose a Matrix server.
    Press Enter for MindRoom Chat (`mindroom.chat`), or select `Custom Matrix server` to connect to your own homeserver by domain or URL (`.well-known` discovery and local pairing are detected automatically, or you can enter a registration token, shared secret, separate provisioning URL, and owner Matrix user ID).
@@ -507,7 +507,7 @@ When no config exists and MindRoom runs in a terminal, it checks for local login
    - For Anthropic, OpenAI, or OpenRouter, paste the API key (input is hidden).
      MindRoom verifies it with a cheap, non-billable check (unless a custom endpoint variable such as `OPENAI_BASE_URL` is set) and lets you retry or press Enter to skip, then connect later through the [dashboard](https://docs.mindroom.chat/dashboard/#connect-your-ai-provider) or by editing `~/.mindroom/.env` and restarting `mindroom run`.
      MindRoom does not ask when the key is already set in your environment.
-   - For `codex` or `claude_code` when the CLI is installed but signed out, MindRoom offers to run `codex login` or `claude auth login` inline.
+   - If the selected CLI is installed but signed out, MindRoom can run `codex login`, `claude auth login`, or `copilot login` inline.
    - For `ollama` when local chat models are already pulled, pick the default model directly from your pulled models.
    - Other presets print their remaining step instead, such as `ollama pull` or the Azure, Bedrock, or Vertex AI settings to add to `~/.mindroom/.env` before restarting.
 
@@ -566,7 +566,7 @@ uvx mindroom run
 ```
 
 The generated `.env` lists the credentials the chosen preset needs; set them before running.
-See [`config init`](https://docs.mindroom.chat/cli/#config-init) for every option and the extra steps for the `codex`, `kimi`, `claude_code`, `ollama`, and `llama.cpp` presets, and [Model Environment Variables](https://docs.mindroom.chat/configuration/models/#environment-variables) for each provider's credentials.
+See [`config init`](https://docs.mindroom.chat/cli/#config-init) for every option and the extra steps for the `codex`, `kimi`, `claude_code`, `github_copilot`, `ollama`, and `llama.cpp` presets, and [Model Environment Variables](https://docs.mindroom.chat/configuration/models/#environment-variables) for each provider's credentials.
 
 
 
@@ -1287,8 +1287,9 @@ See [Skills](https://docs.mindroom.chat/skills/#installing-and-managing-skills).
 
 ### Settings
 
-The **Settings** tab edits every top-level configuration section without a dedicated tab, grouped into Responses, History and context, Tools and workers, Router, Personal rooms, Room defaults, Tool approval, Prompts, MCP servers, Plugins, Access and identity, Matrix and runtime, and Diagnostics.
+The **Settings** tab edits every top-level configuration section without a dedicated tab, grouped into Responses, History and context, Tools and workers, Search, Judgments, Router, Personal rooms, Room defaults, Tool approval, Prompts, MCP servers, Plugins, Access and identity, Matrix and runtime, and Diagnostics.
 Any option no tab claims appears under **Other**.
+**Judgments** edits [judgment backends and agent-wide defaults](https://docs.mindroom.chat/configuration/judgments/), including participation, mid-turn, cold-cache, and cheap-model settings.
 **Tools and workers** also edits per-tool overrides for the default tools every agent inherits; removing a tool from the default tools discards its overrides.
 
 ## Editing and Saving
@@ -1600,6 +1601,7 @@ Keep `models.default` configured, because room topic generation and automatic th
 | `models` | Model providers and IDs | [Models](https://docs.mindroom.chat/configuration/models/) |
 | `teams` | Multi-agent collaboration | [Teams](https://docs.mindroom.chat/configuration/teams/) |
 | `router` | Message routing | [Router](https://docs.mindroom.chat/configuration/router/) |
+| `judgments` | Named decision backends shared by routing, agent features, contact checks, and trigger triage | [Judgments & Decisions](https://docs.mindroom.chat/configuration/judgments/) |
 | `defaults` | Fallback values for agent settings and global-only behavior | [Agents — Defaults](https://docs.mindroom.chat/configuration/agents/#defaults) |
 | `memory` | Memory backends and embedder | [Memory](https://docs.mindroom.chat/memory/) |
 | `knowledge_bases` | File-backed knowledge bases | [Knowledge Bases](https://docs.mindroom.chat/knowledge/) |
@@ -1616,7 +1618,7 @@ Keep `models.default` configured, because room topic generation and automatic th
 | `matrix_space` | Root Matrix Space for managed rooms | [Matrix Space](https://docs.mindroom.chat/rooms/#matrix-space) |
 | `server_emoji` | Room whose emoji packs every MindRoom Chat user on the homeserver can use | [Custom Emoji](https://docs.mindroom.chat/custom-emoji/#let-mindroom-create-the-room) |
 | `timezone`, `scheduler_catch_up_grace_seconds` | Default timezone for dates, times, and schedules (default `UTC`; agents can override it) and missed-run catch-up | [Scheduling](https://docs.mindroom.chat/scheduling/#timezone) |
-| `external_trigger_policy` | Inbound external triggers | [External Triggers](https://docs.mindroom.chat/external-triggers/) |
+| `triggers` | Direct signed webhooks, reactive watches, shared event sources, and script checks | [External Triggers](https://docs.mindroom.chat/external-triggers/) |
 | `slack` | How Slack workspace members map to Matrix users | [Slack](https://docs.mindroom.chat/tools/slack/#slack-configuration) |
 | `tool_approval` | Human approval for tool calls | [Tool Approval](https://docs.mindroom.chat/tool-approval/#tool-approval) |
 | `email_invites` | Chat link, expiry, and approvers of invites to a room by email | [Email Invites](#email-invites) |
@@ -1910,9 +1912,9 @@ agents:
 | `access` | object | `null` | Who may converse with the agent: `current_room_members`, `members_of_rooms`, and `users`. When omitted, members of the agent's own managed `rooms` have access. See [Responder access](https://docs.mindroom.chat/authorization/#responder-access) |
 | `credential_managers` | list | `[]` | Concrete Matrix user IDs (no wildcards) allowed to manage this agent's credentials and shared OAuth connections; grants no conversation access. See [OAuth](https://docs.mindroom.chat/oauth-framework/) |
 | `mcp_gateway_shared_credentials` | bool | `false` | Let users who may use this agent call its tools through the [MCP gateway](https://docs.mindroom.chat/deployment/mcp-gateway/#agent-eligibility) even though its worker scope is `shared` or unset. Every caller then runs them with the agent's shared credentials and worker, without its instructions. Agents with `private` or `worker_scope: user` or `user_agent` are available without it |
-| `participation` | object | `null` | Opt into adaptive replies in existing multi-human threads; see [Adaptive Participation](https://docs.mindroom.chat/configuration/threads/#adaptive-participation) |
-| `mid_turn` | object | `null` | Judge whether messages queued during a response can wait until it finishes; see [Mid-Turn Coalescing](https://docs.mindroom.chat/configuration/threads/#mid-turn-coalescing) |
-| `cold_cache` | object | `null` | Move an idle thread to `cheap_model` for good when a judge accepts it; see [Cold-Cache Model](https://docs.mindroom.chat/configuration/models/#cold-cache-model) |
+| `participation` | object or null | `defaults.participation` | Override adaptive replies in existing multi-human threads or opt out with `enabled: false`; see [Adaptive Participation](https://docs.mindroom.chat/configuration/threads/#adaptive-participation) |
+| `mid_turn` | object or null | `defaults.mid_turn` | Override judgments of messages queued during a response or opt out with `enabled: false`; see [Mid-Turn Coalescing](https://docs.mindroom.chat/configuration/threads/#mid-turn-coalescing) |
+| `cold_cache` | object or null | `defaults.cold_cache` | Override switching idle threads to `cheap_model` or opt out with `enabled: false`; see [Cold-Cache Model](https://docs.mindroom.chat/configuration/models/#cold-cache-model) |
 | `room_activity` | object | `defaults.room_activity` | Note in thread replies listing the room's other threads with new messages; omitted fields inherit `defaults.room_activity`. See [Activity in Other Threads](https://docs.mindroom.chat/configuration/threads/#activity-in-other-threads) |
 | `listen` | object | `null` | Hear chosen rooms and act silently after a quiet period; see [Listening](#listening) |
 | `contacts` | object | `null` | Let a personal agent talk to other people's personal agents and people after both owners approve; see [Agent Contacts](https://docs.mindroom.chat/agent-contacts/) |
@@ -2144,6 +2146,7 @@ The same key cannot appear under both `agents:` and `teams:`.
 ## Defaults
 
 The `defaults` section sets values every agent inherits unless it sets its own, plus global-only settings that cannot be overridden per agent.
+See [Judgments & Decisions](https://docs.mindroom.chat/configuration/judgments/#agent-wide-defaults-per-agent-overrides) for how judgment settings merge with per-agent overrides.
 
 ```yaml
 defaults:
@@ -2160,6 +2163,9 @@ These defaults apply to each agent that leaves the same field unset:
 |-------|---------|
 | `markdown` | `true` |
 | `cheap_model` | `null`; ignored for an agent whose `model` is the same. See [Cold-Cache Model](https://docs.mindroom.chat/configuration/models/#cold-cache-model) |
+| `participation` | `null` (off); see [Adaptive Participation](https://docs.mindroom.chat/configuration/threads/#adaptive-participation) |
+| `mid_turn` | `null` (off); see [Mid-Turn Coalescing](https://docs.mindroom.chat/configuration/threads/#mid-turn-coalescing) |
+| `cold_cache` | `null` (off); see [Cold-Cache Model](https://docs.mindroom.chat/configuration/models/#cold-cache-model) |
 | `knowledge_graph` | `false` |
 | `knowledge_graph_edits` | `true` |
 | `num_history_runs`, `num_history_messages`, `max_tool_calls_from_history` | `null` (no limit) |
@@ -2202,6 +2208,7 @@ These settings are global-only:
 | `tool_output_auto_save_threshold_bytes` | `51200` | Larger tool outputs are saved to the workspace; see [Workspace and tool output files](https://docs.mindroom.chat/tools/execution-and-coding/#workspace-and-tool-output-files) |
 | `allow_shell_without_worker` | `false` | Let the [`shell`](https://docs.mindroom.chat/tools/execution-and-coding/#shell) tool run commands in the MindRoom process for agents whose `shell` does not run in a worker; when `false`, each such call is refused with a message naming this setting. `mindroom config init` sets it to `true` |
 | `worker_grantable_credentials` | `null` | Shared credential services available inside isolated workers (`null` grants none); Google OAuth client and token services, `google_vertex_adc`, and `slack_app` cannot be granted. See [Credential leases](https://docs.mindroom.chat/deployment/sandbox-proxy/#credential-leases) |
+| `thread_summary_passive` | `false` | Let the room steward title native Matrix threads even when no agent replies |
 | `thread_summary_model`, `thread_summary_temperature`, `thread_summary_first_threshold`, `thread_summary_subsequent_interval` | `null`, `0.2`, `1`, `4` | Automatic thread summaries; see [Automatic Thread Summaries](https://docs.mindroom.chat/tools/matrix-and-attachments/#automatic-thread-summaries) |
 
 # Model Configuration
@@ -2219,6 +2226,7 @@ The same model can have different IDs on different providers; check the [OpenAI]
 - `codex` or `openai_codex` - OpenAI models available through a local Codex CLI ChatGPT login
 - `kimi` or `kimi_code` - Kimi models available through a local Kimi Code CLI login
 - `claude_code` - Claude models on your own Claude subscription, through a local Claude Code sign-in
+- `github_copilot` or `copilot` - models available to a GitHub Copilot account
 - `google` or `gemini` - Google Gemini models
 - `vertexai_claude` - Anthropic Claude models on Google Vertex AI
 - `ollama` - Local models via Ollama
@@ -2256,7 +2264,7 @@ The [macOS app's local model setup](https://docs.mindroom.chat/installation/maco
 | `fallbacks` | No | `[]` | Other model names under `models:`, in order, to answer with when this model's provider cannot serve a request; no repeats, no self-reference, no cycles (see [Fallback Models](#fallback-models)) |
 
 The mapping key, such as `default` below, is the stable name agents, teams, the router, and commands use.
-It may contain only letters, digits, `:`, `_`, and `-`, so a key such as `gpt-6.1` fails config load; name it `gpt-6-1` instead and set `display_name` to show the dotted name.
+It may contain only letters, digits, `:`, `_`, and `-`, so a key such as `gpt-6.2` fails config load; name it `gpt-6-2` instead and set `display_name` to show the dotted name.
 `display_name` and `icon` only change how clients show the model and are never sent to the provider:
 
 ```yaml
@@ -2660,6 +2668,34 @@ A reply fails with a message that names the fix in these cases:
 - `CLAUDE_CODE_STREAM_CLOSE_TIMEOUT` or `CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK` is set: unset it in MindRoom's environment because the SDK reads it directly.
 - The plan's usage limit is reached: the message gives the time the limit resets when Claude Code reports it.
 
+## Models with GitHub Copilot
+
+Use `provider: github_copilot` with the exact model ID available to your Copilot account.
+For example, if your account offers `claude-sonnet-5.5`:
+
+```yaml
+models:
+  default:
+    provider: github_copilot
+    id: claude-sonnet-5.5
+```
+
+Use `id: auto` for automatic model selection across Copilot plans, including GitHub Copilot Free, where individual named models may not be listed.
+
+Run `copilot login` as the user that runs MindRoom. Install the official SDK with `pip install 'mindroom[github_copilot]'`, or let MindRoom install it on first use if auto-install is enabled.
+MindRoom uses the SDK's cached or downloaded runtime unless `extra_kwargs.cli_path` or `COPILOT_CLI_PATH` points to a compatible executable (in that order).
+
+A model key saved in the dashboard or set as `api_key` or `extra_kwargs.api_key` takes precedence over `COPILOT_GITHUB_TOKEN` (including `_FILE` support), then the host's Copilot login.
+If `COPILOT_GITHUB_TOKEN` or `COPILOT_GITHUB_TOKEN_FILE` is configured but supplies no usable token, authentication fails instead of falling back to the host's login.
+A blank model `api_key` is treated as unset, as it is for other MindRoom models.
+A signed-in `gh` may work if its token has Copilot access. MindRoom does not read `GH_TOKEN` or `GITHUB_TOKEN` unless configured explicitly, for example with `api_key: ${GH_TOKEN}`.
+
+The route sends text and images. Tools and approvals stay with MindRoom; Copilot's own tools are not available. All requests count against the selected Copilot account's plan.
+`extra_kwargs.reasoning_effort` defaults to the selected model's setting. You can set `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` when the model supports it.
+Leave `extra_kwargs.reasoning_effort` unset with `id: auto`.
+[`mindroom config init --provider github_copilot`](https://docs.mindroom.chat/cli/#config-init) (alias `copilot`) generates a starter config with `id: auto` for Copilot Free and paid plans.
+[`mindroom doctor`](https://docs.mindroom.chat/cli/#doctor) checks authentication, model access, and the configured reasoning effort without sending a prompt or installing the SDK.
+
 ## OpenRouter Provider Routing
 
 OpenRouter routes each request to one of several upstream providers serving the model, and upstream quality varies.
@@ -2843,6 +2879,7 @@ A null, empty, or whitespace-only `base_url`, `project_id`, `region`, `location`
 | `codex` | The Responses keys without `max_output_tokens` and `temperature`, which the Codex endpoint rejects, plus `codex_home`, `default_instructions`, `prompt_cache_key`, and `session_id` |
 | `anthropic` | `api_key`, `auth_token`, `base_url`, `betas`, `cache_system_prompt`, `client_params`, `context_management`, `default_headers`, `extended_cache_time`, `max_tokens`, `output_config`, `request_params`, `stop_sequences`, `temperature`, `thinking`, `timeout`, `top_k`, `top_p` |
 | `claude_code` | `api_key`, `cli_path`, `effort` |
+| `github_copilot` | `api_key`, `cli_path`, `reasoning_effort` |
 | `vertexai_claude` | The `anthropic` keys without `auth_token`, plus `project_id` and `region` |
 | `bedrock_claude` | The `anthropic` keys without `auth_token` and `base_url`, plus `aws_access_key`, `aws_profile`, `aws_region`, `aws_secret_key`, and `aws_session_token` |
 | `google`, `gemini` | `api_key`, `cache_system_prompt`, `cached_content`, `client_params`, `frequency_penalty`, `generation_config`, `generative_model_kwargs`, `include_thoughts`, `location`, `logprobs`, `max_output_tokens`, `presence_penalty`, `project_id`, `safety_settings`, `search`, `seed`, `stop_sequences`, `temperature`, `thinking_budget`, `thinking_level`, `timeout`, `top_k`, `top_p`, `vertexai` |
@@ -2889,27 +2926,34 @@ A shared key still needs identical prefixes and tools, and provider routing can 
 Claude providers read a cached prompt for a small fraction of the normal input price and charge more than the normal price to write a new cache; the exact rates vary by model and provider.
 Switching models mid-thread therefore usually costs money, because the new model starts without a cache.
 Once the agent model's cache for a thread has expired, the next turn pays for a full write either way, and a cheaper model can continue a simple conversation for a fraction of the cost.
-Set `agents.<name>.cheap_model` to the agent's cheaper alternative and `agents.<name>.cold_cache` to let a judge switch to it:
+Set `defaults.cold_cache` to let a judge switch eligible agents to their `cheap_model`, or set `agents.<name>.cold_cache` to configure it for one agent.
+An omitted or `null` per-agent block inherits `defaults.cold_cache`, and per-agent fields override the corresponding default fields.
+Use `cold_cache: {}` to enable the switch or `cold_cache: {enabled: false}` on an agent to opt out.
 
 ```yaml
+judgments:
+  default:
+    provider: openai_decisions
+defaults:
+  cheap_model: fast  # An existing alias under models
+  cold_cache: {}  # Uses judgments.default
 agents:
-  assistant:
-    model: opus
-    cheap_model: haiku
+  helper:
+    display_name: Helper
     cold_cache:
-      judgment:
-        provider: openai_decisions
-        threshold: 0.8
+      enabled: false
 ```
 
-Set `defaults.cheap_model` to give every agent the same cheap model; an agent's own `cheap_model` wins, and an agent whose `model` is the default cheap model has none.
-`cold_cache: {}` enables the switch with the default judge, which asks `cheap_model` itself whether it can answer.
-`cold_cache` requires a cheap model, and the cheap model needs `context_window` set on both models or neither; when set, it must be at least the agent model's.
+An agent's own `cheap_model` takes precedence over `defaults.cheap_model`.
+Inherited cold-cache switching skips agents without a compatible cheap model; enabling it on an agent explicitly requires one.
+The cheap model must differ from the agent's model, and `context_window` must be set on both models or neither; when set, the cheap model's window must be at least as large.
 
 | `cold_cache` field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether to consider switching cold threads when the block is configured |
 | `idle_seconds` | integer or null | `null` | Override the idle time in seconds (at least `1`) before a thread counts as cold |
-| `judgment` | object or null | `null` | LLM model alias, TypeSafe, or OpenAI Decisions backend; see [Judgment Backends](https://docs.mindroom.chat/configuration/threads/#judgment-backends). Unset asks `cheap_model` itself |
+| `judgment` | string or null | `null` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); `null` uses `judgments.default` if configured. With no default or with `"disabled"`, the cheap model itself decides |
+| `threshold` | number | `0.8` | Minimum probability from `0` to `1` to switch; ignored by LLM backends |
 
 The idle time starts at the agent's last reply in the thread, including its final edit.
 If `idle_seconds` is unset, MindRoom waits until the model route's cache is expected to have expired, or one hour on routes without a cache policy.
@@ -2925,7 +2969,7 @@ Warm turns make no judgment call.
 An accepted switch is saved as the agent's thread override, like `!model`, so the thread stays on the cheap model without further judgments, even after the cheap model's own cache expires.
 `!model` shows it, and `!model reset` or another `!model` choice ends it.
 `!model reset` returns the thread to automatic selection, so a later idle turn can switch it again; choose the agent's model with `!model` to keep it.
-Removing `cold_cache` stops new switches, and after a `cheap_model` change new switches use the new model; threads that already switched stay on their saved model until their override is reset.
+Disabling cold-cache switching stops new switches, and changing `cheap_model` changes only future switches; threads that already switched stay on their saved model until their override is reset.
 
 The switch never happens when a scheduled model, a `!model` or `!room_model` override (even one naming the agent's own model), or a `room_models` entry that selects a different model applies, or when the request carries images, audio, video, or files, or regenerates or resumes an earlier answer.
 Earlier attachments reach the judge only as placeholders, so pick a cheap model that supports the same media as the agent model.
@@ -2962,7 +3006,7 @@ For a local model, pick a value above its slowest queue wait plus model load; se
 models:
   local:
     provider: openai
-    id: qwen3-coder
+    id: unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_XL
     extra_kwargs:
       base_url: http://localhost:8080/v1
     stream_idle_timeout_seconds: 1800  # longest wait for a queued request plus model load
@@ -3024,7 +3068,7 @@ MindRoom sends the level in the setting the provider reads, and the block wins o
 
 | Provider | A level `L` | `off` |
 |----------|-------------|-------|
-| `openai`, `codex`, `azure`, `openrouter`, `llama_cpp`, `kimi` | `reasoning_effort: L` | `reasoning_effort: none` |
+| `openai`, `codex`, `azure`, `openrouter`, `llama_cpp`, `kimi`, `github_copilot` | `reasoning_effort: L` | `reasoning_effort: none` |
 | `zai` | `reasoning_effort: L` | no `off` level |
 | `deepseek` | `reasoning_effort: L`, `use_thinking: true` | `use_thinking: false` |
 | `anthropic`, `vertexai_claude`, `bedrock_claude` | `output_config.effort: L`, and an authored `thinking: {type: disabled}` is dropped | `thinking: {type: disabled}`, and an authored `output_config.effort` is dropped |
@@ -3130,6 +3174,161 @@ agents:
 All operations except `thread_model(action="list")` require an active thread and return an error outside one.
 Overrides set by the tool follow the same entity scope and team rules as [`!model`](#model) and are stored per thread root and entity in `mindroom_data/tracking/thread_models.json`.
 
+# Judgments & Decisions
+
+MindRoom's judgment layer answers fast, tool-less yes/no and multiple-choice questions without running a full agent turn.
+It checks inputs for sensitive data and can use TypeSafe / System One (`jev-*`), the OpenAI Decisions API, or a configured [LLM model alias](https://docs.mindroom.chat/configuration/models/).
+Routing, thread behavior, model switching, contacts, triggers, search reranking, and plugins all use this layer.
+
+## Where Judgments Are Used
+
+The thresholds below are the defaults at each use site.
+For single decisions, thresholds apply to probability backends (`typesafe` and `openai_decisions`), not to `llm`.
+
+| Use site | Settings | Default threshold | Backend selection and fallback |
+| --- | --- | --- | --- |
+| [Routing & responder selection](https://docs.mindroom.chat/configuration/router/#responder-selection-judgments) | `router.judgment`, `router.threshold` | `0.65` | Inherits `judgments.default`; `"disabled"` is allowed. Without a judge, responder selection uses `router.model` with any room or thread model override, and ad hoc team mode uses `router.model` directly. |
+| [Adaptive participation](https://docs.mindroom.chat/configuration/threads/#adaptive-participation) | `defaults.participation` or `agents.<id>.participation` | `0.5` | Opt-in block; inherits `judgments.default` when enabled. `"disabled"` is allowed. Without a judge, the agent's reply model decides. |
+| [Mid-turn coalescing](https://docs.mindroom.chat/configuration/threads/#mid-turn-coalescing) | `defaults.mid_turn` or `agents.<id>.mid_turn` | `0.8` | Opt-in block; requires a backend and inherits `judgments.default` when enabled. `"disabled"` is rejected; opt out with `enabled: false`. |
+| [Cold-cache model switching](https://docs.mindroom.chat/configuration/models/#cold-cache-model) | `defaults.cold_cache` or `agents.<id>.cold_cache` | `0.8` | Opt-in block and compatible `cheap_model`; inherits `judgments.default` when enabled. `"disabled"` is allowed. Without a judge, `cheap_model` itself decides. |
+| [Agent contact rule checks](https://docs.mindroom.chat/agent-contacts/) | `contacts.judgment`, `contacts.threshold` | `0.8` | Active when `contacts` is configured; inherits `judgments.default`. `"disabled"` is allowed. Without a judge, skips the check and warns at startup or reload if `rules` exist, unless explicitly disabled. A judged check fails closed. |
+| [Reactive trigger triage](https://docs.mindroom.chat/external-triggers/#cheap-tool-less-triage) | `triage_judgment`, `triage_threshold` | `0.8` | Runs when `triage_instructions` is set; inherits `judgments.default` and rejects `"disabled"`. `False`, `None`, an error, or `unknown_judgment` prevents firing. |
+| [Memory & knowledge reranking](https://docs.mindroom.chat/knowledge/#judgment-rerankers) | `reranker:` | `0.3` for `typesafe` and `openai_decisions`; `0.5` for other rerankers | Separate from `judgments:`; never inherits `judgments.default` and does not accept `llm`. Judgment reranking has its own eight-slot limit. |
+| [Plugins & hooks](https://docs.mindroom.chat/plugins/) | Plugin-specific settings; [`judgment:completed`](https://docs.mindroom.chat/hooks/#built-in-events) | Plugin-specific | Plugins choose how to judge; the observer hook reports completed evaluations and does not select a backend. |
+
+- **Routing** asks who should answer an untagged room message or an OpenAI-compatible [`model="auto"`](https://docs.mindroom.chat/openai-api/#auto-routing) request, and which responder should take a follow-up in a thread with multiple eligible responders.
+  It also asks whether an [ad hoc team](https://docs.mindroom.chat/configuration/teams/#ad-hoc-teams) should split distinct subtasks (`coordinate`) or work together on a shared task (`collaborate`).
+- **Adaptive participation** asks whether an agent should reply to an untagged message in a multi-human thread it has already answered in.
+  It runs separately for each eligible agent after the quiet window.
+- **Mid-turn coalescing** asks whether queued messages can wait for the active task to finish or need the agent to wrap up and respond sooner.
+  It runs between completed tool batches and never interrupts a running tool.
+  With background tool jobs enabled, it also decides whether an incoming message (in default `auto` mode) moves a waiting tool call to the background, where the work continues as a job; a reply that is only waiting on its background jobs is released at once without a judgment (explicit `queue` messages keep waiting without invoking the judge).
+- **Cold-cache switching** asks whether a cheaper model can continue the whole conversation just as well.
+  It runs on eligible thread turns after the reply model's cache has gone cold, not before the agent's first reply in the thread.
+- **Contacts** asks whether an outgoing message follows the rules for that contact before the agent sends it.
+  If the judge does not approve, nothing is sent.
+- **Trigger triage** asks whether a matching event meets the operator's or trigger author's instructions before waking an agent.
+  Only a yes fires the trigger.
+- **Reranking** asks whether each retrieved chunk helps answer the query, then uses the yes probabilities to rank knowledge and eligible memory results.
+  The threshold controls which results automatic memory recall adds.
+- **Plugins** can ask their own questions: `response-audit-plugin` checks delivered answers for unsupported factual claims, and `injection-guard-plugin` checks outside text in tool results before the model reads it.
+  Use `judgment:completed` to observe an evaluation without changing its result.
+
+## Judgment Backends
+
+Define reusable backends by alias in the top-level `judgments:` registry.
+Set `threshold` at the use site, not in a registry entry.
+
+| Field | Backend | Default | Description |
+| --- | --- | --- | --- |
+| `provider` | All | Required | `typesafe` for System One, `openai_decisions` for the OpenAI Decisions API, or `llm` for a configured model alias |
+| `model` | `llm` | Required | Existing alias under `models`, which can be cheaper than the reply model |
+| `credentials_service` | `openai_decisions` | `null` | Credential service holding the OpenAI API key instead of the OpenAI model credential |
+| `timeout_seconds` | All | `5` for `llm`, otherwise `1.5` | Positive deadline of at most `30` seconds; for participation, it starts after `debounce_seconds` |
+
+- **`default`** is selected when an active site's `judgment` is unset or `null` (or `triage_judgment` is omitted).
+  Defining it automatically covers routing, configured contacts, enabled participation, mid-turn and cold-cache blocks, and active trigger triage; it does not turn on any opt-in agent feature and never applies to `reranker:`.
+- **Other aliases** are used only when explicitly selected, including through a `defaults` block.
+- **`"disabled"`** is reserved, not a registry alias.
+  It skips the separate backend for routing, participation, cold-cache switching, and contact checks; mid-turn coalescing and trigger triage reject it.
+
+### Provider credentials
+
+- **TypeSafe:** Set `TYPESAFE_API_KEY` in the process environment or the `.env` next to `config.yaml`.
+- **OpenAI Decisions:** This backend uses `gpt-6-luna` and the same key as OpenAI models, from `OPENAI_API_KEY` or the dashboard.
+  It always calls `api.openai.com`, regardless of a model's `base_url`.
+  If the model credential holds a proxy key, set `credentials_service` to a service holding a real OpenAI key.
+  If that named service has no key, MindRoom skips the backend rather than falling back to the OpenAI model credential.
+  Custom service names have no environment variable; add the service's `api_key` in the dashboard or via [credential seeds](https://docs.mindroom.chat/oauth-framework/#credential-seeds).
+- **LLM:** MindRoom uses the alias's normal provider credentials but sends no tools, agent system prompt, or agent memory.
+  It refuses model aliases whose providers add native tools that cannot be disabled.
+
+All registry backends receive the same question and context, but their decisions can differ.
+
+## Agent-Wide Defaults & Per-Agent Overrides
+
+Set `defaults.participation`, `defaults.mid_turn`, or `defaults.cold_cache` to opt agents into that feature; `{}` enables it with built-in settings.
+Set `defaults.cheap_model` to share a cheaper model alias, or `agents.<id>.cheap_model` to take precedence for one agent.
+The cheap model must differ from the reply model and meet the [context-window requirements](https://docs.mindroom.chat/configuration/models/#cold-cache-model).
+Inherited cold-cache settings skip agents without a compatible cheap model.
+MindRoom warns if no agent has a cheap model or if an inherited cheap model is incompatible; explicitly enabling `agents.<id>.cold_cache` without a compatible model fails config validation.
+
+Per-agent blocks merge field by field with `defaults`.
+Omit the block or set it to `null` to inherit it in full; set `enabled: false` to opt out.
+An explicitly configured agent block enables the feature unless it sets `enabled: false`; other omitted fields inherit their defaults.
+`judgment: null` clears an inherited alias and resolves through `judgments.default`, and `instructions: ""` clears inherited guidance where supported.
+
+This `config.yaml` uses `TYPESAFE_API_KEY` and `OPENAI_API_KEY`.
+Routing, mid-turn coalescing, cold-cache switching, and contacts use `judgments.default`; participation uses `classifier` except on `assistant`, which clears that override and its guidance.
+
+```yaml
+models:
+  default:
+    provider: openai
+    id: gpt-6.2-sol
+  fast:
+    provider: openai
+    id: gpt-6-luna
+
+judgments:
+  default:
+    provider: llm
+    model: fast
+  classifier:
+    provider: typesafe
+
+router:
+  model: fast
+
+defaults:
+  participation:
+    judgment: classifier
+    instructions: "Reply only when you can add something useful."
+  mid_turn: {}
+  cold_cache: {}
+
+agents:
+  assistant:
+    display_name: Assistant
+    rooms: [lobby]
+    cheap_model: fast
+    participation:
+      judgment: null
+      instructions: ""
+  helper:
+    display_name: Helper
+    rooms: [lobby]
+    cold_cache:
+      enabled: false
+
+personal_agents:
+  companion:
+    agent:
+      display_name: Companion
+      contacts:
+        rules: ["Share only information the owner has approved for this contact."]
+personal_rooms:
+  agent: companion
+  onboarding_rooms: [lobby]
+```
+
+Use Dashboard [**Settings → Judgments**](https://docs.mindroom.chat/dashboard/#settings) to edit the registry and agent-wide defaults.
+The agent editor previews inherited defaults before you override them.
+
+## Concurrency, Redaction, Logging & Hooks
+
+- **Concurrency:** At most eight judgments run at once per MindRoom process, with at most one per owner (each agent, each trigger, one shared responder-selection router slot, and one shared ad hoc team-mode slot).
+  A judgment that hits a limit fails immediately rather than queueing.
+  Reranking uses a separate pool of eight slots.
+- **Inputs:** Single-question judgment inputs are capped at 16,000 bytes before provider encoding; rerank batches are capped at 128,000 bytes (including the encoded batch request).
+  MindRoom checks for credential-like text, skipping decisions with unsafe essential inputs and redacting sensitive values in rerank inputs.
+  These checks are not a guarantee that ordinary message text or tool previews contain no private information; see each use site's context rules.
+- **Logs:** `Judgment evaluated` records the backend, model, decision, latency, token usage when available, input size, and failure category, plus probability and threshold for TypeSafe and OpenAI Decisions.
+  It does not log request text or credentials.
+  Use-site logs such as `Participation judged` and `Mid-turn judgment skipped` explain local outcomes and fallbacks.
+- **Hook:** [`judgment:completed`](https://docs.mindroom.chat/hooks/#event-notes) runs in the background after an evaluation answers, abstains, fails, or is cancelled.
+  Its summary includes the outcome and provider attempts, not the prompt, candidate text, or raw exceptions.
+
 # Team Configuration
 
 A team lets several agents answer one request together, either as a named team under `teams:` that has its own Matrix account, or as an ad hoc team formed when a message involves several agents.
@@ -3204,7 +3403,7 @@ Threads where two or more people have posted never form a team from earlier thre
 If any tagged agent cannot take part, for example because it is not in the room or not available to you, MindRoom replies with the reason instead of forming a partial team, such as `Team request includes agent 'code' that is not available to you in this room.`
 For untagged messages in a thread or a DM room, unavailable agents are left out, and if only one eligible participant remains it answers alone.
 
-The configured router judgment, or `router.model` if no judgment is configured, tries to pick `coordinate` for distinct subtasks and `collaborate` for shared work or multiple perspectives.
+The configured [router judgment](https://docs.mindroom.chat/configuration/judgments/#where-judgments-are-used), or `router.model` if no judgment is configured, tries to pick `coordinate` for distinct subtasks and `collaborate` for shared work or multiple perspectives.
 If it cannot decide, explicit tags fall back to `coordinate`, while steward-selected thread teams and DM teams fall back to `collaborate`.
 Ad hoc teams take their history and compaction settings from `defaults`; see [Team History and Compaction](https://docs.mindroom.chat/configuration/history/#team-history-and-compaction).
 
@@ -3212,7 +3411,7 @@ Ad hoc teams take their history and compaction settings from `defaults`; see [Te
 
 Routing picks which agent or team answers a message that mentions no one.
 No account needs inviting for it: agents work in any room they are in, and the agent a person talks to posts its own approval cards, voice transcripts and command replies.
-Configure routing under `router:` to choose its model, whose messages are routed, and optional System One or OpenAI Decisions responder selection.
+Configure routing under `router:` to choose its model, whose messages are routed, and an optional [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) for responder selection.
 
 MindRoom also keeps one account of its own, shown as "MindRoom", for the rooms listed in `config.yaml`.
 It creates and administers those rooms, the root Space and the emoji room, and posts their welcome messages.
@@ -3230,7 +3429,8 @@ router:
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `model` | string | `"default"` | Model alias used for routing decisions |
-| `judgment` | object or null | `null` | Optional System One or OpenAI Decisions responder selection before LLM routing; see [Responder Selection Judgments](#responder-selection-judgments) |
+| `judgment` | string or null | `null` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); `null` uses `judgments.default` if configured, and `"disabled"` skips the judge and uses `router.model` |
+| `threshold` | number | `0.65` | Minimum probability from `0` to `1` to accept the judgment; ignored by LLM backends |
 | `access` | object or null | `null` | Whose messages are routed; see [Access Control](https://docs.mindroom.chat/authorization/) |
 
 Point `model` at a cheap, fast alias to keep routing inexpensive.
@@ -3283,34 +3483,23 @@ Mention a specific agent or team to get an answer, or several agents for an ad-h
 
 ## Responder Selection Judgments
 
-Set `router.judgment` to let System One (TypeSafe), the OpenAI Decisions API, or a tool-free LLM choose among eligible responders before ordinary LLM routing.
-The same setting chooses the responder in multi-agent threads and refines ad hoc team mode.
-When it is unset, multi-agent thread selection uses `router.model` with any applicable room or thread model override, and team-mode refinement uses `router.model` directly.
+A [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) can choose among eligible responders before ordinary LLM routing.
+The same backend chooses the responder in multi-agent threads and refines ad hoc team mode.
+Without a judge, multi-agent thread selection uses `router.model` with any applicable room or thread model override, and team-mode refinement uses `router.model` directly.
 Both have a five-second deadline.
 Explicit mentions still choose who can answer, and access control and the single-candidate shortcut are unchanged.
 
-Set `TYPESAFE_API_KEY` in the process environment or the `.env` next to `config.yaml`, then enable it:
-
 ```yaml
+judgments:
+  fast:
+    provider: typesafe
 router:
   model: default
-  judgment:
-    provider: typesafe
-    threshold: 0.8
-    timeout_seconds: 1.5
+  judgment: fast
+  threshold: 0.65
 ```
 
-For the OpenAI Decisions API, set `provider: openai_decisions`; it uses the OpenAI API key described in [Judgment Backends](https://docs.mindroom.chat/configuration/threads/#judgment-backends).
-For a tool-free model, set `provider: llm` and `model` to an alias defined in `models`.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `provider` | string | Required | `typesafe`, `openai_decisions`, or `llm` |
-| `model` | string | Required for `llm` | Configured model alias; not available for the decision APIs |
-| `threshold` | float | `0.8` | From `0` to `1`; both the chosen option's probability and the backend's confidence must reach it; decision APIs only |
-| `timeout_seconds` | float | `1.5` (decision APIs) or `5` (`llm`) | Positive deadline of at most `30` seconds |
-
-Unknown fields are rejected.
+For TypeSafe and OpenAI Decisions responder selection, both the chosen option's probability and the backend's confidence must reach `router.threshold`.
 
 For ordinary room routing, the backend receives each candidate's role, tools, delegation targets, and brief instructions, the current message, and the last three visible messages with senders replaced by aliases.
 Tool calls in those messages appear as `<tool>` tags with the same short input and output previews the chat shows.
@@ -3327,7 +3516,7 @@ Long recent messages are shortened to their start and end, and the oldest drop o
 
 The multi-agent thread judge instead reads up to six recent conversation messages labeled by participant, excluding relay messages and runtime notices.
 Routing prompt overrides apply only to ordinary LLM routing, not to the judgment backend.
-Routing judgments share the process-wide limit and logging described in [Judgment Backends](https://docs.mindroom.chat/configuration/threads/#judgment-backends), with at most one routing judgment at a time.
+Routing judgments share the [process-wide limit and logging](https://docs.mindroom.chat/configuration/judgments/#concurrency-redaction-logging-hooks), with at most one responder-selection judgment at a time (ad hoc team-mode decisions use their own slot).
 
 ## Welcome Messages
 
@@ -3494,16 +3683,20 @@ List such accounts in the top-level [`bot_accounts`](https://docs.mindroom.chat/
 
 ## Adaptive Participation
 
-Set `agents.<name>.participation` to let an agent that already replied in a multi-human thread decide whether to answer an untagged message or stay silent.
-`participation: {}` enables it with the defaults below; omitting it or setting it to `null` keeps the mention requirement.
+Set `defaults.participation` or `agents.<name>.participation` to let agents that already replied in a multi-human thread decide whether to answer an untagged message or stay silent.
+Use `participation: {}` to enable it or `participation: {enabled: false}` on an agent to opt out and keep the mention requirement.
+Per-agent fields override the corresponding default fields; omitting the per-agent block or setting it to `null` inherits `defaults.participation`.
 The setting applies in every room where the agent may reply, including ad hoc rooms, and has no per-room override.
+See [Judgments & Decisions](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) for backend setup, `judgments.default`, `"disabled"`, and shared limits.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether to use adaptive participation when the block is configured |
 | `debounce_seconds` | number | `3.0` | Quiet window before deciding, from `0` to `30` seconds; a burst of messages from one sender is judged as one turn |
 | `instructions` | string | `""` | Additional guidance for deciding whether the agent should participate |
 | `decline_reaction` | string or null | `null` | Reaction to a deliberate decline, such as `"👀"`; nonblank and at most 64 characters; `null` keeps declines invisible |
-| `judgment` | object or null | `null` | Separate [judgment backend](#judgment-backends); `null` lets the agent's reply model decide |
+| `judgment` | string or null | `null` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); `null` uses `judgments.default` if configured, and `"disabled"` skips the separate judge |
+| `threshold` | number | `0.5` | Minimum probability from `0` to `1` to participate; ignored by LLM backends |
 
 ```yaml
 agents:
@@ -3531,60 +3724,11 @@ An agent that declines sends no reply; with `decline_reaction` set, it reacts on
 Choose the emoji with care, because 👍 can read as agreement with the message.
 A failed check never reacts and the agent stays quiet.
 
-Without `judgment`, the agent's own reply model decides with tools disabled.
+Without a separate judge, the agent's own reply model decides with tools disabled.
 Gemini explicit context caches, OpenAI Chat search-only requests, OpenRouter automatic web search, and Groq Compound systems cannot decide this way, so agents using them stay quiet unless a separate judgment backend approves.
 After a judgment backend approves, the agent replies normally with its own model, including those provider modes.
 
-### Judgment Backends
-
-`participation.judgment` and `mid_turn.judgment` select a separate decision model, while the agent's configured model still writes the reply.
-
-| Field | Backend | Default | Description |
-|-------|---------|---------|-------------|
-| `provider` | all | Required | `llm` for a configured model alias, `typesafe` for System One, or `openai_decisions` for the OpenAI Decisions API |
-| `model` | `llm` | Required | Existing alias under `models`, which can be cheaper than the reply model |
-| `threshold` | `typesafe`, `openai_decisions` | `0.8` | Minimum probability from `0` to `1`; rejected for `llm` |
-| `credentials_service` | `openai_decisions` | `null` | Credential service holding the OpenAI API key, instead of the OpenAI model credential |
-| `timeout_seconds` | all | `5` for `llm`, otherwise `1.5` | Positive deadline of at most `30` seconds; for participation it starts after `debounce_seconds` |
-
-Unknown fields are rejected.
-
-```yaml
-agents:
-  assistant:
-    display_name: Assistant
-    participation:
-      instructions: "Reply when you can help; leave human conversation uninterrupted."
-      judgment:
-        provider: llm
-        model: fast
-        timeout_seconds: 5
-```
-
-To use System One instead, set `TYPESAFE_API_KEY` in the process environment or config-adjacent `.env` and change the judgment:
-
-```yaml
-      judgment:
-        provider: typesafe
-        threshold: 0.8
-        timeout_seconds: 1.5
-```
-
-To use the OpenAI Decisions API with `gpt-6-luna`, set `provider: openai_decisions` instead.
-It uses the same OpenAI API key as OpenAI models, from `OPENAI_API_KEY` or the dashboard, and always calls `api.openai.com`, regardless of any model `base_url`.
-When OpenAI models go through a proxy, that credential holds the proxy's key, which `api.openai.com` rejects; set `credentials_service` to a service holding a real OpenAI key instead.
-A named service that has no key skips the backend; it never falls back to the OpenAI model credential.
-No environment variable fills a custom service name, so add its `api_key` in the dashboard or through [credential seeds](https://docs.mindroom.chat/oauth-framework/#credential-seeds).
-
-The LLM backend uses the alias's normal provider credentials and receives no tools, agent system prompt, or agent memory.
-A model alias whose provider adds native tools that cannot be disabled is refused.
-For participation, a TypeSafe or OpenAI Decisions probability at or above `threshold` approves; the default `0.8` has not been calibrated on representative conversations.
-All backends get the same question and context, but their judgments can differ.
-
-At most eight judgments run at once across the process, including [router judgments](https://docs.mindroom.chat/configuration/router/#responder-selection-judgments) but not [reranking](https://docs.mindroom.chat/knowledge/#judgment-rerankers), and one per agent; a judgment that finds the limit full is not queued and is treated as failed.
-Judgment outcome logs record backend, model, decision, latency, token usage, input size, and failure category, plus probability and threshold for TypeSafe and OpenAI Decisions, without request text or credentials.
-
-#### Participation Context and Fallback
+### Participation Context and Fallback
 
 A participation judgment sends the agent's display name, its guidance, and up to eight recent messages, where one reply's consecutive agent messages count as one, with Matrix identities replaced by aliases that tell people (`speaker_1`) from agents (`agent_1`).
 The newest message is sent whole, while long earlier messages are shortened to their start and end and the oldest drop out first, so the request fits 16 KB.
@@ -3602,33 +3746,38 @@ A "thanks" or "is this still running?" can therefore cut a long task short.
 These messages send the agent no wrap-up notice and get no ⏳ reaction from it: one that mentions only other agents or people who have joined the room (unless it asks for a team the agent answers for), and one outside any thread that a `mentions` room leaves unanswered, because it mentions no agent or team (see [Reply Mode](#reply-mode)).
 A person's edit of a text message still waiting in the coalescing queue decides it again, though a ⏳ already on it stays; an edited media caption, or a message not yet queued, is not decided again.
 A running agent hears of a voice message only once it is transcribed, so a voice message for someone else sends no notice and gets no ⏳.
-Set `agents.<name>.mid_turn` to let a judge decide whether the queued messages can wait until the task finishes.
+Set `defaults.mid_turn` or `agents.<name>.mid_turn` to let a judge decide whether the queued messages can wait until the task finishes.
+An omitted or `null` per-agent block inherits `defaults.mid_turn`, and per-agent fields override the corresponding default fields.
+Set `mid_turn: {enabled: false}` on an agent to opt out.
 The setting applies in every room where the agent may reply and has no per-room override; teams do not inherit it from their members.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `judgment` | object | Required | LLM model alias, TypeSafe, or OpenAI Decisions backend; see [Judgment Backends](#judgment-backends) |
+| `enabled` | bool | `true` | Whether to judge queued messages when the block is configured |
+| `judgment` | string or null | `null` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); `null` requires `judgments.default` when enabled, and `"disabled"` is not accepted |
+| `threshold` | number | `0.8` | Minimum probability from `0` to `1` to let the current task continue; ignored by LLM backends |
 | `instructions` | string | `""` | Extra guidance for the continue-or-wrap-up decision |
 | `defer_reaction` | string or null | `null` | Reaction such as `"👀"` on a queued message that can wait, except another person's message that mentions nobody, which the agent may decline to answer after the task |
 
 ```yaml
+defaults:
+  mid_turn: {}  # Uses judgments.default
 agents:
-  helper:
-    display_name: Helper
+  assistant:
+    display_name: Assistant
     mid_turn:
       instructions: Continue for acknowledgements; wrap up for corrections or changed requirements.
       defer_reaction: "👀"
-      judgment:
-        provider: llm
-        model: fast  # An existing alias under models
-        timeout_seconds: 5
+  helper:
+    display_name: Helper
+    mid_turn:
+      enabled: false
 ```
 
 The judge lets the task continue for acknowledgements, thanks, "continue", "do not interrupt", and unrelated requests, which wait for a later turn.
 It also lets the task continue for a message from another person than the one the agent is answering that is not about the task, such as a remark to someone else in the thread.
 It decides a message cannot wait when it stops, pauses, or corrects the task, changes a relevant requirement, or asks to switch tasks now, even alongside praise, whoever sends it.
 When the judge is unsure, times out, or fails, the agent gets the wrap-up notice, except for the queued messages described below.
-With TypeSafe or OpenAI Decisions, the task continues only when the probability that no interruption is needed is at least `threshold` (default `0.8`).
 
 The judge sees the active request, recent earlier messages in the thread, up to eight queued messages, whether each was sent by the person the agent is answering or by another person, the reply text the agent had published when each message arrived, and your `instructions`.
 Long earlier messages are shortened and the oldest drop out first, so the request fits the judge's 16 KB limit.
@@ -3807,7 +3956,7 @@ Set these fields under `defaults.compaction`, an agent's `compaction`, or a team
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | `false` disables automatic compaction for the scope, both before and during a reply |
+| `enabled` | bool | `true` | `false` disables automatic compaction for the scope before, during, and between replies |
 | `threshold_tokens` | int, >= 1 | `null` | Compaction trigger in tokens, counted over the whole request including the system prompt and tools: the native provider trigger on native routes, and the point where text compaction runs on every other route, unless the system prompt, tools, and saved summary already exceed it. Mutually exclusive with `threshold_percent` |
 | `threshold_percent` | float, > 0 and < 1 | `null` | The same trigger as a fraction of the effective replay window. When neither threshold is set, the trigger is 80% of that window |
 | `replay_window_tokens` | int, >= 1 | `null` | Cap replayed history and compaction planning below the model's real `context_window` without lowering the provider request limit. The smaller of the two applies; when the model window is unknown, this value alone sets the replay window |
@@ -3881,6 +4030,18 @@ When that history then needs text compaction, it starts from the latest Claude c
 If a reply's request still would not fit, for example after a very large tool result, native compaction stays off for the rest of that reply and it [compacts as text](#compaction-during-a-reply).
 A completed response that carries a provider checkpoint logs a `Native compaction checkpoint` event with the trigger (`threshold_tokens`, `null` for an authored policy) and the checkpoint's serialized size in characters (`checkpoint_chars`).
 The `Compaction summary chunk` events and the `compaction_*` fields of `Dispatch pipeline timing` cover text compaction only.
+
+### Idle compaction
+
+Automatic text compaction also summarizes large Matrix conversations in the background after their prompt cache goes cold.
+The worker considers only conversations updated since it began watching their scope. It skips busy conversations, scopes with authored replay limits, and conversations that free tool-output pruning would shrink enough.
+Idle compaction skips resolved Matrix threads.
+Idle compaction sends no Matrix notice. It appears in logs, the usage ledger, and `compaction:before` and `compaction:after` hooks with `kind="idle"`.
+
+Set `defaults.compaction.idle.enabled: false` or `defaults.compaction.idle: null` to turn it off without changing foreground compaction.
+An agent or team can override `compaction.idle` with `enabled`, `idle_seconds`, `threshold_tokens`, or `threshold_percent`, or set it to `null` to opt out.
+The default quiet period is the active model route's cold cache TTL, or 3,600 seconds on an uncached route. Set `idle_seconds` to override it.
+The default idle threshold is half the foreground trigger. Set either `threshold_tokens` or `threshold_percent` (of the replay window), not both.
 
 ### Manual compaction
 
@@ -4581,7 +4742,7 @@ Strong rerankers need a GPU or a hosted API to answer quickly: Vertex AI ranked 
 ```yaml
 reranker:
   provider: cohere                 # or sentence_transformers, vertex_ai, typesafe, openai_decisions
-  model: rerank-v3.5
+  model: rerank-v5.0-pro
 ```
 
 Earlier releases named this setting `knowledge_reranker`; that name still loads, but a config that sets both fails.
@@ -4612,7 +4773,8 @@ The order of results never depends on that scale, so an endpoint in Cohere's for
 
 #### Judgment rerankers
 
-`typesafe` (System One, with `TYPESAFE_API_KEY`) and `openai_decisions` (the OpenAI Decisions API) rerank with the [judgment backends](https://docs.mindroom.chat/configuration/threads/#judgment-backends) and take the same fields: `threshold`, `timeout_seconds` (default `1.5`), and for `openai_decisions` a `credentials_service`.
+`typesafe` (System One, with `TYPESAFE_API_KEY`) and `openai_decisions` (the OpenAI Decisions API) are also available as rerankers.
+Configure them under `reranker`, separate from the [`judgments` registry](https://docs.mindroom.chat/configuration/judgments/#judgment-backends): set `threshold`, `timeout_seconds` (default `1.5`), and, for `openai_decisions`, an optional `credentials_service`.
 
 ```yaml
 reranker:
@@ -4624,7 +4786,7 @@ The query and each candidate are sent clipped to their first and last 1,000 char
 A request holds up to 128,000 bytes, about 50 clipped candidates; the candidates after those, any the backend refuses to judge, and any redaction cannot read score 0, so they rank in their merged order behind every candidate judged above 0, and pass only a recall `threshold` of 0.
 A failed request, or a missing API key, fails reranking as described above.
 At most eight rerank requests run at once, under a limit of their own, so reranking and other judgments never wait for each other.
-Their default `threshold` is `0.3`, the value a [recall benchmark](https://docs.mindroom.chat/memory/#searching-file-memory) picked, rather than the `0.8` their other judgment uses keep.
+Their default `threshold` is `0.3`, the value a [recall benchmark](https://docs.mindroom.chat/memory/#searching-file-memory) picked.
 
 ### Contextual Chunk Headers
 
@@ -8746,24 +8908,26 @@ Use the template's `access` (see [Letting Agents Talk to Each Other](https://doc
 ## Setup
 
 ```yaml
+judgments:
+  fast:
+    provider: llm
+    model: fast  # An existing alias under models
 rooms:
   lobby: {}
 personal_agents:
-  mind:
+  helper:
     agent:
-      display_name: "{user_display_name}'s Mind"
-      model: sonnet
+      display_name: "{user_display_name}'s Assistant"
+      model: default
       tools: [google_calendar]
       contacts:
         rules:
           - Never share passwords, keys, or other credentials.
           - From my calendar, share only when I am free or busy, never what the events are.
         tools: [google_calendar]
-        judgment:
-          provider: llm
-          model: fast
+        judgment: fast
 personal_rooms:
-  agent: mind
+  agent: helper
   onboarding_rooms: [lobby]
 ```
 
@@ -8843,19 +9007,21 @@ Rules, tools, the judge, the message policy, and `defaults.max_consecutive_agent
 
 ## Configuration
 
-`contacts` is an object on an agent; set it to `{}` to enable contacts with no default rules, tools, or judge.
+`contacts` is an object on an agent; set it to `{}` to enable contacts with no default rules or tools and the default judge, if configured.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `rules` | list of strings | `[]` | Rules for every contact of this agent; owners can add rules for a contact but cannot remove these |
 | `tools` | list of tool names | `[]` | Tools a contact turn offers when the owner chose none for that contact; `matrix_message` is always offered |
-| `judgment` | object or null | `null` | A [judgment backend](https://docs.mindroom.chat/configuration/threads/#judgment-backends) that checks each message against the rules; `null` runs no judge |
+| `judgment` | string or null | `null` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) that checks each message against the rules; `null` uses `judgments.default` if configured, and `"disabled"` skips the check |
+| `threshold` | number | `0.8` | Minimum probability from `0` to `1` that the message follows the rules; ignored by LLM backends |
 | `remote_agents` | list of Matrix IDs | `[]` | Exact or wildcard Matrix IDs of agents of other MindRoom deployments that this agent may ask and be asked by; `[]` keeps contacts within this deployment (see [Contacts With Other Deployments](#contacts-with-other-deployments)) |
 
 `tools` names the agent's own toolkits, never function names.
 It cannot include `contacts`, `delegate`, `agent_manager`, `self_config`, `config_manager`, `workflow` (and its deprecated alias `dynamic_workflow`), `claude_agent`, `skill_manage`, `dynamic_tools`, or `matrix_user`, which fail validation with `contacts.tools may not include <tool>`.
 Tools that need the room they run in, such as `scheduler`, `todo`, `attachments`, `script`, and the other `matrix_*` and `thread_*` tools, are never offered in contact turns even when listed; `matrix_message` is the only one a contact turn gets.
 Changes to `contacts` apply from the agent's next turn without a restart.
+MindRoom warns at startup or config reload when an agent has `contacts.rules` but no judge; set `judgment: disabled` to opt out intentionally and silence the warning.
 
 Only personal agents built from a `personal_agents` template can be contacts; agents authored under `agents:` and agents created with `agent_manager_write(action="create", ...)` cannot.
 
@@ -8929,7 +9095,7 @@ The checks run in order:
 
 1. A new message is refused once the conversation already ends with [`defaults.max_consecutive_agent_replies`](https://docs.mindroom.chat/configuration/agents/#defaults) agent messages in a row, until a person writes.
 2. Plugin hooks on [`contact:before_send`](https://docs.mindroom.chat/hooks/#policy) run in priority order and can rewrite, return, or block the message.
-3. When `contacts.judgment` is set, the judge decides whether the text follows the agent's rules for the contact.
+3. When a contact judge is configured or inherited, it decides whether the text follows the agent's rules for the contact.
    It sees only the message, the rules, the sending agent and its owner, and the recipient, not the conversation, and it reads "I" and "my" in the rules as meaning the agent's owner.
 
 | Outcome | Result |
@@ -9670,7 +9836,7 @@ Use them for agents with many optional tools.
 | `initial` | bool | `false` | Send a deferred tool as an ordinary tool on every request; requires `defer: true`. |
 
 A tool with neither flag is eager and appears in every request.
-The starter Mind agent from `mindroom config init` keeps `shell`, `filesystem`, `memory`, `scheduler`, `update_awareness`, and `matrix_message` eager and defers its other tools.
+The starter Mind agent from `mindroom config init` keeps `shell`, `coding`, `memory`, `scheduler`, `update_awareness`, and `matrix_message` eager and defers the rest of its tool list.
 
 ```yaml
 agents:
@@ -9750,7 +9916,8 @@ Switch one agent's tool interface for its next Matrix responses in the current c
 !mode helper reset
 ```
 
-`standard` and `reset` both remove the saved choice and restore standard mode.
+`standard` pins standard mode for the conversation.
+`reset` removes the pin so the agent uses its normal per-turn mode selection.
 You must be authorized to use the named agent.
 For agents using threads, run the command inside an existing thread and keep talking to the agent in that thread.
 For agents using `thread_mode: room`, the choice applies to the whole room, including commands sent from a thread.
@@ -10007,7 +10174,7 @@ The external MCP gateway keeps its own authentication and tool restrictions; min
 A smaller initial prompt alone does not establish lower total cost or better task quality.
 To evaluate minimal mode, run the same tasks with the same agent, model, tool configuration, and starting workspace in both modes, including tool-heavy work, approval waits, and tasks that depend on long instructions.
 Compare task success, input and output tokens, elapsed time, editing failures, and discovery calls, and record the model and configuration versions.
-[Headless runs](https://docs.mindroom.chat/headless/) run such tasks from a script to compare agents and models in standard mode, but not minimal against standard mode.
+[Headless runs](https://docs.mindroom.chat/headless/) can compare standard and minimal mode from a script; pass `minimal=True` for the minimal run.
 
 # Background Python Scripts
 
@@ -10206,7 +10373,7 @@ export MINDROOM_SCRIPT_GATEWAY_ISOLATED=true
 
 Setting `MINDROOM_SANDBOX_EXECUTION_MODE` to `off`, `local`, or `disabled` runs scripts in local execution mode instead of a worker.
 Local execution is marked unsafe, runs under the primary host account, inherits the primary process environment, and provides no secret isolation.
-It requires Linux and fails on other platforms with `Background scripts require Linux process-group containment.`
+Local execution is supported on Linux and macOS.
 Use local execution only for trusted development scripts.
 
 ## Lifecycle And Failure Semantics
@@ -10268,7 +10435,10 @@ Everything workflow agents say or send each other is visible to the room, so run
 
 ## Enable The Tool
 
-Add `workflow` to the agent, together with the toolkits its scripts call.
+The `mindroom config init` starter gives Mind the `workflow` tool with `defer: true`.
+Local execution without a worker requires Linux; on macOS, use a dedicated worker.
+Hosted instances do not support `workflow` because it cannot run on their shared `static_runner` sidecar.
+Add `workflow` to other agents, together with the toolkits their scripts call.
 
 ```yaml
 agents:
@@ -10308,8 +10478,10 @@ Do not rely on an after-call hook running exactly once for a workflow call.
 Workflow operations are split into read-only `workflow_read(action=...)` and mutating `workflow_write(action=...)`:
 
 ```text
+workflow_read(action="help")
 workflow_read(action="list")
-workflow_read(action="get", run_id=..., nodes="active", messages=False)
+workflow_read(action="get", run_id=..., nodes="active", messages=False, include_source=False)
+workflow_read(action="node", run_id=..., node_id="n4")
 workflow_write(action="start", source=None, path=None, name=None, args=None, title=None, max_concurrent=16, resource_profile=None, max_cost_usd=None)
 workflow_write(action="cancel", run_id=...)
 workflow_write(action="resume", run_id=..., source=None, path=None, rerun=None, max_cost_usd=None)
@@ -10319,10 +10491,18 @@ workflow_write(action="save", run_id=..., name=..., description=None)
 - `action="start"` takes exactly one of `source` (inline Python), `path` (a file in the agent's workspace), or `name` (a saved workflow under `workflows/<name>.py`) and returns `{job_id, run_id, status, title}` at once.
   The report reaches the agent through the [background job](https://docs.mindroom.chat/tools/agent-orchestration/#background-jobs) of the run, in full; a failed run delivers the last 4 KiB of the script's output and traceback.
   `max_cost_usd` stops the run as `interrupted` at that cost so it can be resumed with a higher limit; see [Cost Limit](#cost-limit).
-- `action="get"` returns the run's status, attempt, node counts, usage, waiting and failed calls, and the calls `nodes` selects: `active`, `failed`, or `all`.
+  Start and edited resume compile the resolved Python before changing a run or launching a worker, reporting syntax errors and obvious `main(args)` mistakes without executing the script.
+- `action="help"` returns the `mindroom.workflow` SDK guide and the available agents, models, and saved workflows.
+- `action="get"` returns status, attempt, timestamps, cost limit, remaining working time, usage, waiting and failed calls, and the calls `nodes` selects: `active`, `failed`, or `all`.
+  The `logs` field holds the current attempt's last 20 log entries, including script `log()` messages and engine warnings.
+  Each returned node includes its phase, attempt, generation and cache status, plus a short result preview when available.
+  Pass `include_source=True` to see the run's current script.
   Pass `messages=True` to include the full, uncapped peer message history (`messages`) and shared state (`shared_state`).
   For a run that has ended it also returns `result`: the report, or why the run has none.
   See [Cost](#cost) for `usage`.
+- `action="node"` inspects a single call by its display ID and returns its state, request, result or error, and links.
+  Oversized requests, results, and error messages are returned as text previews ending in `... [truncated]`.
+  Use the request and links to check the effects of an `indeterminate` call before naming it in `rerun`.
 - `action="cancel"` stops the run's script and ends the run `cancelled`; its finished calls stay saved.
   Cancelling the run's job, for example with `!cancel_job`, does the same.
   A call of a run, its script's or one of its agents', cannot cancel that run or a run it is inside: it is refused with `A call of a run cannot cancel that run or one it is inside. Return from main() or raise to end the script.`
@@ -10375,6 +10555,7 @@ def main(args):
 - `ask_user(question, options=None)` asks the run's requester in the thread and returns the answer; see [Questions](#questions).
 - `send(to, text)`, `inbox(wait_seconds=0)`, `state.get(key, default=None)` and `state.set(key, value)` exchange messages and shared state with the run's agents; see [Peer Messages And Shared State](#peer-messages-and-shared-state).
 - `shell(command)` runs a command with the agent's `shell` tool and returns `.ok`, `.exit_code`, and `.output`.
+  Pass `workdir` to change the command's starting directory without changing the workspace.
   It returns at most the last 50 KiB of output; redirect to a file and read it for more.
 - `tool(toolkit, function, **arguments)` calls any other tool of the agent and returns its result.
   Name the toolkit as it is registered: another name of it, such as `file` for `filesystem`, is refused as a tool the run does not have.
@@ -10422,7 +10603,7 @@ The options are those of `run_subagent` under shorter names.
 
 A run may name itself, every agent in its agent's `delegate_to`, and every other agent whose bot is in the run's room and that may reply to the requester there.
 So an agent with `workflow` can run the agents of its room without a `delegate_to` entry for them.
-The description of `workflow_write` lists the `delegate_to` agents and the agents configured for the room.
+`workflow_read(action="help")` lists the `delegate_to` agents and the agents configured for the room.
 That list is read from the configuration alone; whether a listed agent's bot is in the room and may reply to the requester is checked when the call starts.
 While the bot of a room's agent has not finished starting, for example right after a restart, or the requester's access to that agent is still loading, the call is not refused: it waits and starts once both are known.
 An agent whose bot failed to start for good is waited for in the same way, until the run is stopped or its working time ends.
@@ -11516,7 +11697,7 @@ With `return_attachment=true`, `screenshot` also returns an `att_*` handle that 
 - `keypress` supports navigation keys, shift plus navigation, command or ctrl plus a, c, x, v, z, or f, and command or ctrl plus shift plus z.
   App-switching, quit, launch, and address-bar shortcuts are rejected because they could reach apps outside the allowlist.
 
-Pass `observation="tree"` to skip the screenshot when semantic state is enough, `observation="screenshot"` to omit the element list, or `observation="none"` on intermediate `desktop_control` actions (reusing `state_id`) to skip follow-up capture altogether; `action="screenshot"` defaults to `observation="screenshot"` and other app actions default to `both`. On `desktop_control` actions that capture a follow-up observation, optional `settle_ms` (`0`–`2000`) waits after input before taking the fresh observation.
+Pass `observation="tree"` to skip the screenshot when semantic state is enough, `observation="screenshot"` to omit the element list, or `observation="none"` on intermediate `desktop_control` actions (reusing `state_id`) to skip follow-up capture altogether; `action="screenshot"` defaults to `observation="screenshot"` and other app actions default to `both`. On `desktop_control` actions that capture a follow-up observation, optional `settle_ms` (`0`–`2000`) waits after input before taking the fresh observation. If the paired desktop helper is an older version without `observation="none"` or `settle_ms`, MindRoom transparently downgrades those optimization flags with a non-fatal notice rather than failing the action; `desktop_read(action="status")` reports `bridge.version`, `observation_modes`, and `max_settle_ms`.
 
 Element references expire after 120 seconds or when the app's window or target element changes; when the bridge reports stale state, observe again instead of reusing the old reference or coordinate.
 Coordinate input, typing without an element, `scroll`, and `keypress` need a fresh, complete, stable observation, so let the UI settle and observe again first.
@@ -11609,7 +11790,8 @@ Never resubmit or rephrase a rejected or expired shell command.
 
 ## Require Matrix Approval for App Control
 
-The local lease is the hard authority boundary, but MindRoom's [tool approval](https://docs.mindroom.chat/tool-approval/#tool-approval) cards can add per-action confirmation in the Matrix conversation because read and control actions are separate functions (`desktop_read` vs `desktop_control`):
+The local lease is the hard authority boundary, and `desktop_control` instructs the agent never to solve CAPTCHAs or human-verification challenges autonomously and to ask before irreversible UI actions (permanent deletions, external sends or posts, payments or purchases, and account, security, or permission changes).
+To enforce per-action confirmation in the Matrix conversation as a hard policy rather than prompt guidance alone, use MindRoom's [tool approval](https://docs.mindroom.chat/tool-approval/#tool-approval) cards—read and control actions are separate functions (`desktop_read` vs `desktop_control`):
 
 ```yaml
 tool_approval:
@@ -11619,7 +11801,21 @@ tool_approval:
       action: require_approval
 ```
 
-Observation and read-only folder access (`desktop_read`) stay immediate while each app-control action (`desktop_control`) waits for the original requester's approval in Matrix.
+To keep low-risk navigation immediate while still gating clicks, typing, and value edits (fail-closed allowlist; `launch_app` is still restricted to locally allowlisted apps unless [full control](#full-control) is active), place an `auto_approve` rule before the fallback `desktop_control` rule:
+
+```yaml
+tool_approval:
+  default: auto_approve
+  rules:
+    - match: desktop_control
+      arguments:
+        action: [launch_app, hover, scroll, scroll_element]
+      action: auto_approve
+    - match: desktop_control
+      action: require_approval
+```
+
+Observation and read-only folder access (`desktop_read`) stay immediate while matched app-control actions (`desktop_control`) wait for the original requester's approval in Matrix.
 Matrix approval does not replace an absent or expired local lease, and it does not cover the separate `browser` tool.
 Adding a rule matching `run_desktop_shell` adds a chat confirmation before a shell request is sent, and the command still waits for approval on the computer.
 
@@ -11709,6 +11905,7 @@ Supported tools also take an optional `mindroom_output_path` argument.
 Set it to a workspace-relative file path to save the tool's full output to that file and return a short receipt to the model instead.
 The path must name a file inside the workspace; absolute paths, `..`, paths that start with `~` or contain `$` or `%`, symlinks, and paths inside a `.git` directory are refused.
 Without `mindroom_output_path`, outputs larger than `defaults.tool_output_auto_save_threshold_bytes` (integer, at least 1, default `51200`, which is 50 KiB) are saved under `mindroom_tool_outputs/` in the workspace, and the model receives the path, size, format, a preview, and a note to read the file in parts, because reading it whole would only save it again.
+Later auto-saves sweep generated files in `mindroom_tool_outputs/` older than 24 hours and normally retain at most 128; use `mindroom_output_path` for files you need to keep.
 `MINDROOM_TOOL_OUTPUT_REDIRECT_MAX_BYTES` sets the largest output either kind of save writes (default 64 MiB).
 
 ```yaml
@@ -11802,10 +11999,13 @@ delete_file("scratch/todo.txt")
 `shell` provides `run_shell_command()`, which accepts a shell command string or a list of argv strings.
 It runs commands only in a worker unless [`defaults.allow_shell_without_worker: true`](https://docs.mindroom.chat/configuration/agents/#defaults) lets them run in the MindRoom process; otherwise each call there is refused.
 Command strings run through non-login `bash -c`; pass `["bash", "-lc", "command"]` when login-shell startup files are needed, and use a multi-item argv list when exact argument boundaries matter.
-The tool returns the last `tail` lines of stdout (default 100), then the last `tail` lines of any stderr under `Stderr:`, each capped at 50 KiB and 10,000 lines; on a non-zero exit, an `Exit code <code>` line comes first, followed by stdout under `Output:` and all retained stderr under `Stderr:`.
-If either hard cap drops foreground output, the inline result also links to the captured stdout and stderr in `mindroom_tool_outputs/` when a writable workspace is available.
-The two streams share the saved-output byte limit, and the result tells you when only the first part was saved.
-If the result is auto-saved, read the saved file rather than relying on the preview for the last lines.
+The tool returns stdout, then any stderr under `Stderr:`.
+Without `tail`, foreground output above 50 KiB (the default byte threshold) or 2,000 lines combined is saved to `mindroom_tool_outputs/` when a writable workspace is available.
+Set `tail=N` to request the last `N` lines of each stream; earlier lines alone do not trigger a save if the requested tail fits inline.
+Failed or timed-out commands still show all retained stderr.
+An auto-save returns the file path and a bounded tail preview; use `read_file` with `offset` and `limit`, or search the file for what you need.
+Shell buffers at most 256 KiB per stream for inline output.
+Stdout and stderr share the saved-output byte limit, and the receipt reports if only the first part was saved.
 When `tail` or the cap leaves lines out of a successful result, it starts with a notice for each stream that lost lines, such as `[Showing the last 100 of 230 lines. Pass a larger tail, or narrow the command.]` or `[Showing the last 100 of 230 stderr lines. ...]`.
 Blank lines count as lines in a notice and in the tail; output shown whole loses only its trailing newlines, and stderr of only blank lines still gets its `Stderr:` heading.
 A result that leads with a status line keeps it first and puts the notice at the start of the stream it describes: `Exit code <code>` on a failure, `Stopped after <timeout>s.` at the timeout, and `Status: FINISHED` or `Status: RUNNING` when a background command is checked.
@@ -11817,9 +12017,10 @@ A successful command saves its stdout alone, and when it also printed to stderr,
 By default a shell call waits at most 120 seconds in the foreground.
 A command with `timeout` <= 120 that is still running after `timeout` seconds is stopped together with the processes it started, and the tool returns its output so far after `Stopped after <timeout>s.`.
 When `timeout` is omitted or > 120 and the command is still running after 120 seconds, a call that runs as a [background job](https://docs.mindroom.chat/tools/agent-orchestration/#background-jobs) (with `background_after` unset) returns a job handle while the command continues until completion, its `timeout`, or job cancellation; any other turn-scoped call (including subagent calls, minimal-mode turns, and turns with background jobs off) moves the command to the background, streams ongoing stdout and stderr into a bounded live log file under `.mindroom/shell/` ending with the exit status, returns its PID, log path, and wait/stop commands, and stops the process group automatically when `timeout` (if set) expires or when the turn ends.
-A managed top-level job still saves `mindroom_output_path` when it completes; a command stopped at its timeout or backgrounded in the current turn saves no file.
+A managed top-level job still saves `mindroom_output_path` when it completes; a command stopped at its timeout or backgrounded in the current turn does not save an explicit redirect.
+An inline timeout can still auto-save large output captured before the stop.
 While a job's command runs, `job(action="list")` shows the last lines of its output, and cancelling the job stops the command.
-A command that exits non-zero or stops at its timeout returns an error result, so its job ends `failed`; its summary in `job(action="list")`, the first 500 characters of that result, includes the `Exit code <code>` or `Stopped after <timeout>s.` line (or, with `mindroom_output_path`, the output-file receipt), and `job(action="wait")` / `job(action="collect")` still deliver that full output.
+A command that exits non-zero or stops at its timeout returns an error result, so its job ends `failed`; its summary in `job(action="list")`, the first 500 characters of that result, includes the `Exit code <code>` or `Stopped after <timeout>s.` line (or an output-file receipt), and `job(action="wait")` / `job(action="collect")` still deliver that full output.
 A process started with `nohup cmd > out.log 2>&1 &` keeps running after its command ends on its own, but not after a stop; without `MINDROOM_SHELL_SYSTEMD_SLICE`, only a process started in its own session, such as with `setsid`, survives a stop (with `MINDROOM_SHELL_SYSTEMD_SLICE`, stopping kills the command's entire systemd scope, including `setsid` children).
 For how stopping a response and worker restarts affect running commands, see [Stopping and background commands](https://docs.mindroom.chat/deployment/sandbox-proxy/#stopping-and-background-commands).
 
@@ -14370,7 +14571,7 @@ To close out finished threads, find candidates with `thread_tags(action="list", 
 ## [`thread_snooze`]
 
 `thread_snooze` lets an agent snooze threads in the current room until a set time.
-The `mindroom config init` starter gives it to Mind, without an approval rule.
+The `mindroom config init` starter and new hosted instances give it to Mind as a deferred tool, without an approval rule.
 It is not in default tool sets, so other agents cannot snooze threads unless an operator grants it or an agent with [`self_config`](https://docs.mindroom.chat/tools/agent-orchestration/#self_config) adds it to its own tools.
 
 `thread_snooze(action="snooze", until=..., note=None, thread_id=None)` adds the `snoozed` state, and `thread_snooze(action="unsnooze", thread_id=None)` removes it.
@@ -14614,6 +14815,12 @@ personal_agents:
 MindRoom starts a background title for a new thread from its first prompt, using the transcription for voice messages, without waiting for the agent's reply.
 It only does so when the first threshold below is 1 or 2, so the first reply would already title the thread. This provisional title does not change the summary or topic-tag refresh schedule below.
 MindRoom generates a thread's title after a response brings it to `defaults.thread_summary_first_threshold` ordinary messages (default `1`), then runs one final title check and initial tagging pass after `defaults.thread_summary_subsequent_interval` further ordinary messages (default `4`), after which automatic retitling stops.
+
+Set `defaults.thread_summary_passive: true` to also title threads in joined rooms where no agent answers, such as bridged or human-only rooms where the room steward is present.
+Only native Matrix thread replies (`m.thread`) trigger this mode, including in rooms configured for room-level agent replies. Standalone posts, ordinary replies, and replies more than an hour old do not trigger it.
+The steward generates the first title at the configured threshold or two ordinary messages, whichever is higher. The final title and tagging pass follows the same schedule as for threads with an agent reply.
+In rooms with available responders, passive titles only run in `mentions` reply mode when no agent is mentioned or has already replied in the thread.
+
 MindRoom meta notices such as compaction, skill-review, and canvas UI-action notices do not count as ordinary messages.
 Threads that are pinned with [`thread_summary`] or marked `resolved` are skipped, as are threads whose full history cannot be read, which always includes threads longer than 2,000 messages or 16 MiB of content.
 For threads with more than 50 ordinary messages with non-empty text after tool-marker removal, the summary model sees the first 5, 12 evenly spaced messages from the middle, and the last 5 (with omission notes for each gap), and overlong message bodies in that sample are clipped to 600 characters while keeping both head and tail.
@@ -16152,8 +16359,8 @@ In a private room, ask the agent, for example "Tell me when someone messages or 
 
 - `kind="message"` (mentions, bound channel thread replies, and direct/group direct messages), `kind="mention"` (mentions and bound channel thread replies, including mentions inside direct messages), or `kind="direct_message"` (direct messages and group direct messages).
 - `match={"channel_id": "C0123ABCD"}` or `match={"channel_id": ["C0123ABCD", "C0456EFGH"]}` (optional) limits channel messages and bound thread replies to those channels; direct messages are never limited by it, and `channel_id` is rejected for `kind="direct_message"`.
-- Defaults for `source_id="slack"` are persistent (`once=False`), per-conversation threads (`new_thread=True`, `thread_key_from_event=True`), `reopen_on_fire=True` so resolved Matrix threads reopen automatically when a new Slack reply arrives, and `max_fires_per_hour=60` (capped by `external_trigger_policy.max_fires_per_hour`).
-- Because Slack watches are reactive triggers, they support optional LLM triage (`triage_instructions` / `triage_model`), dry-run testing (`triggers_read(action="test")`), firing history (`triggers_read(action="history")`, private rooms only), and management in the Room Triggers UI (hidden from non-owners).
+- Defaults for `source_id="slack"` are persistent (`once=False`), per-conversation threads (`new_thread=True`, `thread_key_from_event=True`), `reopen_on_fire=True` so resolved Matrix threads reopen automatically when a new Slack reply arrives, and `max_fires_per_hour=60` (capped by `triggers.max_fires_per_hour`).
+- Because Slack watches are reactive triggers, they support optional [tool-less triage](https://docs.mindroom.chat/external-triggers/#cheap-tool-less-triage) (`triage_instructions` / `triage_judgment`), dry-run testing (`triggers_read(action="test")`), firing history (`triggers_read(action="history")`, private rooms only), and management in the Room Triggers UI (hidden from non-owners).
 
 Each delivery opens or continues a thread in the room with the untrusted Slack event payload (text, author, channel label for channel messages, and permalink).
 Messages in the same direct message conversation join one thread, and replies in a Slack channel thread join that thread, with a sliding 7-day window from the latest message.
@@ -17264,7 +17471,8 @@ Rename `dynamic_workflow` to `workflow` in `config.yaml` and write Python workfl
 ## [`report_publishing`]
 
 `report_publishing` lets an agent publish a completed [`workflow`](https://docs.mindroom.chat/tools/workflows/) run result or a workspace static site through a revocable public link.
-Add it to the agent's `tools:`; it is often enabled next to `workflow`.
+The `mindroom config init` starter and new hosted instances give it to Mind as a deferred tool.
+Add it to other agents that need to publish reports or sites.
 
 ```yaml
 agents:
@@ -17281,7 +17489,8 @@ The tool exposes `publish_report(source_type, source, confirm_public)` and `revo
 `confirm_public=True` is required, so an accidental call publishes nothing.
 A successful publish returns a `slug` and the public path `/reports/public/<slug>`, plus an absolute `public_url` when `MINDROOM_PUBLIC_URL` is set.
 Anyone with the link can open it without signing in until it is revoked, unless the deployment sets [`MINDROOM_PUBLISHED_REPORTS_ACCESS`](https://docs.mindroom.chat/connections-portal/#published-reports) to `signed_in`; the result's `who_can_open` names who can.
-To have a person approve each publication, add a [tool approval](https://docs.mindroom.chat/tool-approval/) rule for `publish_report`.
+The starter config and hosted seed require approval for `publish_report`.
+Custom configs can add a [tool approval](https://docs.mindroom.chat/tool-approval/) rule for `publish_report`.
 Only the user who requested the source run or published the link can revoke it.
 The tool never accepts arbitrary filesystem paths; it publishes only these sources, and only when the current requester may read them:
 
@@ -19074,6 +19283,10 @@ The one-time conversions of a database from an earlier release read its rows as 
 The thread exporter writes into a private instance only for the requester that the primary's owner record names, so an owner record planted in `private_instances` gets no export.
 Automations likewise run for a private instance only as the requester that record names, and post only in that requester's personal room, so their replies quoting private files never reach another room.
 The Claude Code model route keeps its executable shell wrapper, empty working directory, and temporary system-prompt files under primary-only `claude_code/` and refuses to use either directory if it is a symlink.
+The GitHub Copilot model route starts a separate runtime with an allowlisted environment and uses private, symlink-checked scratch directories under primary-only `github_copilot/`.
+In both modes, `config_directory` keeps session state in that scratch directory, even while a session is parked; host-login mode still uses the MindRoom user's local Copilot sign-in.
+MindRoom removes the scratch directory on close; an unclean shutdown can leave it behind in primary-only storage, not in `~/.copilot/`.
+The runtime is not an OS sandbox. MindRoom disables tool and configuration discovery, denies runtime permission requests, and verifies the effective tool inventory before sending a prompt. Only MindRoom executes offered tools and applies its approval rules.
 The knowledge graph database lives in the primary-only `knowledge_graph/` storage directory, and its embedded server opens no TCP port and listens on a Unix socket in a private temporary directory of the primary, so no worker can reach it.
 Knowledge indexes, including private agents' indexes and their publication and refresh-status files, live in the primary-only `knowledge_db/` storage directory, like knowledge Git directories, so no worker can write the index files the primary opens.
 
@@ -19250,10 +19463,13 @@ The rest require the primary runtime and cannot run in a worker (`claude_agent`,
 Its scripts run in a dedicated worker when a worker backend is configured, and never fall back to the host when that backend is down.
 Without a worker backend they run as a child process of the primary, as the primary's operating-system user, only on Linux and only when `defaults.allow_shell_without_worker` is `true` or the sandbox mode is local; that is the operator's existing statement that code may run there ([Workflows](https://docs.mindroom.chat/tools/workflows/#where-the-script-runs)).
 Scheduled `script_check` triggers (`triggers_write(action="watch_script", ...)`) keep `triggers` at `executes_code=False` so `triggers`-only agents never gain code execution or workspace write authority.
-Authoring a `script_check` trigger requires `external_trigger_policy.enabled`, `reactive_enabled`, and `script_check_enabled`, an agent configured with `triggers` plus `script` or `workflow`, a direct-agent Matrix turn (refusing team-transport authoring, unattended automation including router-relayed scheduled turns tracked via `com.mindroom.automation_origin`, event-source watch turns, tool-filtered turns, tool-restricted personas, detached or background-script/workflow contexts, and non-Matrix turns), and the same `workflow_placement` check as `workflow` (dedicated worker when configured, local only under `defaults.allow_shell_without_worker` or explicit local mode, never falling back to the host); `triggers_write(action="update")` is metadata-only and never accepts `source` or `path`.
+Authoring a `script_check` trigger requires `triggers.enabled`, `reactive_enabled`, and `script_check_enabled`, an agent configured with `triggers` plus `script` or `workflow`, a direct-agent Matrix turn (refusing team-transport authoring, unattended automation including router-relayed scheduled turns tracked via `com.mindroom.automation_origin`, event-source watch turns, tool-filtered turns, tool-restricted personas, detached or background-script/workflow contexts, and non-Matrix turns), and a supported runtime.
+Only CPython checks require the same process placement as `workflow`; `auto` preserves a dedicated worker when configured, while Monty does not need CPython placement and exposes no direct host file, network, or process access to guest code.
+`triggers_write(action="update")` is metadata-only and never accepts `source` or `path`.
 `triggers` registers `ApprovalAlias(judged_as="script_write", allow_non_resumable_passthrough=True)` on `triggers_write` so only `watch_script` calls are judged under `script_write` approval rules (failing closed on missing, invalid, or unknown actions and keeping timed approval grants exact-call-only, while leaving other `triggers_write` actions usable on non-resumable surfaces and voice calls).
-Each tick runs in a short-lived `script_runs` process only after live rechecks of policy, `workflow_placement`, executing-agent capability, live owner membership in the source room, and owner reply authority; ticks enforce `_SCRIPT_CHECK_RESTRICTED_TOOLKITS` plus optional `external_trigger_policy.script_check_allowed_tools` (and live `tool_approval`) rather than an agent's `script.allowed_tools`, block `agent()`, evaluate live `tool_approval` rules and `ToolGate.CONFIRM` non-interactively and fail-closed (never posting approval cards or honoring transient `!auto_approve` windows, and rejecting state commits or event emission if any tool call was denied even when user code catches the error), and wrap emitted payloads inside `<untrusted_event_data>`.
-Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` live solely in the primary-only `script_check_checkpoints` table inside `control_state/reactive_triggers.db` and are redacted from `spec_json`, `triggers_read(action="list")`, and `/api/rooms/{room_id}/triggers`.
+Each tick uses the runtime saved at authoring, without mid-tick fallback, and rechecks policy, applicable process placement, executing-agent capability, live owner membership in the source room, and owner reply authority.
+Both runtimes enforce `_SCRIPT_CHECK_RESTRICTED_TOOLKITS` plus optional `triggers.script_check_allowed_tools` (and live `tool_approval`) rather than an agent's `script.allowed_tools`, block `agent()`, evaluate live `tool_approval` rules and `ToolGate.CONFIRM` non-interactively and fail-closed (never posting approval cards or honoring transient `!auto_approve` windows, and rejecting state commits or event emission if any tool call was denied even when user code catches the error), and wrap emitted payloads inside `<untrusted_event_data>`.
+Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` live solely in the primary-only `script_check_checkpoints` table inside `control_state/reactive_triggers.db` and are redacted from `spec_json`, `triggers_read(action="list")`, `/api/rooms/{room_id}/triggers`, and `GET /api/client/triggers`.
 `terminal` also runs in the primary process, but it only types into and reads the terminals of the agent's shell in its worker, so it declares no file access, and it offers nothing to an agent whose shell runs in the primary.
 It types only for an agent whose `run_shell_command` calls never ask for approval, because approval rules judge a command's text and what text typed into a persistent shell runs depends on what ran there before; any other agent is offered only reading and listing, on every path ([Persistent Terminals](https://docs.mindroom.chat/architecture/terminals/#agent-typing)).
 MindRoom logs a warning when an agent routes code-execution tools to a worker while primary-process tools stay unconfined, meaning unconfined tools, path tools under `file_access: unrestricted`, or `script` under a local `MINDROOM_SANDBOX_EXECUTION_MODE`, which runs scripts in the primary process, because those tools can then read runtime secrets the worker was meant to keep away.
@@ -19361,7 +19577,7 @@ Every answer on the listener carries `Content-Security-Policy: frame-ancestors '
 On any other host, `GET /ask?domain=<host>` tells an on-demand TLS proxy whether the host's plugin says it serves it now, so certificates are issued only for hosts a plugin vouches for; the listener writes no access log line for its HTTP requests, since a path or query may carry a one-use link, while Uvicorn still logs each websocket handshake with its path.
 The call transcript routes under `/api/call-transcripts/v1/` take the same sessions and check rooms themselves through the room's steward: room membership to read a room's live call, permission to post messages to start or join a call, and for a call's own routes the room the call is in, never one the request names, answering 404 to anyone outside it.
 In a room an agent answers calls in, while no live call between people takes precedence, reading the room's live call checks room membership through that agent instead, also while call transcripts are off, and a call with the agent is read from the agent's transcript in memory, by its caller only, since other members could not tell they were heard.
-CORS for `/api/client-sessions`, `/api/plugins`, `/api/plugins/`, `/api/call-transcripts/`, `/api/rooms/`, and `/api/github/` reuses `MINDROOM_COMPUTER_ALLOWED_ORIGINS`, the list that admits MindRoom Chat to worker computers, so an origin trusted for computers is trusted for plugin, call transcript, room, and GitHub routes too, and there is no separate list.
+CORS for `/api/client-sessions`, `/api/client/triggers`, `/api/plugins`, `/api/plugins/`, `/api/call-transcripts/`, `/api/rooms/`, and `/api/github/` reuses `MINDROOM_COMPUTER_ALLOWED_ORIGINS`, the list that admits MindRoom Chat to worker computers, so an origin trusted for computers is trusted for trigger, plugin, call transcript, room, and GitHub routes too, and there is no separate list.
 Browsers let only those origins read these paths' responses, with credentials off, and every response carries `Cache-Control: no-store`; behind a proxy that serves MindRoom under a root path, the paths are matched below that root path.
 CORS limits which pages may read a response, not which requests reach MindRoom: a simple request from any origin still reaches a public plugin route.
 
@@ -19745,14 +19961,14 @@ The [mindroom-ai](https://github.com/mindroom-ai) organization maintains these o
 | [shell-guard-plugin](https://github.com/mindroom-ai/shell-guard-plugin) | Hooks | Blocks dangerous shell commands, such as `systemctl restart mindroom-chat`, through `tool:before_call` gating. |
 | [voice-enrich-plugin](https://github.com/mindroom-ai/voice-enrich-plugin) | Hooks | Warns the model about possible transcription errors in voice-transcribed messages. |
 | [location-enrich-plugin](https://github.com/mindroom-ai/location-enrich-plugin) | Hooks | Adds real-time GPS location from [Dawarich](https://dawarich.app/) to prompts, with place matching and movement classification. |
-| [response-audit-plugin](https://github.com/mindroom-ai/response-audit-plugin) | Hooks | Audits delivered answers with a [judgment backend](https://docs.mindroom.chat/configuration/threads/#judgment-backends) and asks the agent to verify facts that no lookup supported. |
+| [response-audit-plugin](https://github.com/mindroom-ai/response-audit-plugin) | Hooks | Audits delivered answers with a [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) and asks the agent to verify facts that no lookup supported. |
 | [restart-resume-plugin](https://github.com/mindroom-ai/restart-resume-plugin) | Hooks | Re-activates threads tagged `pending-restart` after a bot restart. |
 | [thread-goal-plugin](https://github.com/mindroom-ai/thread-goal-plugin) | Hooks and tools | Per-thread goals stored in Matrix room state that survive context compaction and restarts. |
 | [thread-worktree-plugin](https://github.com/mindroom-ai/thread-worktree-plugin) | Hooks and tools | Ties a thread to a git worktree in Matrix room state and tells the agent that tied it to work there on every turn. |
 | [pull-request-plugin](https://github.com/mindroom-ai/pull-request-plugin) | Hooks and tools | Links GitHub pull requests to a thread in Matrix room state, by a tool and automatically when an agent creates one. |
 | [openviking-plugin](https://github.com/mindroom-ai/openviking-plugin) | Hooks and tools | Long-term memory through [OpenViking](https://github.com/volcengine/OpenViking) with automatic extraction, recall, and compaction archiving. |
 | [error-notifier-plugin](https://github.com/mindroom-ai/error-notifier-plugin) | Hooks | Posts a short, redacted alert to one Matrix room when MindRoom logs an error, with a suggested fix when it knows one. |
-| [injection-guard-plugin](https://github.com/mindroom-ai/injection-guard-plugin) | Hooks | Checks tool results with outside text for prompt injection with a [judgment backend](https://docs.mindroom.chat/configuration/threads/#judgment-backends) before the model reads them. |
+| [injection-guard-plugin](https://github.com/mindroom-ai/injection-guard-plugin) | Hooks | Checks tool results with outside text for prompt injection with a [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) before the model reads them. |
 | [deep-research-plugin](https://github.com/mindroom-ai/deep-research-plugin) | Tools | Bounded, multi-round web research on the agent's own model that returns cited reports. |
 | [compaction-export-plugin](https://github.com/mindroom-ai/compaction-export-plugin) | Hooks | Automatically archives conversation compaction summaries to redacted per-compaction YAML snapshots in each agent's workspace (and plugin state for teams). |
 
@@ -21346,7 +21562,7 @@ async def receive_alert(request: Request) -> dict[str, int]:
 
 Key contracts:
 
-- **Namespace:** A plugin's `source_id` must match `^[A-Za-z0-9_-]{1,64}$` and equal the plugin's `name` or start with `<name>_` or `<name>-`. Collisions with built-in sources, YAML `external_trigger_policy.event_sources`, or other plugins raise `ValueError`.
+- **Namespace:** A plugin's `source_id` must match `^[A-Za-z0-9_-]{1,64}$` and equal the plugin's `name` or start with `<name>_` or `<name>-`. Collisions with built-in sources, YAML `triggers.event_sources`, or other plugins raise `ValueError`.
 - **Reload safety:** Registrations are token-fenced. During hot reload, the new lifespan atomically replaces the plugin's registration; when the old lifespan exits, its teardown leaves the replacement intact, and any call to the old `EventSourceEmitter.emit(...)` fails closed with `EventSourceInactiveError`.
 - **Access control & hooks on `EventSource`:** Override `describe_for_user(ctx) -> EventSourceDescriptor | None` to restrict which users can discover or subscribe to your source (returning `None` hides the source; otherwise any user with the `triggers` tool can subscribe). Always authenticate incoming webhook requests in your route before calling `event_source_emitter(...).emit(...)`. You can also override `validate_subscription(ctx, *, kind, match, existing_binding=None) -> ValidatedSubscription`, `matches_rule(rule, event, *, audience=None, has_thread_binding=False) -> bool`, `dry_run_audience(rule)`, `check_delivery_access(ctx, *, rule, event=None) -> EventSourceAccessDenial | None`, and `check_history_access(ctx, *, rule, event=None)` for per-user discovery, OAuth or room-privacy checks, ephemeral audience filtering, and private history gating. `EventSourceDescriptor.private_room_only` controls core listing visibility for non-owners, while plugins must enforce room and user access inside `validate_subscription`, `check_delivery_access` (returning `EventSourceAccessDenial`), and `check_history_access`. Returning `EventSourceAccessDenial(reason=..., retry=True)` retries the firing later, whereas `retry=False` (the default) skips it permanently.
 
@@ -22180,19 +22396,19 @@ async def enrich_weather(ctx):
 | `required` | `bool` | `False` | For `agent:started` only: the bot does not start if this hook fails or times out |
 | `agents` | `Iterable[str] \| None` | `None` (all) | Only fire for these agent or team names |
 | `rooms` | `Iterable[str] \| None` | `None` (all) | Only fire for these room IDs |
-| `scope` | `"agent" \| "room" \| "service"` | `"agent"` | How often the hook runs for one event; see below |
+| `scope` | `"agent" \| "room" \| "service" \| None` | per-event default | How often the hook runs for one event; see below |
 
 Hook functions must be `async`.
 Hooks with equal priority run in `plugins:` list order, then in source order.
-A hook with `agents` set never fires for events that carry no agent: `schedule:fired`, `reaction:received`, `config:reloaded`, and custom events.
+A hook with `agents` set never fires for events that carry no agent: `schedule:fired`, `config:reloaded`, and custom events.
 A hook with `rooms` set never fires for `config:reloaded` or for custom events emitted outside a room.
 
 `scope` says how often a hook runs, from plugin API 1.33:
 
-- `"agent"`, the default, runs the hook each time an agent or team emits the event.
+- `"agent"`, the default for events other than `judgment:completed`, runs the hook each time an agent or team emits the event.
   Every agent and team in a room emits `message:received` and `reaction:received` for the same Matrix event, so the hook runs once for each of them.
 - `"room"` runs the hook for one MindRoom account in the room only.
-  A `message:received` or `reaction:received` hook runs once per Matrix event, for the first agent or team that receives the event and may answer its sender, so `ctx.envelope.agent_name` can be any of them.
+  A `message:received` or `reaction:received` hook runs once per Matrix event, for the first agent or team that receives the event and may answer its sender, so the emitting entity (`ctx.envelope.agent_name` or `ctx.agent_name`, respectively) can be any of them.
   Any other event is emitted by the one agent or team it concerns, and the hook runs only when that is the MindRoom account with the highest power level in the room, the lowest Matrix ID among equals.
   In a room MindRoom created, that is MindRoom's own account, so a room-scoped `message:after_response` hook sees only that account's replies.
   Do not use this scope on `agent:started`, `agent:stopped`, or `bot:ready`, which belong to no single room.
@@ -22332,10 +22548,12 @@ async def keep_prices_private(ctx):
 | `tool:environment` | Collector | `ToolEnvironmentContext` | Before each tool call runs, after `tool:before_call` hooks and any approval | `set_env()`, `unset_env()`, `pass_through()`, `prepend_path()`, `decline()` | 200 |
 | `tool:result_transform` | Transformer | `ToolResultTransformContext` | After a tool call returns a result, before the model and `tool:after_call` hooks read it | Return a `str` | 30000 |
 | `tool:after_call` | Observer | `ToolAfterCallContext` | After each tool call returns, raises, or is declined | None | 300 |
+| `judgment:completed` | Observer | `JudgmentCompletedContext` | After a tool-free judgment answers, abstains, fails, or is cancelled; dispatched in the background | None | 500 |
 | `contact:before_send` | Policy | `ContactBeforeSendContext` | Before an agent's message is sent to a contact | `rewrite()`, `revise()`, `deny()` | 10000 |
 | `turn:started` | Observer | `TurnLifecycleContext` | When an agent or team turn starts running, after its enrichment hooks | None | 2000 |
 | `turn:paused` | Observer | `TurnLifecycleContext` | When the turn's reply pauses for a tool approval | None | 3000 |
 | `turn:resumed` | Observer | `TurnLifecycleContext` | When the decided approval resumes the paused turn | None | 2000 |
+| `turn:resolve_plan` | Proposal | `TurnPlanContext` | Before one agent turn runs | First valid `TurnPlan` | 250 |
 | `turn:ended` | Observer | `TurnLifecycleContext` | Once per turn, after its reply's other hooks, with how it ended | None | 3000 |
 
 Custom events default to 1000 ms.
@@ -22348,6 +22566,11 @@ Custom events default to 1000 ms.
   `message:final_response_transform` cannot suppress, redact, or delete the reply, or change its metadata.
   A reply resumed after a tool approval runs `message:before_response` on its final text, not `message:final_response_transform`; when the reply streams, its resumed text can show before that hook runs.
 - **`message:cancelled`**: `ctx.info.failure_reason` is `cancelled_by_user`, `sync_restart_cancelled`, or `interrupted` for a cancellation; `suppressed_by_hook`, `silent_no_report`, `empty_prompt`, or `contact_turn` for an answer withheld on purpose; and `error`, `hook_failed`, `delivery_failed`, `nothing_to_show`, `reply_write_refused`, or `approval_not_started` for a failure.
+- **Per-turn plans**: Return a `TurnPlan` from an agent-scoped `turn:resolve_plan` hook to propose a model alias (optionally `name@level`) or `standard`/`minimal` mode for this turn only.
+  The first valid proposal wins as a whole; explicit models, saved model choices, and explicit `/mode` pins take precedence, and budget fallback still applies.
+  The context describes the unplanned choices, configured toolkits and models, whether minimal mode is available, and an idle-time estimate for the default model (not proof of a cache hit).
+  Optional JSON routing metadata (up to 4 KiB) is available on `turn:ended` under the proposing plugin's name, not in prompts or chat messages.
+  Contact turns and reaction reruns with an explicit model do not run planners.
 - **Turns**: `turn:started`, `turn:paused`, `turn:resumed`, and `turn:ended` carry the turn's `ctx.turn_id`, so a plugin can keep per-turn state, such as a status message or a timer, from start to end.
   They fire for agent and team replies; a delegated subagent's turn, a listening turn, and a voice call's transcripts fire none.
   A plugin that uses them states `"mindroom_plugin_api": "1.10"` in its manifest, so an older MindRoom skips it with a clear reason.
@@ -22359,6 +22582,22 @@ Custom events default to 1000 ms.
   A request that runs nothing, such as an empty message, starts no turn.
   An agent's hooks stop with its `agent:stopped`, so a turn still running when its agent stops for a restart or shutdown, or when MindRoom crashes, fires no `turn:ended`.
   A turn paused for approval keeps its `turn_id` across a restart and ends when its approval does, also when its agent leaves the room (`cancelled`) or is removed from the config (`failed`).
+- **Terminal run telemetry**: `turn:ended`, `message:after_response`, and `message:cancelled` expose `ctx.run`, a frozen `RunTelemetry` when run facts are available. Nonterminal turn hooks leave it `None`.
+  `fallback_from` is the model whose provider chain failed over; `budget_fallback_from` is the model requested before budget substitution. Unknown costs are `None`, not zero.
+  `run.provider_calls` lists dispatched provider attempts, including retries, failures, and interruptions. Each `ProviderCall` has an ID, a provider, timing, and that attempt's own reported `TokenCounts` when available.
+  These observations do not change the Matrix run metadata format or the existing logical usage counters.
+- **`judgment:completed`**: `ctx.summary` describes one [judgment evaluation](https://docs.mindroom.chat/configuration/judgments/), including the static question ID, typed decision or failure, latency, and provider attempts. It never includes the prompt, rubric, candidate passages, document or trigger IDs, or raw exceptions.
+  `agents` and `rooms` match the evaluation scope when known. Subscribers do not delay the evaluation, and observations may be dropped when the background queue is full.
+  OpenAI-compatible `model="auto"` routing has no room, agent, or turn, so its judgments match only subscribers that omit `scope`, `agents`, and `rooms`.
+- **`reaction:received`**: `ctx.target_run_id` comes only from the current locally visible projection of the message being reacted to. It is `None` on a miss, redaction, or unavailable projection. The lookup reads projected `io.mindroom.ai_run` metadata without verifying the message sender, and makes no Matrix request.
+  `ctx.agent_name` names the emitter; `ctx.target_entity_name` names the owner of the target reply when known.
+  `await ctx.request_rerun(model_name=...)` can schedule a new reply in the same conversation when the original requester reacts to a recent, completed agent reply to a text-only turn.
+  Administrators cannot rerun another person's turn.
+  Older replies without a record of whether their inputs included media cannot be rerun.
+  Omit `model_name` to let normal planning run; `.accepted` means the request was scheduled, and `.status` explains a refusal.
+  Reruns do not edit the original reply, and another reaction to the new reply cannot rerun it again.
+- Plugins using `turn:resolve_plan`, `ReactionReceivedContext.agent_name` or `target_entity_name`, `request_rerun()`, or `TurnLifecycleContext.routing_metadata` declare `"mindroom_plugin_api": "1.44"` in their manifest.
+- Plugins using the other observability fields above or `judgment:completed` need at least `"mindroom_plugin_api": "1.43"`.
 - **`agent:started` with `required=True`**: use a short, separate required hook for initialization the bot must not run without, and keep optional work such as backfill or welcome messages in ordinary hooks.
   A failure or timeout stops the remaining startup hooks and fails that bot's startup like any other startup error.
 - **Sessions and compaction**: `ctx.scope.key` identifies the history scope, and `ctx.session_id` identifies the persisted session within it.
@@ -22368,7 +22607,7 @@ Custom events default to 1000 ms.
   `text` is the message's text without the context `message:enrich` hooks attached, and is not redacted.
   Tool calls, tool results, automation turns, queued-message notices, compaction summaries, job and media follow-up prompts, the reply of a stopped turn, and the notes MindRoom adds to a thread's context (that earlier thread messages were omitted, or that the agent's previous reply is still being delivered, with that reply's unfinished text) are left out.
   Text folds during a reply (`mid_turn`, `run_local`) also cover what the reply wrote so far, but exclude the current message being answered, which stays uncompacted; provider-native checkpoints (`native`) cover the sent request including it.
-  `kind` describes where and how compaction ran (`"pre_reply"`, `"mid_turn"`, `"run_local"`, or `"native"`), while `mode` describes what triggered it (`"auto"` vs `"manual"`).
+  `kind` describes where and how compaction ran (`"pre_reply"`, `"mid_turn"`, `"run_local"`, `"native"`, or `"idle"`), while `mode` describes what triggered it (`"auto"` vs `"manual"`).
   `compacted_run_count` is `None` for `native` compactions and for `run_local` compactions that also fold flat replayed history.
 - **`schedule:fired`**: `ctx.thread_id` is the thread the message will be delivered to, which can differ from `ctx.workflow.thread_id` when the task starts a new thread or posts at room level.
   The event fires for visible and silent schedules.
@@ -22638,14 +22877,16 @@ All contexts include these fields:
 | `MessageReceivedContext` | `envelope`, `suppress` |
 | `MessageEnrichContext`, `SystemEnrichContext` | `envelope`, `target_entity_name`, `target_member_names` (team members, or `None` for an agent) |
 | `BeforeResponseContext`, `FinalResponseTransformContext` | `draft` |
-| `AfterResponseContext` | `result` |
-| `CancelledResponseContext` | `info` with `envelope`, `visible_response_event_id`, `response_kind`, `failure_reason` |
-| `TurnLifecycleContext` | `envelope`, `outcome` (a `TurnOutcome` on `turn:ended`, otherwise `None`) |
+| `AfterResponseContext` | `result`, `run` |
+| `CancelledResponseContext` | `info` with `envelope`, `visible_response_event_id`, `response_kind`, `failure_reason`; `run` |
+| `TurnPlanContext` | `envelope`, `agent_name`, `session_id`, `prompt`, `has_media`, `default_model_name`, `model_source`, `model_locked`, `default_agent_mode`, `mode_locked`, `available_models`, `available_tools`, `minimal_mode_available`, `prompt_cache_idle_estimate` (estimated from idle time, not an observed hit), `is_regeneration`, `is_rerun`, `rerun_of_event_id` |
+| `TurnLifecycleContext` | `envelope`, `outcome` (a `TurnOutcome` on `turn:ended`, otherwise `None`), `run`, `routing_metadata` (the winning plan's metadata keyed by plugin name, on `turn:ended` when available) |
 | `AgentLifecycleContext` | `entity_name`, `entity_type` (`"agent"`, `"team"`, or `"router"`), `rooms` (configured), `matrix_user_id`, `joined_room_ids`, `stop_reason` (`"restart"`, `"entity_removed"`, or `"shutdown"` on `agent:stopped`) |
 | `SessionHookContext` | `agent_name`, `scope`, `session_id`, `room_id`, `thread_id` |
-| `CompactionHookContext` | `agent_name`, `scope`, `session_id`, `room_id`, `thread_id`, `transcript`, `token_count_before`, `token_count_after`, `compaction_summary`, `workspace_root` (agent workspace path or `None` for teams), `kind` (where/how compaction ran: `"pre_reply"`, `"mid_turn"`, `"run_local"`, or `"native"`), `mode` (what triggered it: `"auto"` vs `"manual"`), `summary_model`, `compacted_at`, `compacted_run_count` (`None` for `native` compactions and for `run_local` compactions that fold flat replayed history), `requester_id` |
+| `CompactionHookContext` | `agent_name`, `scope`, `session_id`, `room_id`, `thread_id`, `transcript`, `token_count_before`, `token_count_after`, `compaction_summary`, `workspace_root` (agent workspace path or `None` for teams), `kind` (where/how compaction ran: `"pre_reply"`, `"mid_turn"`, `"run_local"`, `"native"`, or `"idle"`), `mode` (what triggered it: `"auto"` vs `"manual"`), `summary_model`, `compacted_at`, `compacted_run_count` (`None` for `native` compactions and for `run_local` compactions that fold flat replayed history), `requester_id` |
 | `ScheduleFiredContext` | `task_id`, `workflow`, `room_id`, `thread_id`, `created_by`, `message_text`, `suppress` |
-| `ReactionReceivedContext` | `room_id`, `event_id`, `sender_id`, `reaction_key`, `target_event_id`, `thread_id` |
+| `ReactionReceivedContext` | `room_id`, `event_id`, `sender_id`, `reaction_key`, `target_event_id`, `thread_id`, `target_run_id`, `agent_name` (the emitter), `target_entity_name` (the reply owner, if known), `await request_rerun(model_name=...)` (returns a `TurnRerunResult`) |
+| `JudgmentCompletedContext` | `summary`, `agent_name`, `room_id`, `thread_id` |
 | `RoomMemberJoinedContext`, `RoomMemberLeftContext` | `agent_name`, `room_id`, `event_id`, `user_id`, `sender_id`, `display_name`, `avatar_url`, `membership`, `prev_membership` |
 | `ConfigReloadedContext` | `changed_entities`, `added_entities`, `removed_entities`, `plugin_changes` |
 | `CustomEventContext` | `payload`, `source_plugin`, `room_id`, `thread_id`, `sender_id` |
@@ -22826,13 +23067,15 @@ Use them for:
 `external_trigger_manager` remains a backward-compatible alias in `config.yaml`.
 Both `triggers: {defer: true}` and `external_trigger_manager: {defer: true}` are supported when using [dynamic tools](https://docs.mindroom.chat/tools/dynamic-tools/).
 
-Triggers are created and managed by tool calls in a live Matrix conversation, not in `config.yaml` (except shared [external event sources](#shared-external-event-sources), which admins declare under `external_trigger_policy.event_sources`).
+Triggers are created and managed by tool calls in a live Matrix conversation, not in `config.yaml` (except shared [external event sources](#shared-external-event-sources), which admins declare under `triggers.event_sources`).
 Trigger records are stored in the primary runtime's [control state](https://docs.mindroom.chat/deployment/storage/#data-persistence) (`reactive_triggers.db` for reactive triggers, alongside direct trigger records and replay claims).
 Agent workers and sandbox runners do not receive the control state path.
 
 ## Configuration
 
-Add `triggers` (or its alias `external_trigger_manager`) to agents that may create and manage triggers. You can defer it with `{defer: true}` to keep its schema out of context until needed.
+The `mindroom config init` starter and new hosted instances give Mind the `triggers` tool with `defer: true`.
+The shared `static_runner` used by hosted instances cannot run `watch_script`, but other trigger actions work.
+Add `triggers` (or its alias `external_trigger_manager`) to other agents that may create and manage triggers.
 
 ```yaml
 agents:
@@ -22844,7 +23087,7 @@ agents:
     tools:
       - triggers: {defer: true}
 
-external_trigger_policy:
+triggers:
   enabled: true
   reactive_enabled: true
   max_triggers_per_owner: 20
@@ -22869,7 +23112,7 @@ external_trigger_policy:
         - "@alice:example.org"
 ```
 
-`external_trigger_policy` is optional; every field has a default.
+`triggers` is optional; every field has a default.
 
 | Field | Type | Default | Valid values | Meaning |
 | --- | --- | --- | --- | --- |
@@ -22887,6 +23130,7 @@ external_trigger_policy:
 | `script_check_enabled` | bool | `true` | | Enables or disables scheduled `script_check` triggers (`watch_script`). |
 | `min_script_check_poll_interval_seconds` | int | `60` | 30 to 3600 | Minimum allowed `poll_interval_seconds` for `script_check` triggers. |
 | `max_script_checks_per_owner` | int | `10` | 1 to 200 | Maximum active `script_check` triggers one owner may hold (within `max_reactive_triggers_per_owner`). |
+| `script_check_runtime` | str | `auto` | `auto`, `monty`, `worker` | Runtime for newly created `watch_script` rules. |
 | `script_check_timeout_seconds` | int | `30` | 5 to 120 | Maximum wall-clock runtime per `script_check` tick. |
 | `script_check_allowed_tools` | list of str or null | `null` | Non-empty toolkit names when set | Optional toolkit allowlist restricting which toolkits `script_check` ticks may call (in addition to the built-in restricted toolkit blocklist). |
 
@@ -22930,16 +23174,15 @@ By default (`include_bots=False`), bot and agent messages are skipped; pass `inc
 | `pattern` | none | Optional case-insensitive regex (max 256 chars), evaluated with a strict search timeout over the first 4,096 characters. |
 | `include_bots` | `false` | When `true`, allow messages from other configured MindRoom agents (once the owner's source-room membership and authorization pass) and authorized external bots; messages from the target agent or target team members and trigger-generated messages are always skipped. Avoid creating mutual `include_bots=true` rules between two agents that reply to each other (`max_fires_per_hour` and `cooldown_seconds` cap runaway loops if both fire). |
 | `triage_instructions` | none | Optional plain-English criteria for [cheap tool-less triage](#cheap-tool-less-triage) (max 1,000 chars). |
-| `triage_model` | none | Configured model alias from `models`; required when `triage_instructions` is set and `triage_provider="llm"`. |
-| `triage_provider` | `"llm"` | Triage backend: `"llm"`, `"typesafe"`, or `"openai_decisions"`. |
-| `triage_threshold` | none (`0.8` for classifiers) | Confidence threshold (`0.0` to `1.0`) for `"typesafe"` or `"openai_decisions"`; omitted for `"llm"`. |
+| `triage_judgment` | `judgments.default` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); requires `triage_instructions`. |
+| `triage_threshold` | `0.8` | Minimum probability from `0` to `1` to fire; ignored by LLM backends. |
 | `target_agent` | current agent | Agent or team to wake; non-admins may target only agents they are authorized to address in `target_room_id`. |
 | `target_room_id` | current room | Room where the wake message is posted. |
 | `target_thread_id` | `"origin"` in watched room, else timeline | Fixed thread root ID, `"origin"` to reply in the triggering message's thread/root, or omitted. When `new_thread=False` and `target_thread_id` is omitted, `watch_room` defaults to `"origin"` if targeting the watched room, or the room timeline if targeting another room. |
 | `new_thread` | `false` | Open a fresh thread per firing (or per `thread_key`); mutually exclusive with `target_thread_id`. |
 | `thread_key` | none | Optional grouping key (requires `new_thread=True`) so repeated firings reuse one thread. |
 | `once` | `false` | Disable the trigger automatically after one firing. |
-| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `external_trigger_policy.max_fires_per_hour`. |
+| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `triggers.max_fires_per_hour`. |
 | `cooldown_seconds` | `0` | Minimum seconds between consecutive firings. |
 | `expires_in_hours` | none | Optional lifetime in hours (positive, up to `8760`). |
 | `trigger_id` | auto (`tr_<12 hex>`) | Optional custom ID matching `^[A-Za-z0-9_-]{1,64}$`. |
@@ -22966,7 +23209,7 @@ Live tag updates fire immediately, and offline transitions that remain in the ne
 | `new_thread` | `false` | Open a fresh thread (or reuse `thread_key`). |
 | `thread_key` | none | Optional grouping key (requires `new_thread=True`). |
 | `once` | `true` | Disable automatically after one firing. |
-| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `external_trigger_policy.max_fires_per_hour`. |
+| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `triggers.max_fires_per_hour`. |
 | `cooldown_seconds` | `0` | Minimum seconds between consecutive firings. |
 | `expires_in_hours` | none | Optional lifetime in hours (positive, up to `8760`). |
 | `trigger_id` | auto (`tr_<12 hex>`) | Optional custom ID matching `^[A-Za-z0-9_-]{1,64}$`. |
@@ -22974,26 +23217,25 @@ Live tag updates fire immediately, and offline transitions that remain in the ne
 
 ### Subscribing to shared event sources (`action="subscribe_event"`)
 
-`triggers_write(action="subscribe_event", ...)` attaches a reactive trigger to a named source configured under `external_trigger_policy.event_sources` (such as GitHub PR merges, generic HMAC-SHA256 webhooks, or shared Ed25519 fan-out events). Call `triggers_read(action="list")` to discover which event sources you are authorized to subscribe to.
+`triggers_write(action="subscribe_event", ...)` attaches a reactive trigger to a named source configured under `triggers.event_sources` (such as GitHub PR merges, generic HMAC-SHA256 webhooks, or shared Ed25519 fan-out events). Call `triggers_read(action="list")` to discover which event sources you are authorized to subscribe to.
 The requester must be listed in that source's `subscribers` (or be a trigger/platform administrator), and `kind` and `match` are validated against the source's `allowed_events`, `allowed_repos`, or `allowed_kinds`.
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `source_id` | required | Key under `external_trigger_policy.event_sources`. |
+| `source_id` | required | Key under `triggers.event_sources`. |
 | `kind` | required | Normalized event kind to match (for example `"pull_request.merged"`, `"push"`, or a custom Ed25519 `kind`). |
 | `prompt` | required | Instruction delivered to the woken agent when the event matches. |
 | `match` | none | Optional dictionary of exact equality checks (`str`, `int`, or `bool`) against structured `event.data` fields (for example `{"repo": "mindroom-ai/mindroom", "number": 4198}`). Supports dotted keys for nested objects. |
 | `triage_instructions` | none | Optional plain-English criteria for [cheap tool-less triage](#cheap-tool-less-triage). |
-| `triage_model` | none | Configured model alias from `models` when `triage_provider="llm"`. |
-| `triage_provider` | `"llm"` | Triage backend: `"llm"`, `"typesafe"`, or `"openai_decisions"`. |
-| `triage_threshold` | none (`0.8` for classifiers) | Confidence threshold for `"typesafe"` or `"openai_decisions"`. |
+| `triage_judgment` | `judgments.default` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); requires `triage_instructions`. |
+| `triage_threshold` | `0.8` | Minimum probability from `0` to `1` to fire; ignored by LLM backends. |
 | `target_agent` | current agent | Agent or team to wake. |
 | `target_room_id` | current room | Room where the wake message is posted. |
 | `target_thread_id` | none | Fixed thread root ID to post into (mutually exclusive with `new_thread`). |
 | `new_thread` | `false` | Open a fresh thread (or reuse `thread_key`). |
 | `thread_key` | none | Optional grouping key (requires `new_thread=True`). |
 | `once` | `true` | Disable automatically after one firing. |
-| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `external_trigger_policy.max_fires_per_hour`. |
+| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `triggers.max_fires_per_hour`. |
 | `cooldown_seconds` | `0` | Minimum seconds between consecutive firings. |
 | `expires_in_hours` | none | Optional lifetime in hours (positive, up to `8760`). |
 | `trigger_id` | auto (`tr_<12 hex>`) | Optional custom ID matching `^[A-Za-z0-9_-]{1,64}$`. |
@@ -23005,6 +23247,15 @@ Use a [shared event source](#shared-external-event-sources) if the system can no
 `triggers_write(action="watch_script", ...)` schedules a short Python `check()` that can call permitted tools and keep JSON `state` across checks and restarts.
 For a continuous stream or socket connection, use a [background script](https://docs.mindroom.chat/tools/background-scripts/) instead.
 When `check()` returns `None`, updated `state` is saved and **zero LLM tokens** are spent; when `check()` returns a `dict`, it enters the reactive trigger pipeline (optional cheap triage, deduplication, rate limits, cooldown, expiry, `once`, and `reopen_on_fire`).
+
+Set `triggers.script_check_runtime` to choose how new checks run.
+
+- `auto`: keeps CPython on dedicated Docker or Kubernetes workers; otherwise tries Monty and uses CPython only if the source cannot load in Monty and existing placement permits CPython.
+- `monty`: uses the Python subset from the `python-sandbox` extra on Linux and macOS, without a dedicated worker for the check itself.
+- `worker`: uses CPython on a supported dedicated worker, or in Linux local mode when `defaults.allow_shell_without_worker: true` or explicit local mode permits it.
+
+Monty checks cannot access the host filesystem or network directly; use permitted `tool()` calls instead.
+The runtime is saved when the watch is created and never changed during a tick; existing watches without a saved runtime keep using CPython.
 
 ```python
 import json
@@ -23024,11 +23275,10 @@ def check():
 | `prompt` | required | Instruction delivered to the woken agent when `check()` returns an event dict (max 4,000 chars). |
 | `source` | none | Inline Python source defining top-level synchronous `def check():` (mutually exclusive with `path`; UTF-8, max 64 KiB). |
 | `path` | none | Workspace file path to snapshot once at create time (mutually exclusive with `source`; max 64 KiB, never re-read from disk on ticks). |
-| `poll_interval_seconds` | `300` | Seconds between ticks, clamped to `[external_trigger_policy.min_script_check_poll_interval_seconds, 86400]`. |
+| `poll_interval_seconds` | `300` | Seconds between ticks, clamped to `[triggers.min_script_check_poll_interval_seconds, 86400]`. |
 | `triage_instructions` | none | Optional plain-English criteria for [cheap tool-less triage](#cheap-tool-less-triage) (max 1,000 chars). |
-| `triage_model` | none | Configured model alias from `models` when `triage_provider="llm"`. |
-| `triage_provider` | `"llm"` | Triage backend: `"llm"`, `"typesafe"`, or `"openai_decisions"`. |
-| `triage_threshold` | none (`0.8` for classifiers) | Confidence threshold for `"typesafe"` or `"openai_decisions"`. |
+| `triage_judgment` | `judgments.default` | Alias in [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends); requires `triage_instructions`. |
+| `triage_threshold` | `0.8` | Minimum probability from `0` to `1` to fire; ignored by LLM backends. |
 | `target_agent` | current agent | Agent or team to wake (does not change which agent's credentials run `check()`). |
 | `target_room_id` | current room | Room where the wake message is posted. |
 | `target_thread_id` | current thread in current room, else timeline | Fixed thread root ID, `"room"` for the current room timeline, or omitted (mutually exclusive with `new_thread`). |
@@ -23036,7 +23286,7 @@ def check():
 | `thread_key` | none | Optional grouping key (requires `new_thread=True`). |
 | `reopen_on_fire` | `false` | When `true`, removes the `resolved` thread tag before delivering the wake message. |
 | `once` | `false` | Disable automatically after one firing. |
-| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `external_trigger_policy.max_fires_per_hour`. |
+| `max_fires_per_hour` | `10` | Per-rule hourly cap, bounded by `triggers.max_fires_per_hour`. |
 | `cooldown_seconds` | `0` | Minimum seconds between consecutive firings. |
 | `expires_in_hours` | none | Optional lifetime in hours (positive, up to `8760`). |
 | `trigger_id` | auto (`tr_<12 hex>`) | Optional custom ID matching `^[A-Za-z0-9_-]{1,64}$`. |
@@ -23046,12 +23296,12 @@ def check():
 
 Users normally describe what they want in plain language in chat and let the agent author the `check()` function and call `triggers_write(action="watch_script", ...)`:
 
-- **Email watching + cheap triage (`gmail`):** *"Whenever I get an unread email from my accountant or about an invoice, summarize it and draft a reply."* The check polls `tool("gmail", "gmail_read", action="search_emails", query=...)`, tracks `seen_ids` in `state` so idle ticks cost zero LLM tokens, and optionally attaches `triage_instructions` + a cheap `triage_model` to filter out noise before waking the main agent. Write tools configured to require approval under `tool_approval` (such as `gmail_send`) stay blocked inside the background tick, while the woken turn can still ask you to approve sending a reply.
+- **Email watching + cheap triage (`gmail`):** *"Whenever I get an unread email from my accountant or about an invoice, summarize it and draft a reply."* The check polls `tool("gmail", "gmail_read", action="search_emails", query=...)`, tracks `seen_ids` in `state` so idle ticks cost zero LLM tokens, and optionally attaches `triage_instructions` + a cheap `triage_judgment` to filter out noise before waking the main agent. Write tools configured to require approval under `tool_approval` (such as `gmail_send`) stay blocked inside the background tick, while the woken turn can still ask you to approve sending a reply.
 - **Web page, price, or availability monitoring (`website`):** *"Check this booking or product page every 5 minutes and wake me only when it changes."* Hash or extract the target text from `tool("website", "website_read_url", url=...)`, compare against `state.get("last_hash")`, return `None` when unchanged, and pair with `once=True` or `cooldown_seconds`.
 - **Smart home threshold alerts (`homeassistant`):** *"Alert me if the garage door stays open for more than 15 minutes."* Read `tool("homeassistant", "homeassistant_read", action="get_state", entity_id="cover.garage_door")`, compare Home Assistant's `last_changed` timestamp against the current UTC time, and track `alerted_for` in `state` so each open event alerts once:
 
   ```python
-  from datetime import UTC, datetime
+  from datetime import datetime, timezone
   import json
 
 
@@ -23061,7 +23311,7 @@ Users normally describe what they want in plain language in chat and let the age
           return None
       last_changed = reading["last_changed"]
       opened_at = datetime.fromisoformat(last_changed.replace("Z", "+00:00"))
-      minutes_open = (datetime.now(UTC) - opened_at).total_seconds() / 60
+      minutes_open = (datetime.now(timezone.utc) - opened_at).total_seconds() / 60
       if minutes_open < 15 or state.get("alerted_for") == last_changed:
           return None
       state.set("alerted_for", last_changed)
@@ -23075,7 +23325,8 @@ Users normally describe what they want in plain language in chat and let the age
 
 - **Entry point:** Provide exactly one of `source` or `path` (`<= 64 KiB` UTF-8). The module must parse cleanly and define a top-level synchronous `def check():` taking no required or positional arguments (`async def check()` is rejected).
 - **Pre-bound globals:**
-  - `tool(toolkit_name, function_name, **arguments)` invokes an owner-scoped MindRoom tool through the script gateway. Calls during module import/load outside `check()` are rejected.
+  - `tool(toolkit_name, function_name, **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
+    Calls during module import/load outside `check()` are rejected.
   - `state` persists a strict finite-JSON object (`<= 32 KiB` UTF-8, string keys) across ticks via `state.get(key, default=None)`, `state.set(key, value)`, `state.delete(key)`, `state.pop(key, default=...)`, `state.clear()`, and `state.keys()`. Mutations during module load outside `check()` are rejected.
   - `agent(...)` is blocked and raises `RuntimeError`; return a `dict` from `check()` to wake the target agent (or attach optional cheap triage).
 - **Return values:**
@@ -23085,34 +23336,35 @@ Users normally describe what they want in plain language in chat and let the age
 
 #### Guardrails and security
 
-- **Authoring authority:** `triggers` stays `executes_code=False`. Creating a `watch_script` trigger requires `external_trigger_policy.enabled`, `reactive_enabled`, and `script_check_enabled`, an agent configured with `triggers` plus `script` or `workflow`, a direct-agent Matrix room turn (refusing team-transport authoring, unattended automation including router-relayed scheduled turns, event-source watch turns, tool-filtered turns, and personas without `script`/`workflow`; targeting a team via `target_agent` is still supported), and valid `workflow_placement` (dedicated worker when configured; local only when `defaults.allow_shell_without_worker: true` or explicit local mode, never falling back to the host). `watch_script` is evaluated under `script_write` approval rules via `ApprovalAlias(judged_as="script_write", allow_non_resumable_passthrough=True)`. An agent relying on `workflow` without `script` is refused (`workflow_approval_required`) whenever `workflow_write(action="start")` may require approval (grant `script` or allow unapproved `workflow_write` launch).
-- **Non-interactive fail-closed tick execution:** Each tick rechecks policy, placement, executing-agent capability, and owner authorization in the source room. Ticks run in an ephemeral `script_runs` process (bounded by `script_check_timeout_seconds`, 4 concurrent ticks globally, 1 per owner, 1 per trigger, and pruned immediately on exit) with a stricter restricted-toolkit blocklist (blocking `triggers`, `script`, `workflow`, `delegate`, `terminal`, `desktop`, `scheduler`, `browser`, `browser_mcp`, `config_manager`, `oauth_connections`, `callback_manager`, `shared_directories`, and other sensitive toolkits) plus optional `external_trigger_policy.script_check_allowed_tools`. Any tool call requiring live `tool_approval` or `ToolGate.CONFIRM` is denied immediately without posting Matrix approval cards or honoring transient `!auto_approve` windows. Any policy-, hook-, or approval-denied tool call (including an approval-script evaluation failure) fails the tick (`tool_denied` / `approval_required`) without committing `state` or firing even if caught inside `check()`.
-- **Private checkpoint storage and redaction:** Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` are stored only in the primary-only `script_check_checkpoints` table inside `<control_state>/reactive_triggers.db` and never returned by `triggers_read(action="list")` or `/api/rooms/{room_id}/triggers`. `action="update"` is metadata-only for `script_check` triggers (updating `poll_interval_seconds` bumps the checkpoint revision atomically so in-flight ticks cannot overwrite the new schedule; delete and re-create with `watch_script` to replace script code). Disabling and re-enabling preserves `state`, resets error counters, bumps the revision, and rechecks policy, capability, placement, and quota.
-- **Agent and runtime support:** Works for shared agents, personal agents, and `private.per: user_agent` private agents across Linux local mode (`defaults.allow_shell_without_worker: true` or explicit local execution mode), dedicated Docker workers (with `MINDROOM_SCRIPT_GATEWAY_URL` or `MINDROOM_PUBLIC_URL`), and dedicated Kubernetes workers with an isolated gateway (`MINDROOM_SCRIPT_GATEWAY_ISOLATED=true` + `MINDROOM_SCRIPT_GATEWAY_URL`). Not supported on the shared `static_runner` backend, macOS local mode, or `private.per: user` agents under worker placement (rejected up front at authoring/re-enable time).
+- **Authoring authority:** `triggers` stays `executes_code=False`. Creating a `watch_script` trigger requires `triggers.enabled`, `reactive_enabled`, and `script_check_enabled`, an agent configured with `triggers` plus `script` or `workflow`, a direct-agent Matrix room turn (refusing team-transport authoring, unattended automation including router-relayed scheduled turns, event-source watch turns, tool-filtered turns, and personas without `script`/`workflow`; targeting a team via `target_agent` is still supported), and supported placement for the chosen runtime. `watch_script` is evaluated under `script_write` approval rules via `ApprovalAlias(judged_as="script_write", allow_non_resumable_passthrough=True)`. An agent relying on `workflow` without `script` is refused (`workflow_approval_required`) whenever `workflow_write(action="start")` may require approval (grant `script` or allow unapproved `workflow_write` launch).
+- **Non-interactive fail-closed tick execution:** Each tick rechecks policy, placement, executing-agent capability, and owner authorization in the source room. Ticks are bounded by `script_check_timeout_seconds`, with at most 4 concurrent ticks globally, 1 per owner, and 1 per trigger.
+  Both runtimes enforce a restricted-toolkit blocklist (blocking `triggers`, `script`, `workflow`, `delegate`, `terminal`, `desktop`, `scheduler`, `browser`, `browser_mcp`, `config_manager`, `oauth_connections`, `callback_manager`, `shared_directories`, and other sensitive toolkits) plus optional `triggers.script_check_allowed_tools`. Any tool call requiring live `tool_approval` or `ToolGate.CONFIRM` is denied immediately without posting Matrix approval cards or honoring transient `!auto_approve` windows. Any policy-, hook-, or approval-denied tool call (including an approval-script evaluation failure) fails the tick (`tool_denied` / `approval_required`) without committing `state` or firing even if caught inside `check()`.
+- **Private checkpoint storage and redaction:** Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` are stored only in the primary-only `script_check_checkpoints` table inside `<control_state>/reactive_triggers.db` and never returned by `triggers_read(action="list")`, `/api/rooms/{room_id}/triggers`, or `GET /api/client/triggers`. `action="update"` is metadata-only for `script_check` triggers (updating `poll_interval_seconds` bumps the checkpoint revision atomically so in-flight ticks cannot overwrite the new schedule; delete and re-create with `watch_script` to replace script code). Disabling and re-enabling preserves `state`, resets error counters, bumps the revision, and rechecks policy, capability, placement, and quota.
+- **Worker requirements:** CPython on Docker needs `MINDROOM_SCRIPT_GATEWAY_URL` or `MINDROOM_PUBLIC_URL`; Kubernetes needs an isolated gateway (`MINDROOM_SCRIPT_GATEWAY_ISOLATED=true` plus `MINDROOM_SCRIPT_GATEWAY_URL`).
+  CPython on workers does not support the shared `static_runner` backend or `private.per: user` agents.
 
 ### Cheap tool-less triage
 
-When `triage_instructions` is set on `watch_room`, `subscribe_event`, or `watch_script`, MindRoom evaluates the event through the judgment subsystem before claiming or firing the rule:
-
-- **`llm`**: calls a configured model alias (`triage_model`) with no tools attached. `triage_threshold` is not used.
-- **`typesafe`**: calls the TypeSafe classifier with `triage_threshold` (default `0.8`). `triage_model` must be omitted.
-- **`openai_decisions`**: calls the OpenAI Decisions classifier with `triage_threshold` (default `0.8`). `triage_model` must be omitted.
+When `triage_instructions` is set on `watch_room`, `subscribe_event`, or `watch_script`, MindRoom checks whether the event meets those instructions before firing the rule.
+Set `triage_judgment` to a named [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends), or omit it on creation to use `judgments.default`.
+A backend must exist to enable triage; `"disabled"` is not accepted.
 
 Event content is placed inside explicit untrusted-data boundaries.
-Triage is **strictly tool-less** and **fail-closed**: only a `True` decision proceeds to claim and dispatch.
+Triage is **strictly tool-less** and **fail-closed**: only a `True` decision can fire the trigger.
 A `False` decision, `None` result, timeout, missing API key, or provider error drops the candidate as `triaged_no` without incrementing `fire_count` or consuming `once=True`.
+If the selected alias is removed, including `default` for a rule that inherits it, triage fails closed with `unknown_judgment`; restore the alias or choose another one.
 
 ### Rate limits, cooldown, and expiry
 
 - **`once`**: disables the rule atomically inside the SQLite claim transaction so retries or concurrent events cannot double-fire.
-- **`max_fires_per_hour`**: counts `claimed` and `delivered` firings over the trailing hour; capped by `external_trigger_policy.max_fires_per_hour`.
+- **`max_fires_per_hour`**: counts `claimed` and `delivered` firings over the trailing hour; capped by `triggers.max_fires_per_hour`.
 - **`cooldown_seconds`**: minimum elapsed time since `last_fired_at` before the next claim succeeds.
 - **`expires_in_hours`**: sets an absolute Unix expiry timestamp after which the rule stops matching and firing.
 - Finished firing records older than 30 days are pruned periodically.
 
 ## Shared External Event Sources
 
-Admins can configure shared inbound event sources under `external_trigger_policy.event_sources` so one webhook or signed emitter can fan out to multiple subscribed reactive triggers.
+Admins can configure shared inbound event sources under `triggers.event_sources` so one webhook or signed emitter can fan out to multiple subscribed reactive triggers.
 
 Every configured source is served at:
 
@@ -23139,7 +23391,7 @@ At both `subscribe_event` creation and event fan-out, MindRoom checks that each 
 Configure a GitHub webhook source with an HMAC-SHA256 secret stored in an environment variable (`secret_env` holds only the variable name, never the secret itself):
 
 ```yaml
-external_trigger_policy:
+triggers:
   event_sources:
     github:
       kind: github
@@ -23187,7 +23439,7 @@ Attacker-controlled free text (such as PR titles and bodies) is isolated in `tit
 Configure a generic HMAC-SHA256 source for any webhook provider that signs the raw request body with a shared secret (such as Linear, custom services, or internal alert relays):
 
 ```yaml
-external_trigger_policy:
+triggers:
   event_sources:
     linear:
       kind: hmac
@@ -23228,7 +23480,7 @@ Verified HMAC webhooks populate `event.data` with the parsed JSON object and ext
 Configure a shared Ed25519 source when one trusted watcher emits structured events that multiple users or rules should subscribe to:
 
 ```yaml
-external_trigger_policy:
+triggers:
   event_sources:
     ci:
       kind: ed25519
@@ -23268,7 +23520,7 @@ Senders use the same `MINDROOM-TRIGGER-V1` signature format and JSON payload sha
 | `400` | Malformed JSON, missing required webhook headers/fields, disallowed `kind` on `hmac`, or oversized `event_id`. |
 | `401` | Invalid GitHub/`hmac` HMAC-SHA256 signature or invalid/expired Ed25519 signature. |
 | `403` | GitHub event type or repository is not in `allowed_events` / `allowed_repos`. |
-| `404` | Unknown `source_id`, or `external_trigger_policy.enabled` / `reactive_enabled` is `false`. |
+| `404` | Unknown `source_id`, or `triggers.enabled` / `reactive_enabled` is `false`. |
 | `409` | Reused Ed25519 signature nonce. |
 | `413` | Request body exceeds the source's `max_body_bytes`. |
 | `422` | Invalid Ed25519 JSON payload or `kind` not in `allowed_kinds`. |
@@ -23339,7 +23591,8 @@ Triggers never create rooms or make agents join rooms.
 `triggers_read(action=...)` and `triggers_write(action=...)` provide lifecycle, observability, and testing actions available to the trigger owner (and administrators where noted below; `update` is owner-only):
 
 - `triggers_read(action="list", include_disabled=True)` lists the requester's direct and reactive triggers (or every trigger for administrators) along with `event_sources` metadata for configured sources the requester may subscribe to (never exposing secrets or keys).
-- `triggers_write(action="update", trigger_id=..., ...)` is **owner-only** and updates a reactive trigger in place (`prompt`, `description`, `pattern`, `senders`, `include_bots`, `match`, `poll_interval_seconds`, `triage_*`, `cooldown_seconds`, `max_fires_per_hour`, `expires_in_hours`, `reopen_on_fire`, `once`, `enabled`) while preserving `rule_uid`, `fire_count`, `last_fired_at`, room cursors, thread checkpoints, and thread-key bindings. For `script_check` triggers, `update` is metadata-only (delete and call `watch_script` to replace code) and bumps the checkpoint revision atomically when `poll_interval_seconds` changes. Administrators can use `set_enabled` or `delete`, not edit another owner's rule. Pass `pattern=""` or `triage_instructions=""` to clear them, `senders=[]` to clear sender filtering, or omit (`None`) to keep existing values.
+- `triggers_write(action="update", trigger_id=..., ...)` is **owner-only** and updates a reactive trigger in place (`prompt`, `description`, `pattern`, `senders`, `include_bots`, `match`, `poll_interval_seconds`, `triage_*`, `cooldown_seconds`, `max_fires_per_hour`, `expires_in_hours`, `reopen_on_fire`, `once`, `enabled`) while preserving `rule_uid`, `fire_count`, `last_fired_at`, room cursors, thread checkpoints, and thread-key bindings. For `script_check` triggers, `update` is metadata-only (delete and call `watch_script` to replace code) and bumps the checkpoint revision atomically when `poll_interval_seconds` changes. Administrators can use `set_enabled` or `delete`, not edit another owner's rule. Pass `pattern=""` to clear the pattern, `senders=[]` to clear sender filtering, or omit (`None`) to keep existing values.
+  Pass `triage_judgment=""` to use `judgments.default` again, or `triage_instructions=""` by itself to turn off triage.
 - On a direct trigger, its owner can use `triggers_write(action="update", trigger_id=..., heartbeat_interval_seconds=...)` to change the interval or pass `0` to turn off monitoring.
 - `triggers_write(action="set_enabled", trigger_id=..., enabled=False)` disables a direct or reactive trigger; pass `enabled=True` to re-enable it.
 - `triggers_write(action="delete", trigger_id=...)` removes a direct or reactive trigger.
@@ -23353,7 +23606,7 @@ Use `triggers_write(action="watch_pr", repo="owner/repo", number=..., events=...
 
 - **Delivery modes (`delivery_mode`):**
   - **`"webhook"`:** Selected automatically at creation when an authorized shared `github` webhook event source covers `repo` **and** its `allowed_events` covers every requested category (`"pull_request"` always; `"issue_comment"`, `"pull_request_review"`, and `"pull_request_review_comment"` when `"activity"` is watched; at least one of `"check_run"` or `"check_suite"` when `"ci"` is watched). Webhook-backed watches do zero idle polling (`next_poll_at=None`) and wake the ETag REST poller immediately whenever a signed webhook arrives for `repo`. Later revocation fails closed without falling back to periodic polling.
-  - **`"poll"`:** Selected at creation when no covering webhook source exists and `external_trigger_policy.github_pr_polling_enabled` is `true` (interval clamped to `min_github_pr_poll_interval_seconds..86400`, default `300s`).
+  - **`"poll"`:** Selected at creation when no covering webhook source exists and `triggers.github_pr_polling_enabled` is `true` (interval clamped to `min_github_pr_poll_interval_seconds..86400`, default `300s`).
 - **CI scope (`"ci"`):** Tracks GitHub Check Runs (fail-fast on failed runs and one all-green notification when every Check Run passes); legacy GitHub Commit Statuses are not tracked.
 - **Auth modes (`auth_mode`):** Uses the watch owner's connected GitHub credentials (`"app"` or `"token"`), falling back to `"anonymous"` only when no owner credentials exist. Unreadable owner credential stores fail closed and never downgrade to anonymous requests.
 - **Auto-disable (`pr_closed`):** When `auto_disable_on_close=True` (default), closing or merging the PR disables the watch with `disabled_reason="pr_closed"` once any terminal firing settles (or immediately if close/merge is not subscribed). Retired `pr_closed` watches do not consume `max_reactive_triggers_per_owner` or `max_github_pr_watches_per_owner`, and re-enabling enforces both quotas and silently re-seeds the checkpoint.
@@ -23436,13 +23689,13 @@ Deduplication requires every API process that accepts triggers to share one cont
 
 A trigger delivers only when all of these hold:
 
-- The trigger exists, is enabled, and `external_trigger_policy.enabled` is true (plus `external_trigger_policy.reactive_enabled` for reactive triggers).
+- The trigger exists, is enabled, and `triggers.enabled` is true (plus `triggers.reactive_enabled` for reactive triggers).
 - The owner is still allowed to talk to the target agent in the target room.
 - The owner, or one of the owner's `authorization.aliases`, is currently joined to the target room; bot accounts do not count.
 - The target agent or team is running and joined to the target room.
 - For reactive `room_message` watches, the owner is also still joined to the watched source room and permitted to hear the sender.
 - For reactive `external_event` subscriptions, the owner is still authorized in the source's `subscribers` (or is an administrator).
-- For reactive `script_check` triggers, `external_trigger_policy.script_check_enabled` is true, the executing agent still has `triggers` plus `script` or `workflow`, `workflow_placement` permits execution, and the owner is still authorized for the executing agent in the source room.
+- For reactive `script_check` triggers, `triggers.script_check_enabled` is true, the executing agent still has `triggers` plus `script` or `workflow`, placement permits the saved runtime, and the owner is still authorized for the executing agent in the source room.
 
 The triggered turn runs on behalf of the trigger owner.
 For a private agent (`private.per`), the trigger wakes the owner's private instance, so a trigger created by `@alice:example.org` uses Alice's private state.
@@ -23517,7 +23770,7 @@ agents:
 ```
 
 No callback-specific configuration exists.
-Callbacks follow `external_trigger_policy` and count toward `max_triggers_per_owner` until used or deleted.
+Callbacks follow `triggers` and count toward `max_triggers_per_owner` until used or deleted.
 
 ### Tool Result
 
@@ -23778,7 +24031,7 @@ print(result.text)
 
 ## API
 
-`mindroom.headless.run_turn(config, *, agent, prompt, storage, workdir=None, requester_id=None, request_headers=None)` is a coroutine that returns a `HeadlessResult`.
+`mindroom.headless.run_turn(config, *, agent, prompt, storage, workdir=None, requester_id=None, request_headers=None, minimal=False)` is a coroutine that returns a `HeadlessResult`.
 
 | Argument | Meaning |
 |---|---|
@@ -23788,6 +24041,7 @@ print(result.text)
 | `storage` | The directory where MindRoom keeps the run's state: sessions, saved tool outputs, subagent records, and the agent's workspace. |
 | `workdir` | The existing directory where `shell` runs and `filesystem` resolves paths, for the agent and its subagents; without it they work in the agent's workspace under `storage`. |
 | `requester_id` | The Matrix user ID the agent answers; it must be in `administrators`, and defaults to the first of them. |
+| `minimal` | Run the lead agent in [minimal mode](https://docs.mindroom.chat/tools/agent-cli/) instead of standard mode. |
 | `request_headers` | A function that takes a `HeadlessRun` and returns the headers that run's model requests carry; see [Request headers](#request-headers). |
 
 Provider API keys come from the process environment, or from a `.env` file in `storage`.
@@ -23807,7 +24061,39 @@ Each call is a new conversation, so the agent sees no history from earlier calls
 
 Cancelling the call, directly or through `asyncio.timeout`, stops the turn, its subagents, and any shell command still running before the cancellation reaches the caller.
 
-`mindroom.headless.validate_config(config, *, agent, storage, workdir=None, requester_id=None)` checks the same things without running a turn and returns the validated config.
+`mindroom.headless.validate_config(config, *, agent, storage, workdir=None, requester_id=None, minimal=False, workflow=False)` returns the validated config without opening a listener, discovering MCP tools, or calling a model. Use `workflow=True` to check workflow requirements. It cannot be combined with `minimal=True`: workflow scripts select the mode of each agent node.
+
+## Run a Python workflow
+
+`mindroom.headless.run_workflow(config, *, agent, storage, source=None, name=None, args=None, workdir=None, requester_id=None, request_headers=None, max_concurrent=16, max_cost_usd=None, max_wall_seconds=None)` runs a [workflow](https://docs.mindroom.chat/tools/workflows/) to completion without Matrix.
+
+Give the owner the `workflow` tool and opt in to local execution (for example, `defaults.allow_shell_without_worker: true`). Workflows need Linux or macOS process supervision, and cannot run in workers or sandboxes. **Run only trusted workflow Python:** the script can access the host just as other local Python programs can. Its private loopback gateway serves only that invocation's script, workflow, and (when needed) agent CLI capabilities.
+
+Pass either inline `source` or `name`, which loads `workflows/<name>.py` from the owner's MindRoom workspace, not from `workdir`. `args` is a JSON object with finite numbers and defaults to `{}`. `workdir` changes the base for file and shell tools, not the script's workspace. A node can run the owner or an authorized `delegate_to` agent, and can select minimal mode with `agent(..., minimal=True)`. Peer messages and shared state work without a room; `ask_user`, human approvals, and room-only tools are unavailable.
+
+```python
+from mindroom.headless import run_workflow
+
+# Use the config above, with "workflow" added to coder's tools.
+result = asyncio.run(run_workflow(
+    config,
+    agent="coder",
+    storage=Path("~/.cache/mindroom-runs"),
+    source="""\
+from mindroom.workflow import agent, parallel
+
+def main(args):
+    return parallel([lambda topic=topic: agent(f"Review {topic}") for topic in args["topics"]])
+""",
+    args={"topics": ["the parser", "the tests"]},
+    max_wall_seconds=120,
+))
+print(result.state, result.result)
+```
+
+`HeadlessWorkflowResult` contains `run_id`, terminal `state`, the script's JSON `result` or `error`, current `nodes` in sequence order, and `usage`. Each `HeadlessWorkflowNode` has its display `id`, SDK `key`, `kind`, `label`, `name`, `state`, `generation`, and `cached` flag. `HeadlessWorkflowUsage` reports input and output tokens, tool calls recorded in agent turns (not Python `tool()` nodes), total and attempt costs, and `cost_unknown` when the recorded cost is only a lower bound.
+
+`max_concurrent` respects the configured workflow ceilings. `max_cost_usd` controls admission based on recorded usage: in-flight calls may overshoot, and some calls may not have a known price. `max_wall_seconds` includes setup. If the budget runs out before launch, the script does not start; otherwise an unfinished run is interrupted. Cleanup can take longer than the deadline. Caller cancellation instead stops the script and agent jobs, closes the listener, and re-raises `CancelledError`. Durable records remain in `storage`. If a caller crashes, the next invocation using that storage marks its abandoned run interrupted without replaying the script.
 
 ## Request headers
 
@@ -23831,11 +24117,12 @@ def request_headers(run: HeadlessRun) -> dict[str, str]:
 | `agent_name` | The agent whose run sends the request. |
 | `subagent_id` | The subagent's ID; `None` for the lead agent. |
 | `parent_subagent_id` | The ID of the subagent that started this one; `None` for the lead agent and the lead's own subagents. |
-| `depth` | `0` for the lead agent, `1` for its subagents, and one more for each nested level. |
+| `depth` | `0` for the lead agent, `1` for its subagents or a workflow agent node, and one more for each nested level. |
+| `workflow_run_id`, `workflow_node_key`, `workflow_node_label`, `workflow_node_name` | The root and exact node for a workflow model request, including requests from that node's nested subagents. All four are `None` outside workflows. |
 
 ## What headless runs refuse
 
-`run_turn` and `validate_config` raise `HeadlessConfigError` before the model is called when the config needs a Matrix room or a running MindRoom.
+`run_turn`, `run_workflow`, and `validate_config` raise `HeadlessConfigError` before the model is called when the config needs a Matrix room or a running MindRoom.
 Its `problems` attribute lists every reason, and each names the setting to change.
 The checks cover the agent and every agent it can reach through `delegate_to`.
 
@@ -23844,7 +24131,7 @@ The checks cover the agent and every agent it can reach through `delegate_to`.
 | A team as `agent` | Headless runs answer with one agent. |
 | Tools that run in a worker, through `worker_tools` or the sandbox settings | Every tool of a headless run runs in the calling process. |
 | `shell` without `defaults.allow_shell_without_worker: true` | Without it, every command the agent runs returns an error. |
-| [MCP](https://docs.mindroom.chat/mcp/) tools | A running MindRoom connects to MCP servers. |
+| OAuth-backed [MCP](https://docs.mindroom.chat/mcp/) servers | A running MindRoom manages their OAuth connections. |
 | [`knowledge_bases`](https://docs.mindroom.chat/knowledge/), semantic file `memory_search`, and the [knowledge graph](https://docs.mindroom.chat/knowledge-graph/) | A running MindRoom indexes them. |
 | Enabled [`plugins`](https://docs.mindroom.chat/plugins/) | A running MindRoom loads them. |
 | A requester who is not in `administrators`, or no administrators | Without a room, only administrators pass every shared agent's responder access, which delegation checks. |
@@ -23853,11 +24140,24 @@ The checks cover the agent and every agent it can reach through `delegate_to`.
 Memory runs headless: [Mem0](https://docs.mindroom.chat/memory/) memories are recalled into the turn, and file memory is read as in Matrix; set `memory: none` to run without memory.
 As in the [OpenAI-compatible API](https://docs.mindroom.chat/openai-api/#limitations), tools that need a Matrix room, such as `scheduler`, and tool functions that a [tool approval](https://docs.mindroom.chat/tool-approval/) rule gates are hidden from the agent.
 
+## MCP servers
+
+Headless turns can use non-OAuth [MCP](https://docs.mindroom.chat/mcp/) servers over `stdio`, `sse`, or `streamable-http`.
+Each turn connects only to enabled servers used by the lead or its reachable subagents and disconnects on exit, including on cancellation.
+If discovery fails for one of those servers, `required: true` raises an `MCPConnectionError` before the first model request; optional servers contribute no tools while unavailable.
+`validate_config` checks the settings without connecting to any server.
+
 ## Subagents
 
 An agent's `run_subagent` and `continue_subagent` work as in Matrix, following its `delegate_to` ([Agent Orchestration](https://docs.mindroom.chat/tools/agent-orchestration/)), which may name the agent itself to run copies of it.
 Subagents run inside the turn and share its `workdir`, and several `run_subagent` calls in one model response run at the same time.
-They run in standard mode; [minimal mode](https://docs.mindroom.chat/tools/agent-cli/) needs `mindroom run`.
+Use `run_subagent(..., minimal=True)` to run an eligible child in minimal mode, whether the lead uses standard or minimal mode.
+
+## Minimal mode
+
+With `minimal=True`, the lead sees only Bash and uses `mindroom-agent` inside Bash to call its tools over a private loopback listener.
+The lead and any minimal subagent each need a local `shell` with `run_shell_command` enabled and `defaults.allow_shell_without_worker: true`.
+An OS-sandboxed or approval-gated shell cannot run in headless minimal mode.
 
 ## Files
 
@@ -28005,6 +28305,18 @@ Use this page when upgrading an existing deployment across a release that needs 
 Each section names the change, what to do before or after the upgrade, and what does not carry over.
 Always back up configuration and persistent storage before replacing the running version, and never run two backend versions against the same storage at once.
 
+## Upgrading to the top-level `judgments` registry
+
+Inline `judgment:` backend blocks on `router`, `participation`, `mid_turn`, `cold_cache`, `contacts`, and reactive trigger triage are removed with no compatibility shim.
+Move backend plumbing into the top-level [`judgments`](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) map and leave only the alias name and task `threshold` at each use site:
+
+- Move `provider`, `model` (for `llm`), `timeout_seconds`, and `credentials_service` (for `openai_decisions`) under `judgments.<alias>:`. Registry entries do not accept `threshold`.
+- Replace each per-site `judgment:` object with a string alias and move `threshold` to a sibling key at that site (defaults: `router` `0.65`, `participation` `0.5`, `mid_turn` / `cold_cache` / `contacts` / trigger triage `0.8`; ignored by `llm` backends).
+- Naming an entry `judgments.default` makes active sites (`router`, `contacts`, enabled `participation` / `mid_turn` / `cold_cache`, and reactive trigger triage when `triage_judgment` is omitted) inherit it automatically, without enabling opt-in agent features. Name entries something else (such as `fast` or `classifier`) if you do not want `router` or `contacts` to opt in automatically, or set `judgment: disabled` on fallback-capable sites (`router`, `participation`, `cold_cache`, `contacts`).
+- Agent-wide defaults are now available under `defaults.participation`, `defaults.mid_turn`, and `defaults.cold_cache`; individual agents override only the fields they set, clear inherited nullable fields with explicit `null` (or inherited guidance with `instructions: ""`), and opt out with `enabled: false`.
+- `reranker:` stays separate and never inherits `judgments.default`.
+- **Reactive triggers with old inline triage:** stored trigger rules in `reactive_triggers.db` that used the old inline `provider` / `model` triage format become unreadable after upgrading. Save their definitions before upgrading if you want to recreate them; afterward they are skipped with warnings, fail any firing with `unreadable_rule`, appear under `unreadable_trigger_ids` in `triggers_read(action="list")` for their owner only, and can be deleted by their owner with `triggers_write(action="delete")`.
+
 ## Upgrading from retired browser, Atlassian, and Python toolkits
 
 Remove the old names from `tools` and `worker_tools` before upgrading. MindRoom does not grant replacement capabilities automatically.
@@ -28290,7 +28602,7 @@ Smaller changes that need operator action:
 - **Unknown config keys**: every section of `config.yaml` except free-form maps, such as a plugin's `settings` and `memory.llm.config`, rejects keys MindRoom does not define, so a misspelled or leftover key, such as one under `memory`, `models`, `knowledge_bases`, `voice`, `router`, `plugins`, `authorization`, or an agent's `private` or `compaction`, fails config load with `Unknown key` even when nothing uses it; before upgrading, run the new release's `mindroom config validate` and delete or correct each key it names.
 - **Sandbox runner release**: a `static_runner` sandbox runner from a release with another worker protocol, such as a Compose `sandbox-runner` service that was not pulled again, is refused and the calls routed to it fail, so upgrade it together with the primary (see [Keeping worker versions matched](https://docs.mindroom.chat/deployment/sandbox-proxy/#keeping-worker-versions-matched)).
 - **Model providers**: a model whose `provider` is not one of the [supported providers](https://docs.mindroom.chat/configuration/models/#supported-providers) fails config load, even when no agent uses it, so `mindroom run` and the dashboard do not start until you fix or delete that model in `config.yaml`; this includes models saved earlier with Together, Mistral, Perplexity, Cohere, or xAI.
-- **Model names**: a model key under `models` may contain only letters, digits, `:`, `_`, and `-`, so a key such as `gpt-6.1` fails config load even when no agent uses it, and `mindroom run` and the dashboard do not start until you rename it, as [Model Config Fields](https://docs.mindroom.chat/configuration/models/#model-config-fields) describes, and update every reference to it.
+- **Model names**: a model key under `models` may contain only letters, digits, `:`, `_`, and `-`, so a key such as `gpt-6.2` fails config load even when no agent uses it, and `mindroom run` and the dashboard do not start until you rename it, as [Model Config Fields](https://docs.mindroom.chat/configuration/models/#model-config-fields) describes, and update every reference to it.
 - **Restart resume setting**: `defaults.auto_resume_after_restart` is removed and fails validation, so delete it from `config.yaml`; a reply interrupted by a restart always continues in the same message.
 - **Delegation records**: a delegation still running during the upgrade finishes normally, but its workspace `run.json`, `events.jsonl`, and `transcript.md` stop updating.
 - **Background tool jobs on by default**: a config without `background_tool_jobs` turns on [background jobs](https://docs.mindroom.chat/tools/agent-orchestration/#background-jobs), so a tool call can continue in the background and most gated calls ask from their job instead of pausing the reply until the decision; to keep replies waiting for every call and pausing for approvals, set `background_tool_jobs.enabled: false` and restart MindRoom.
@@ -28592,7 +28904,7 @@ Create a starter `config.yaml` and `.env` with the personal Mind agent, starter 
 | --- | --- |
 | `--path`, `-p` | Where to write `config.yaml`; `.env` goes in the same directory. Defaults to the auto-detected location, usually `~/.mindroom/config.yaml`. |
 | `--matrix-server` | Where MindRoom creates Matrix users and rooms: `mindroom.chat` (hosted, default) or `self-hosted` (your own homeserver). Omitting it in an interactive terminal (without `--provider`, `--no-input`, or `--print`) prompts you to choose between `mindroom.chat` and a custom Matrix server; passing `--matrix-server self-hosted` interactively prompts for your homeserver URL, server name, and registration or pairing settings. |
-| `--provider` | Default model provider: `anthropic`, `azure`, `bedrock_claude`, `claude_code`, `codex`, `kimi`, `llama.cpp`, `ollama`, `openai`, `openrouter`, or `vertexai_claude`. Omitting it in an interactive terminal (without `--no-input` or `--print`) runs the provider auto-detection wizard for both `mindroom.chat` and `self-hosted`; piped `self-hosted` still prompts for the preset, while non-interactive `mindroom.chat` defaults to `openai`. |
+| `--provider` | Default model provider: `anthropic`, `azure`, `bedrock_claude`, `claude_code`, `codex`, `github_copilot`, `kimi`, `llama.cpp`, `ollama`, `openai`, `openrouter`, or `vertexai_claude`. Omitting it in an interactive terminal (without `--no-input` or `--print`) runs the provider auto-detection wizard for both `mindroom.chat` and `self-hosted`; piped `self-hosted` still prompts for the preset, while non-interactive `mindroom.chat` defaults to `openai`. |
 | `--print` | Print the generated `config.yaml` with syntax highlighting without writing `config.yaml`, `.env`, or starter workspace files. |
 | `--no-input` | Never prompt: keep an existing `config.yaml` unchanged, create anything missing, and use `openai` unless `--provider` is given. |
 | `--force` | Overwrite without asking: replaces `config.yaml`, `.env` (including API keys and pairing credentials), the Mind starter workspace files such as `MEMORY.md` and `USER.md`, and the `AGENTS.md` beside the config; back up anything you want to keep first. |
@@ -28621,6 +28933,7 @@ Some presets need a local login or server before MindRoom can answer:
 - `codex`: run `codex login` first; see [Codex Models](https://docs.mindroom.chat/configuration/models/#codex-models-with-chatgpt-login) for the generated models.
 - `kimi`: run `kimi` and `/login` first; see [Kimi Models](https://docs.mindroom.chat/configuration/models/#kimi-models-with-kimi-code-login).
 - `claude_code`: run `claude auth login` first; see [Claude Models with a Claude Subscription](https://docs.mindroom.chat/configuration/models/#claude-models-with-a-claude-subscription).
+- `github_copilot` (alias `copilot`): run `copilot login` or [configure a token](https://docs.mindroom.chat/configuration/models/#models-with-github-copilot).
 - `ollama`: in an interactive terminal with Ollama running and chat models already pulled, lets you pick from your pulled models; otherwise generates `gemma4` as `default` and `qwen3.8:27b` as `qwen3_8_27b`, each loaded with a 32,768-token context (see [Ollama Context Size](https://docs.mindroom.chat/configuration/models/#ollama-context-size) to change it), with `OLLAMA_HOST=http://localhost:11434` (pull both models first with `ollama pull gemma4` and `ollama pull qwen3.8:27b`).
 - `llama.cpp`: generates Unsloth GGUF models for a llama.cpp server at `http://localhost:8080/v1`; start it with one of the configured model refs:
 
@@ -28679,7 +28992,7 @@ It checks, in one pass:
   Doctor also warns about each environment variable a model needs but nothing sets, such as a missing key, Bedrock region, or Azure endpoint, as `config validate` does.
   Doctor checks the key the runtime uses, whether it comes from the environment or was saved in the dashboard, and names its source (see [Credentials from the Environment](https://docs.mindroom.chat/oauth-framework/#credentials-from-the-environment)).
   Doctor skips the key check and reports it as not checked for a model that uses a custom endpoint, meaning its config sets an endpoint or headers (such as `base_url` or `default_headers`) or its provider's endpoint variable (such as `OPENAI_BASE_URL`) is set.
-  For `claude_code` models, doctor starts Claude Code without sending it a prompt; see [Claude Models with a Claude Subscription](https://docs.mindroom.chat/configuration/models/#claude-models-with-a-claude-subscription) for what the check reports.
+  For `claude_code` and `github_copilot` models, doctor starts the provider runtime without sending it a prompt. For details, see [Claude Code](https://docs.mindroom.chat/configuration/models/#claude-models-with-a-claude-subscription) and [GitHub Copilot](https://docs.mindroom.chat/configuration/models/#models-with-github-copilot).
 - **Memory config**: the memory LLM and embedder are reachable (Ollama, OpenAI embeddings, sentence-transformers).
 - **Matrix homeserver**: the homeserver answers `/_matrix/client/versions`.
 - **Pairing**: on hosted installs, whether this machine is paired with MindRoom Chat; before the first run it passes with `Not paired yet`, because `mindroom run` pairs automatically.

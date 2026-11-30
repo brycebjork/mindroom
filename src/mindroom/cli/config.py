@@ -1386,6 +1386,8 @@ agents:
         defer: true
       - name: compact_context
         defer: true
+      - name: triggers
+        defer: true
       - name: callback_manager
         defer: true
       - name: chat_ui
@@ -1395,6 +1397,10 @@ agents:
       - name: usage_stats
         defer: true
       - name: script
+        defer: true
+      - name: workflow
+        defer: true
+      - name: report_publishing
         defer: true
       - name: mcp_matrix_mcp
         defer: true
@@ -1472,6 +1478,9 @@ tool_approval:
       action: require_approval
     # Ask before acting as the user on Matrix when the optional matrix_user toolkit is enabled.
     - match: matrix_user_write
+      action: require_approval
+    # Ask before publishing a workspace report or static site to a public link.
+    - match: publish_report
       action: require_approval
 
 defaults:
@@ -1613,7 +1622,7 @@ def _ollama_env_template(*, uses_detected_models: bool, ollama_host: str | None)
     )
 
 
-def _provider_env_template(  # noqa: C901, PLR0911
+def _provider_env_template(  # noqa: C901, PLR0911, PLR0912
     provider_preset: _ProviderPreset,
     provider_api_key: str | None,
     *,
@@ -1645,6 +1654,15 @@ def _provider_env_template(  # noqa: C901, PLR0911
         # Claude subscription through Claude Code
         # Run `claude auth login` as the user that runs MindRoom before starting it.
         # Claude Code keeps the sign-in; MindRoom needs no key and reads no Claude credential.
+        """).rstrip()
+
+    if provider_preset == "github_copilot":
+        return textwrap.dedent("""\
+        # GitHub Copilot authentication
+        # Run `copilot login` as the user that runs MindRoom before starting it,
+        # or set COPILOT_GITHUB_TOKEN below (a signed-in `gh` CLI with Copilot access also works).
+        # MindRoom installs `mindroom[github_copilot]` automatically on first use when auto-install is enabled.
+        # COPILOT_GITHUB_TOKEN=
         """).rstrip()
 
     if provider_preset == "kimi":

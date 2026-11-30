@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, cast
@@ -45,7 +45,7 @@ from mindroom.script_runs.broker import ScriptRuntimeUnavailableError
 from mindroom.script_runs.models import utc_timestamp
 from mindroom.tool_jobs.runtime import TERMINAL_STATUSES, JobAccessError
 from mindroom.tool_system.output_files import OUTPUT_PATH_ARGUMENT
-from mindroom.tool_system.runtime_context import tool_runtime_context
+from mindroom.tool_system.runtime_context import ToolRuntimeContext, tool_execution_scope
 from mindroom.tool_system.worker_routing import parse_tool_execution_identity_payload
 from mindroom.workflow_runs.limits import budget_exceeded
 from mindroom.workflow_runs.models import (
@@ -78,6 +78,7 @@ from mindroom.workflow_runs.structured import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractContextManager
 
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
@@ -85,7 +86,7 @@ if TYPE_CHECKING:
     from mindroom.llm.runs import RunRecord, ToolExecution
     from mindroom.llm.usage import RunMetrics
     from mindroom.tool_jobs.runtime import BackgroundJob, JobClaim, JobSpec, ToolJobRuntime
-    from mindroom.tool_system.runtime_context import ToolRuntimeContext
+    from mindroom.tool_system.runtime_context import ToolExecutionContext
     from mindroom.tool_system.worker_routing import ToolExecutionIdentity
     from mindroom.workflow_runs.engine import WorkflowEngine
     from mindroom.workflow_runs.models import NodeReceipt, WorkflowRun
@@ -139,6 +140,7 @@ class AgentRuntime:
     jobs: ToolJobRuntime
     config: Config
     paths: RuntimePaths
+    node_scope: Callable[[WorkflowRun, WorkflowNode], AbstractContextManager[None]] = lambda _run, _node: nullcontext()
 
 
 def delegated_request(arguments: dict[str, object]) -> dict[str, object]:
@@ -182,7 +184,7 @@ def works(runtime: AgentRuntime | None, job_id: str) -> bool:
 
 
 async def load_follow_up_child(
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     run: WorkflowRun,
     subagent_id: str,
 ) -> DelegationChild | None:
@@ -213,6 +215,9 @@ def _validate_workflow_sandbox_turn(
     runtime_paths: RuntimePaths,
     depth: int,
 ) -> None:
+    if owner.channel == "headless" and (target.dedicated_worker or target.resource_profile or target.sandbox):
+        msg = "Headless workflow agents cannot use workers or sandboxes."
+        raise AgentNodeError(msg)
     if (
         previous is not None
         and correction is not None
@@ -239,7 +244,7 @@ async def _retain_spawn_sandbox_cleanup(
     run_id: str,
     node: WorkflowNode,
     child: DelegationChild,
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
 ) -> None:
     if node.kind != "turn" or child.worker_sandbox is None:
         return
@@ -258,7 +263,7 @@ async def _retain_spawn_sandbox_cleanup(
 
 
 def _prepare_turn_spec(
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     run: WorkflowRun,
     node: WorkflowNode,
     owner: ToolExecutionIdentity,
@@ -339,7 +344,7 @@ def _prepare_turn_spec(
         config=authorized,
         runtime_paths=paths,
         depth=run.depth,
-        budget_monitor=context.budget_monitor,
+        budget_monitor=context.budget_monitor if isinstance(context, ToolRuntimeContext) else None,
         model=target.model,
         agent_mode=target.agent_mode,
         previous=previous,
@@ -349,7 +354,7 @@ def _prepare_turn_spec(
         worker_sandbox=target.sandbox,
     )
     child.workflow_run_id, child.workflow_node_key, child.workflow_generation = run.run_id, node.key, node.generation
-    orchestrator = context.orchestrator
+    orchestrator = context.orchestrator if isinstance(context, ToolRuntimeContext) else None
     spec = delegation_call_job(
         child,
         job_id=job_id,
@@ -440,12 +445,14 @@ async def launch_child(
     prompt = first_prompt(node) if correction is None else correction
     if correction is not None and previous is None:
         prompt = f"{first_prompt(node)}\n\n{correction}"
-    source_kind = _workflow_source_kind(run, store=store, jobs=job_runtime, fallback=context.source_kind)
-    if source_kind is not None and context.source_kind != source_kind:
-        context = replace(context, source_kind=source_kind)
+    source_kind = None
+    if isinstance(context, ToolRuntimeContext):
+        source_kind = _workflow_source_kind(run, store=store, jobs=job_runtime, fallback=context.source_kind)
+        if source_kind is not None and source_kind != context.source_kind:
+            context = replace(context, source_kind=source_kind)
 
     job_id = _turn_job_id(run, node.key, node.generation, turn)
-    with tool_runtime_context(context):
+    with runtime.node_scope(run, node), tool_execution_scope(context):
         target, child, spec = _prepare_turn_spec(
             context,
             run,
@@ -528,8 +535,9 @@ async def await_child(  # noqa: C901
     if jobs.retained_job(job_id) is None:
         # The one place where a handle without the mark proves something, since here the runtime can be read: a
         # job it never admitted did nothing. One it has since deleted may have done anything.
-        kind = "indeterminate" if may_have_written(None if node.handle.dispatched else False) else "interrupted"
-        return (kind, _INTERRUPTED), [], None
+        if may_have_written(None if node.handle.dispatched else False):
+            return ("indeterminate", "The agent's job record is no longer retained."), [], None
+        return ("interrupted", _INTERRUPTED), [], None
     # What the turn has left of its working time, as the node's handle says: an earlier wait may have used some.
     handle, loop, timed_out, claim = node.handle, asyncio.get_running_loop(), False, None
     # Whether the node shows the wait for a person that an earlier wait saw begin, which this one must see end.
@@ -625,7 +633,7 @@ async def _job_outcome(
             # A subagent turn it received whose cost nobody knows makes the sum a lower bound, as an unpriced turn
             # does. A delegation that was refused ran no turn, and changes nothing.
             usage.append((f"sub:{child.delegation_id}:unpriced", attempt, {"cost_usd": None}))
-    stopped = record is not None and reload_stopped_child_result(child, record) is not None
+    stopped = reload_stopped_child_result(child, record) if record is not None else None
     if job.status == "completed" and not stopped:
         # A turn that completed without a record to read its answer from did what nobody can say.
         outcome = ("indeterminate", _NO_ANSWER) if record is None else ("completed", record.handover_content or "")
@@ -634,10 +642,17 @@ async def _job_outcome(
     # that waited for a person's decision when the restart came had not started, and its run says so. A run that
     # cannot be found may have made some. Only the last run of a turn whose process lived on is none: a run it
     # never saved never reached a call.
-    made = [tool for rec in records for tool in rec.tools or () if tool.confirmed or not _never_started(tool)]
+    made = any(
+        not tool.read_only and (tool.confirmed or not _never_started(tool))
+        for rec in records
+        for tool in rec.tools or ()
+    )
     unread = None in cut_short or (record is None and job.status == "interrupted")
-    if may_have_written(None if unread else bool(made)):
-        return ("indeterminate", text), usage
+    if may_have_written(None if unread else made):
+        if job.status == "interrupted":
+            # The delegation's restart advice does not apply once the workflow node is settled.
+            return ("indeterminate", "The agent's turn was interrupted by a runtime restart or shutdown."), usage
+        return ("indeterminate", stopped or text), usage
     return ((job.status, text) if job.status in ("cancelled", "failed") else ("interrupted", _INTERRUPTED)), usage
 
 
@@ -654,6 +669,7 @@ def _spent(run: RunRecord, used: RunMetrics | None, cost: float | None) -> dict[
         "input_tokens": used.tokens.input_tokens if used is not None else 0,
         "output_tokens": used.tokens.output_tokens if used is not None else 0,
         "tool_calls": len(run.tools or ()),
+        "mutating_tool_calls": sum(not tool.read_only for tool in run.tools or ()),
         "cost_usd": cost,
     }
 
@@ -712,7 +728,10 @@ def _turn_outcome(
     if kind == "completed":
         return _answer_outcome(node, text, last=last, made=made, stopping=stopping)
     if kind == "indeterminate" or node.links.get("made"):
-        return indeterminate(node, None if kind == "indeterminate" else text)
+        if kind == "interrupted":
+            # Only the correction turn didn't start a tool call; the earlier turn may already have written.
+            return indeterminate(node)
+        return indeterminate(node, text or None)
     state = WorkflowNodeState.CANCELLED if kind == "cancelled" else WorkflowNodeState.FAILED
     return state, None, {"kind": kind, "message": text}
 
@@ -835,9 +854,9 @@ async def _settle_turn(
         logger.exception("workflow_agent_outcome_unreadable", run_id=node.run_id, key=node.key)
         # What the turn did is unknown, so its call is not one to run again without being asked to.
         (kind, text), usage, claim = ("indeterminate", str(exc)), [], None
-    # A further turn of the node is an entry of its own, and the node keeps whether any turn started a tool call.
+    # A further turn keeps whether an earlier one made a potentially mutating call.
     turn = int(node.links.get("turn", 1))
-    made = bool(node.links.get("made")) or any(used.get("tool_calls") for _, _, used in usage)
+    made = bool(node.links.get("made")) or any(used.get("mutating_tool_calls") for _, _, used in usage)
     further = None
     settled = False
     try:

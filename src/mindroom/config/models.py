@@ -12,13 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator,
 
 from mindroom.config.access import InviteAcceptancePolicy, ResponderAccessConfig  # noqa: TC001
 from mindroom.config.automations import AutomationList  # noqa: TC001
-from mindroom.config.judgment import JudgmentConfig  # noqa: TC001
+from mindroom.config.cold_cache import ColdCacheConfig  # noqa: TC001
+from mindroom.config.judgment import JudgmentAlias, JudgmentThreshold  # noqa: TC001
 from mindroom.config.legacy_fields import (
     RETIRED_DEFAULTS_FIELDS,
     drop_retired_fields,
     reject_legacy_defaults_fields,
     strip_legacy_dynamic_workflow_overrides,
 )
+from mindroom.config.mid_turn import MidTurnConfig  # noqa: TC001
+from mindroom.config.participation import ParticipationConfig  # noqa: TC001
 from mindroom.config.room_activity import RoomActivityConfig
 from mindroom.config.schema_hints import dashboard_hint
 from mindroom.config.tool_aliases import ToolNames, canonical_tool_name
@@ -450,6 +453,52 @@ def _validate_compaction_threshold_choice(
         raise ValueError(msg)
 
 
+class IdleCompactionOverrideConfig(BaseModel):
+    """Optional per-scope overrides for idle compaction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(default=None, description="Override for idle compaction; explicit null disables it")
+    idle_seconds: int | None = Field(default=None, ge=1, description="Quiet time in seconds before idle compaction")
+    threshold_tokens: int | None = Field(default=None, ge=1, description="Idle compaction threshold in tokens")
+    threshold_percent: float | None = Field(default=None, gt=0, lt=1, description="Idle threshold as a replay fraction")
+
+    @model_validator(mode="after")
+    def validate_threshold_choice(self) -> Self:
+        """Ensure only one idle compaction threshold is authored at a time."""
+        _validate_compaction_threshold_choice(
+            threshold_tokens=self.threshold_tokens,
+            threshold_percent=self.threshold_percent,
+        )
+        return self
+
+
+class IdleCompactionConfig(BaseModel):
+    """Idle compaction defaults and global sweep limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = Field(default=True, description="Whether to compact large conversations while idle")
+    idle_seconds: int | None = Field(default=None, ge=1, description="Quiet time in seconds; null uses cache lifetime")
+    threshold_tokens: int | None = Field(default=None, ge=1, description="Idle compaction threshold in tokens")
+    threshold_percent: float | None = Field(default=None, gt=0, lt=1, description="Idle threshold as a replay fraction")
+    sweep_interval_seconds: int = Field(default=300, ge=5, description="Seconds between sweeps")
+    max_sessions_per_cycle: int = Field(default=5, ge=1, description="Maximum compaction attempts per sweep")
+    max_sessions_per_scope_per_cycle: int = Field(default=2, ge=1, description="Maximum attempts per scope per sweep")
+    retry_cooldown_seconds: int = Field(default=300, ge=1, description="Initial retry delay in seconds")
+    max_retry_cooldown_seconds: int = Field(default=3600, ge=1, description="Maximum retry delay in seconds")
+    stale_ttl_seconds: int = Field(default=86400, ge=60, description="Seconds to keep retrying a failing session")
+
+    @model_validator(mode="after")
+    def validate_threshold_choice(self) -> Self:
+        """Ensure only one idle compaction threshold is authored at a time."""
+        _validate_compaction_threshold_choice(
+            threshold_tokens=self.threshold_tokens,
+            threshold_percent=self.threshold_percent,
+        )
+        return self
+
+
 class CompactionOverrideConfig(BaseModel):
     """Optional per-scope overrides for text compaction.
 
@@ -460,7 +509,7 @@ class CompactionOverrideConfig(BaseModel):
 
     enabled: bool | None = Field(
         default=None,
-        description="Whether to allow automatic pre-reply text compaction for this history scope",
+        description="Whether to allow automatic text compaction for this history scope",
     )
     threshold_tokens: int | None = Field(
         default=None,
@@ -504,6 +553,10 @@ class CompactionOverrideConfig(BaseModel):
         gt=0,
         description="Maximum seconds allowed for each compaction summary request",
     )
+    idle: IdleCompactionOverrideConfig | None = Field(
+        default=None,
+        description="Idle compaction overrides for this scope; explicit null disables idle compaction",
+    )
 
     @model_validator(mode="after")
     def validate_threshold_choice(self) -> Self:
@@ -522,7 +575,7 @@ class CompactionConfig(BaseModel):
 
     enabled: bool = Field(
         default=True,
-        description="Whether to allow automatic pre-reply text compaction for this history scope",
+        description="Whether to allow automatic text compaction for this history scope",
     )
     threshold_tokens: int | None = Field(
         default=None,
@@ -568,6 +621,10 @@ class CompactionConfig(BaseModel):
         default=DEFAULT_COMPACTION_TIMEOUT_SECONDS,
         gt=0,
         description="Maximum seconds allowed for each compaction summary request",
+    )
+    idle: IdleCompactionConfig | None = Field(
+        default_factory=IdleCompactionConfig,
+        description="Idle compaction settings; null disables idle compaction by default",
     )
 
     @model_validator(mode="after")
@@ -624,6 +681,18 @@ class DefaultsConfig(BaseModel):
     )
     knowledge_graph: bool = Field(default=False, description="Default knowledge graph setting")
     knowledge_graph_edits: bool = Field(default=True, description="Default knowledge graph edits setting")
+    participation: ParticipationConfig | None = Field(
+        default=None,
+        description="Default adaptive participation settings for all agents",
+    )
+    mid_turn: MidTurnConfig | None = Field(
+        default=None,
+        description="Default judgments for messages queued during any agent response",
+    )
+    cold_cache: ColdCacheConfig | None = Field(
+        default=None,
+        description="Default cold-cache switches for agents with a compatible cheap model",
+    )
     cheap_model: str | None = Field(
         default=None,
         description="Cheaper model key for agents without their own cheap_model, used by cold_cache",
@@ -631,7 +700,7 @@ class DefaultsConfig(BaseModel):
     )
     compaction: CompactionConfig | None = Field(
         default_factory=CompactionConfig,
-        description="Default text compaction policy (set to null or enabled=false to disable automatic pre-reply compaction)",
+        description="Default text compaction policy; null or enabled=false disables automatic compaction",
     )
     num_history_runs: int | None = Field(
         default=None,
@@ -747,6 +816,13 @@ class DefaultsConfig(BaseModel):
     streaming: StreamingConfig = Field(
         default_factory=StreamingConfig,
         description="Streaming response timing parameters",
+    )
+    thread_summary_passive: bool = Field(
+        default=False,
+        description=(
+            "Automatically title Matrix threads (m.thread) in joined rooms even when no agent responds, "
+            "handled by the room steward."
+        ),
     )
     thread_summary_model: str | None = Field(
         default=None,
@@ -1232,9 +1308,14 @@ class RouterConfig(BaseModel):
         description="Model to use for routing decisions",
         json_schema_extra=dashboard_hint(reference="model"),
     )
-    judgment: JudgmentConfig | None = Field(
+    judgment: JudgmentAlias | None = Field(
         default=None,
-        description="Optional System One, OpenAI Decisions, or tool-free LLM judgment for responder and team-mode selection",
+        description="Judgment alias for responder and team-mode selection; unset inherits judgments.default",
+        json_schema_extra=dashboard_hint(reference="judgment_or_disabled"),
+    )
+    threshold: JudgmentThreshold = Field(
+        default=0.65,
+        description="Minimum probability to accept the routing judgment (ignored by LLM judgments)",
     )
     # LEGACY_COMPAT: `router.accept_invites` in a config file.
     # Legacy format: `accept_invites: true|false|[patterns]` under `router:`, which chose the invites the router took.

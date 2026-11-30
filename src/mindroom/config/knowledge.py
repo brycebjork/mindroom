@@ -33,7 +33,7 @@ class KnowledgeRerankerConfig(BaseModel):
     )
     model: str = Field(
         description=(
-            "Rerank model, such as 'rerank-v3.5', 'BAAI/bge-reranker-v2-m3' or 'semantic-ranker-default@latest'"
+            "Rerank model, such as 'rerank-v5.0-pro', 'BAAI/bge-reranker-v2-m3' or 'semantic-ranker-default@latest'"
         ),
     )
     url: str | None = Field(
@@ -58,7 +58,7 @@ class KnowledgeRerankerConfig(BaseModel):
     )
 
 
-#: A judgment reranker's recall threshold: 0.3, the value the recall benchmark picked, not the judgment default 0.8.
+#: A judgment reranker's recall threshold: 0.3, the value the recall benchmark picked.
 _RecallThreshold = Annotated[
     float,
     Field(
@@ -85,8 +85,10 @@ class _OpenAIDecisionsRerankerConfig(OpenAIDecisionsJudgmentConfig):
     threshold: _RecallThreshold = 0.3
 
 
-#: A judgment provider scores each candidate with its probability. As the reranker its ``threshold`` defaults to 0.3,
-#: not the 0.8 other judgment users keep.
+type ProbabilityRerankerConfig = _TypeSafeRerankerConfig | _OpenAIDecisionsRerankerConfig
+
+
+#: A judgment provider scores each candidate with its probability. The reranker has its own recall threshold.
 type RerankerConfig = Annotated[
     KnowledgeRerankerConfig | _TypeSafeRerankerConfig | _OpenAIDecisionsRerankerConfig,
     Field(discriminator="provider"),

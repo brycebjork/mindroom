@@ -73,6 +73,7 @@ from mindroom.tool_system.placement import sandbox_proxy_config
 from mindroom.tool_system.sandbox_proxy import runner_config_snapshot
 from mindroom.tool_system.worker_routing import (
     build_agent_toolkit_worker_target,
+    durable_conversation_scope,
     serialize_tool_execution_identity,
 )
 from mindroom.workers.backend import RetiringWorkerBackend, WorkerBackendError
@@ -90,7 +91,7 @@ if TYPE_CHECKING:
     from mindroom.constants import RuntimePaths
     from mindroom.script_runs.models import RunKind
     from mindroom.script_runs.worker_client import ScriptWorkerClient
-    from mindroom.tool_system.runtime_context import ToolRuntimeContext
+    from mindroom.tool_system.runtime_context import ToolExecutionContext
     from mindroom.workers.backend import WorkerBackend
 
 __all__ = [
@@ -194,7 +195,11 @@ def workflow_placement(config: Config, runtime_paths: RuntimePaths) -> str:
         config.defaults.allow_shell_without_worker
         or sandbox_proxy_config(runtime_paths).execution_mode in _LOCAL_EXECUTION_MODES
     )
-    return "local" if local_allowed and background_script_supervision_supported() else _WORKFLOW_PLACEMENT_REFUSAL
+    if not local_allowed:
+        return _WORKFLOW_PLACEMENT_REFUSAL
+    if not background_script_supervision_supported():
+        return "Local workflow execution requires Linux process-group containment; configure a dedicated worker."
+    return "local"
 
 
 def script_gateway_isolated(runtime_paths: RuntimePaths) -> bool:
@@ -259,8 +264,8 @@ class ScriptRunManager:
     worker_client: ScriptWorkerClient
     worker_backend: WorkerBackend | None
     gateway_url: str
-    grant_resolver: Callable[[ToolRuntimeContext], tuple[ScriptToolGrant, ...]] = resolve_script_launch_grants
-    toolkit_name_resolver: Callable[[ToolRuntimeContext], frozenset[str]] = resolve_script_launch_toolkit_names
+    grant_resolver: Callable[[ToolExecutionContext], tuple[ScriptToolGrant, ...]] = resolve_script_launch_grants
+    toolkit_name_resolver: Callable[[ToolExecutionContext], frozenset[str]] = resolve_script_launch_toolkit_names
     cancellation_grace_seconds: float = 2.0
     cancellation_poll_interval_seconds: float = 0.05
     # The current time, which each run's maximum runtime is measured against.
@@ -336,7 +341,7 @@ class ScriptRunManager:
 
     async def _resolve_launch_grants(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         limits: ScriptRunLimits,
     ) -> tuple[ScriptToolGrant, ...]:
         """Resolve one launch snapshot and apply its authored toolkit allowlist."""
@@ -355,7 +360,7 @@ class ScriptRunManager:
             raise ScriptRunManagerError(msg)
         return tuple(grant for grant in launch_grants if grant.toolkit_name in allowed_tools)
 
-    def _launches_on_worker(self, context: ToolRuntimeContext, *, workflow: bool) -> bool:
+    def _launches_on_worker(self, context: ToolExecutionContext, *, workflow: bool) -> bool:
         """Return whether the launch leaves the primary, raising the refusal of a workflow that may run nowhere."""
         if not workflow:
             return script_execution_uses_worker(
@@ -369,7 +374,7 @@ class ScriptRunManager:
 
     async def run(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         source: str | None = None,
         path: str | None = None,
@@ -428,7 +433,7 @@ class ScriptRunManager:
                 msg = "Resource profiles require a worker backend that advertises enforceable profiles."
                 raise ScriptRunManagerError(msg)
             if not background_script_supervision_supported():
-                msg = "Background scripts require Linux process-group containment."
+                msg = "Background scripts require Linux or macOS process supervision."
                 raise ScriptRunManagerError(msg)
             worker_spec = None
         else:
@@ -442,8 +447,8 @@ class ScriptRunManager:
             run_id=resolved_run_id,
             agent_name=context.agent_name,
             owner_user_id=context.requester_id,
-            room_id=context.room_id,
-            thread_root_event_id=context.resolved_thread_id,
+            room_id=durable_conversation_scope(execution_identity),
+            thread_root_event_id=execution_identity.resolved_thread_id,
             execution_identity=serialize_tool_execution_identity(execution_identity),
             source_digest=source_digest,
             grants=launch_grants,
@@ -482,7 +487,7 @@ class ScriptRunManager:
 
     async def _bind_admitted_worker_profile(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run: ScriptRunRecord,
         worker_spec: WorkerSpec,
@@ -521,7 +526,7 @@ class ScriptRunManager:
 
     async def _create_and_launch(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run: ScriptRunRecord,
         source: bytes,
@@ -604,7 +609,7 @@ class ScriptRunManager:
 
     async def status(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run_id: str,
     ) -> ScriptRunStatus:
@@ -618,7 +623,7 @@ class ScriptRunManager:
 
     async def _status_locked(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         run: ScriptRunRecord,
     ) -> ScriptRunStatus:
         """Return status while launch allocation and cleanup are excluded."""
@@ -649,7 +654,7 @@ class ScriptRunManager:
 
     async def cancel(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run_id: str,
         force: bool = False,
@@ -701,7 +706,7 @@ class ScriptRunManager:
 
     async def list(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         include_finished: bool = True,
     ) -> builtins.list[ScriptRunRecord]:
@@ -778,7 +783,7 @@ class ScriptRunManager:
 
     async def _launch_worker(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run: ScriptRunRecord,
         source: bytes,
@@ -868,7 +873,7 @@ class ScriptRunManager:
 
     async def _launch_local(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         run: ScriptRunRecord,
         source: bytes,
@@ -913,7 +918,7 @@ class ScriptRunManager:
             return await self._resolve_ambiguous_launch_failure(run.run_id, ScriptRunManagerError(refusal))
         return await self._settle_spawned_run(run)
 
-    async def _owned_run(self, context: ToolRuntimeContext, run_id: str) -> ScriptRunRecord:
+    async def _owned_run(self, context: ToolExecutionContext, run_id: str) -> ScriptRunRecord:
         not_found = f"Background script '{run_id}' was not found."
         try:
             run = await asyncio.to_thread(self.store.get_run, run_id)
@@ -927,7 +932,7 @@ class ScriptRunManager:
 
     async def resolve_source(
         self,
-        context: ToolRuntimeContext,
+        context: ToolExecutionContext,
         *,
         source: str | None,
         path: str | None,
@@ -958,6 +963,9 @@ class ScriptRunManager:
         return source_bytes
 
     async def _process_status(self, run: ScriptRunRecord) -> WorkerScriptStatus:
+        if run.runtime == "monty":
+            # The tick runner owns live checkouts; a reconciliation target has no guest process to inspect.
+            return WorkerScriptStatus(state="unknown")
         if run.local_unsafe:
             socket_path = await asyncio.to_thread(ensure_shell_supervisor)
             return await supervised_script_status(
@@ -1022,6 +1030,15 @@ class ScriptRunManager:
         """Confirm and record process exit without satisfying broker or cleanup obligations."""
         if run.finished_at is not None:
             return run
+        if run.runtime == "monty":
+            return await asyncio.to_thread(
+                self.store.record_process_exit,
+                run.run_id,
+                exit_code=None,
+                error=None,
+                output="",
+                cancellation_reason=OWNER_CANCELLATION,
+            )
         try:
             process_status = await self._terminate_and_confirm(run, force=force)
         except asyncio.CancelledError:
@@ -1183,6 +1200,8 @@ class ScriptRunManager:
         await asyncio.to_thread(self.store.record_snapshot_locator, run.run_id, locator)
 
     async def _cleanup_owned_resources(self, run: ScriptRunRecord) -> None:
+        if run.runtime == "monty":
+            return
         if run.local_unsafe:
             if run.worker_key is not None or run.worker_id is not None:
                 msg = "Unsafe-local script run cannot own a dedicated worker."
@@ -1216,7 +1235,7 @@ def unsupported_private_script_worker_scope_message(config: Config, agent_name: 
     return None
 
 
-def _require_supported_private_script_worker_scope(context: ToolRuntimeContext) -> None:
+def _require_supported_private_script_worker_scope(context: ToolExecutionContext) -> None:
     if message := unsupported_private_script_worker_scope_message(context.config, context.agent_name):
         raise ScriptRunManagerError(message)
 
@@ -1236,7 +1255,7 @@ def _resolve_script_resource_profile(
     return selected, dict(profile.requests), dict(profile.limits)
 
 
-def _worker_workspace(context: ToolRuntimeContext, worker: WorkerHandle) -> Path:
+def _worker_workspace(context: ToolExecutionContext, worker: WorkerHandle) -> Path:
     state_root = worker.debug_metadata.get("state_root")
     if state_root is not None:
         root = Path(state_root)
@@ -1262,7 +1281,7 @@ def _worker_workspace(context: ToolRuntimeContext, worker: WorkerHandle) -> Path
 
 
 def _read_workspace_source(
-    context: ToolRuntimeContext,
+    context: ToolExecutionContext,
     relative_path: str,
     *,
     create_workspace: bool = True,

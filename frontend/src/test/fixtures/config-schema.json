@@ -98,7 +98,7 @@
             }
           ],
           "default": null,
-          "description": "Opt-in adaptive participation in existing multi-human threads across all rooms"
+          "description": "Adaptive participation in existing multi-human threads across all rooms; inherits defaults.participation, or set enabled: false to opt out"
         },
         "listen": {
           "anyOf": [
@@ -134,7 +134,7 @@
             }
           ],
           "default": null,
-          "description": "Opt-in judgments for messages queued during this agent's response across all rooms"
+          "description": "Judgments for messages queued during this agent's response across all rooms; inherits defaults.mid_turn, or set enabled: false to opt out"
         },
         "cold_cache": {
           "anyOf": [
@@ -146,7 +146,7 @@
             }
           ],
           "default": null,
-          "description": "Opt-in switch of an idle thread to cheap_model for the rest of the thread"
+          "description": "Switch an idle thread to cheap_model for the rest of the thread; inherits defaults.cold_cache, or set enabled: false to opt out"
         },
         "room_activity": {
           "anyOf": [
@@ -1331,6 +1331,12 @@
       "additionalProperties": false,
       "description": "Let a judge move a thread to the agent's cheap model once its prompt cache went cold.",
       "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether to consider switching cold threads to the cheap model",
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "idle_seconds": {
           "anyOf": [
             {
@@ -1343,19 +1349,37 @@
           ],
           "default": null,
           "description": "Idle seconds before a thread counts as cold; unset uses the route's cache lifetime, or 3600 without one",
-          "title": "Idle Seconds"
+          "title": "Idle Seconds",
+          "x-mindroom": {
+            "explicit_null": true
+          }
         },
         "judgment": {
           "anyOf": [
             {
-              "$ref": "#/$defs/JudgmentConfig"
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "LLM model alias, TypeSafe, or OpenAI Decisions backend; unset asks the cheap model itself"
+          "description": "Judgment alias. Omit on an agent to inherit defaults.cold_cache.judgment if defined, or judgments.default otherwise. Explicit null clears the inherited alias and uses judgments.default. Use the agent's cheap model if no backend resolves or the alias is 'disabled'.",
+          "title": "Judgment",
+          "x-mindroom": {
+            "explicit_null": true,
+            "reference": "judgment_or_disabled"
+          }
+        },
+        "threshold": {
+          "default": 0.8,
+          "description": "Minimum probability to switch to the cheap model (ignored by LLM judgments)",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         }
       },
       "title": "ColdCacheConfig",
@@ -1367,7 +1391,7 @@
       "properties": {
         "enabled": {
           "default": true,
-          "description": "Whether to allow automatic pre-reply text compaction for this history scope",
+          "description": "Whether to allow automatic text compaction for this history scope",
           "title": "Enabled",
           "type": "boolean"
         },
@@ -1459,6 +1483,29 @@
           "exclusiveMinimum": 0,
           "title": "Timeout Seconds",
           "type": "number"
+        },
+        "idle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdleCompactionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": {
+            "enabled": true,
+            "idle_seconds": null,
+            "threshold_tokens": null,
+            "threshold_percent": null,
+            "sweep_interval_seconds": 300,
+            "max_sessions_per_cycle": 5,
+            "max_sessions_per_scope_per_cycle": 2,
+            "retry_cooldown_seconds": 300,
+            "max_retry_cooldown_seconds": 3600,
+            "stale_ttl_seconds": 86400
+          },
+          "description": "Idle compaction settings; null disables idle compaction by default"
         }
       },
       "title": "CompactionConfig",
@@ -1478,7 +1525,7 @@
             }
           ],
           "default": null,
-          "description": "Whether to allow automatic pre-reply text compaction for this history scope",
+          "description": "Whether to allow automatic text compaction for this history scope",
           "title": "Enabled"
         },
         "threshold_tokens": {
@@ -1583,6 +1630,18 @@
           "default": null,
           "description": "Maximum seconds allowed for each compaction summary request",
           "title": "Timeout Seconds"
+        },
+        "idle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdleCompactionOverrideConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Idle compaction overrides for this scope; explicit null disables idle compaction"
         }
       },
       "title": "CompactionOverrideConfig",
@@ -1616,14 +1675,28 @@
         "judgment": {
           "anyOf": [
             {
-              "$ref": "#/$defs/JudgmentConfig"
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Judgment backend that checks each message against the rules; unset runs no judge"
+          "description": "Judgment alias for checking messages against the rules; unset inherits judgments.default",
+          "title": "Judgment",
+          "x-mindroom": {
+            "reference": "judgment_or_disabled"
+          }
+        },
+        "threshold": {
+          "default": 0.8,
+          "description": "Minimum probability that a message passes the rules (ignored by LLM judgments)",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         },
         "remote_agents": {
           "default": [],
@@ -1746,6 +1819,42 @@
           "title": "Knowledge Graph Edits",
           "type": "boolean"
         },
+        "participation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParticipationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default adaptive participation settings for all agents"
+        },
+        "mid_turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MidTurnConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default judgments for messages queued during any agent response"
+        },
+        "cold_cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColdCacheConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default cold-cache switches for agents with a compatible cheap model"
+        },
         "cheap_model": {
           "anyOf": [
             {
@@ -1779,9 +1888,21 @@
             "reserve_tokens": 16384,
             "model": null,
             "fallback_model": null,
-            "timeout_seconds": 600.0
+            "timeout_seconds": 600.0,
+            "idle": {
+              "enabled": true,
+              "idle_seconds": null,
+              "max_retry_cooldown_seconds": 3600,
+              "max_sessions_per_cycle": 5,
+              "max_sessions_per_scope_per_cycle": 2,
+              "retry_cooldown_seconds": 300,
+              "stale_ttl_seconds": 86400,
+              "sweep_interval_seconds": 300,
+              "threshold_percent": null,
+              "threshold_tokens": null
+            }
           },
-          "description": "Default text compaction policy (set to null or enabled=false to disable automatic pre-reply compaction)"
+          "description": "Default text compaction policy; null or enabled=false disables automatic compaction"
         },
         "num_history_runs": {
           "anyOf": [
@@ -1989,6 +2110,12 @@
             "live_frames": true
           },
           "description": "Streaming response timing parameters"
+        },
+        "thread_summary_passive": {
+          "default": false,
+          "description": "Automatically title Matrix threads (m.thread) in joined rooms even when no agent responds, handled by the room steward.",
+          "title": "Thread Summary Passive",
+          "type": "boolean"
         },
         "thread_summary_model": {
           "anyOf": [
@@ -2721,189 +2848,6 @@
         "name"
       ]
     },
-    "ExternalTriggerPolicyConfig": {
-      "additionalProperties": false,
-      "description": "Global policy for tool-managed external trigger records.",
-      "properties": {
-        "enabled": {
-          "default": true,
-          "description": "Whether the external trigger API is enabled",
-          "title": "Enabled",
-          "type": "boolean"
-        },
-        "default_replay_window_seconds": {
-          "default": 300,
-          "description": "Default accepted signature age for newly created signed triggers",
-          "maximum": 3600,
-          "minimum": 30,
-          "title": "Default Replay Window Seconds",
-          "type": "integer"
-        },
-        "max_replay_window_seconds": {
-          "default": 3600,
-          "description": "Maximum accepted signature age any signed trigger may request",
-          "maximum": 3600,
-          "minimum": 30,
-          "title": "Max Replay Window Seconds",
-          "type": "integer"
-        },
-        "default_max_body_bytes": {
-          "default": 65536,
-          "description": "Default request body size limit for newly created triggers",
-          "maximum": 262144,
-          "minimum": 1024,
-          "title": "Default Max Body Bytes",
-          "type": "integer"
-        },
-        "max_body_bytes": {
-          "default": 262144,
-          "description": "Maximum request body size any trigger may request",
-          "maximum": 262144,
-          "minimum": 1024,
-          "title": "Max Body Bytes",
-          "type": "integer"
-        },
-        "max_triggers_per_owner": {
-          "default": 20,
-          "description": "Maximum trigger records one owner may create",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Max Triggers Per Owner",
-          "type": "integer"
-        },
-        "admin_users": {
-          "default": [],
-          "description": "Matrix users allowed to manage external triggers for other owners",
-          "items": {
-            "type": "string"
-          },
-          "title": "Admin Users",
-          "type": "array"
-        },
-        "reactive_enabled": {
-          "default": true,
-          "description": "Whether reactive triggers are enabled",
-          "title": "Reactive Enabled",
-          "type": "boolean"
-        },
-        "max_reactive_triggers_per_owner": {
-          "default": 50,
-          "description": "Maximum reactive trigger records one owner may create",
-          "maximum": 1000,
-          "minimum": 1,
-          "title": "Max Reactive Triggers Per Owner",
-          "type": "integer"
-        },
-        "max_fires_per_hour": {
-          "default": 60,
-          "description": "Maximum allowed fires per hour cap for reactive triggers",
-          "maximum": 600,
-          "minimum": 1,
-          "title": "Max Fires Per Hour",
-          "type": "integer"
-        },
-        "event_sources": {
-          "additionalProperties": {
-            "discriminator": {
-              "mapping": {
-                "ed25519": "#/$defs/Ed25519EventSourceConfig",
-                "github": "#/$defs/GitHubEventSourceConfig",
-                "hmac": "#/$defs/HmacEventSourceConfig"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/$defs/GitHubEventSourceConfig"
-              },
-              {
-                "$ref": "#/$defs/Ed25519EventSourceConfig"
-              },
-              {
-                "$ref": "#/$defs/HmacEventSourceConfig"
-              }
-            ]
-          },
-          "default": {},
-          "description": "Named shared external event sources keyed by source_id",
-          "title": "Event Sources",
-          "type": "object"
-        },
-        "github_pr_polling_enabled": {
-          "default": true,
-          "description": "Enable polling for github_pr watches",
-          "title": "Github Pr Polling Enabled",
-          "type": "boolean"
-        },
-        "min_github_pr_poll_interval_seconds": {
-          "default": 60,
-          "description": "Min PR poll interval (s)",
-          "maximum": 3600,
-          "minimum": 30,
-          "title": "Min Github Pr Poll Interval Seconds",
-          "type": "integer"
-        },
-        "max_github_pr_watches_per_owner": {
-          "default": 20,
-          "description": "Max github_pr watches/owner",
-          "maximum": 200,
-          "minimum": 1,
-          "title": "Max Github Pr Watches Per Owner",
-          "type": "integer"
-        },
-        "script_check_enabled": {
-          "default": true,
-          "description": "Enable scheduled script_check triggers",
-          "title": "Script Check Enabled",
-          "type": "boolean"
-        },
-        "min_script_check_poll_interval_seconds": {
-          "default": 60,
-          "description": "Min script_check poll (s)",
-          "maximum": 3600,
-          "minimum": 30,
-          "title": "Min Script Check Poll Interval Seconds",
-          "type": "integer"
-        },
-        "max_script_checks_per_owner": {
-          "default": 10,
-          "description": "Max active script_check triggers/owner",
-          "maximum": 200,
-          "minimum": 1,
-          "title": "Max Script Checks Per Owner",
-          "type": "integer"
-        },
-        "script_check_timeout_seconds": {
-          "default": 30,
-          "description": "Max runtime per script_check tick (s)",
-          "maximum": 120,
-          "minimum": 5,
-          "title": "Script Check Timeout Seconds",
-          "type": "integer"
-        },
-        "script_check_allowed_tools": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional toolkit allowlist for ticks",
-          "title": "Script Check Allowed Tools",
-          "x-mindroom": {
-            "reference": "tool"
-          }
-        }
-      },
-      "title": "ExternalTriggerPolicyConfig",
-      "type": "object"
-    },
     "GitHubEventSourceConfig": {
       "additionalProperties": false,
       "description": "Shared GitHub webhook event source configuration.",
@@ -3110,6 +3054,169 @@
         }
       },
       "title": "HookOverrideConfig",
+      "type": "object"
+    },
+    "IdleCompactionConfig": {
+      "additionalProperties": false,
+      "description": "Idle compaction defaults and global sweep limits.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether to compact large conversations while idle",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "idle_seconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Quiet time in seconds; null uses cache lifetime",
+          "title": "Idle Seconds"
+        },
+        "threshold_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Idle compaction threshold in tokens",
+          "title": "Threshold Tokens"
+        },
+        "threshold_percent": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Idle threshold as a replay fraction",
+          "title": "Threshold Percent"
+        },
+        "sweep_interval_seconds": {
+          "default": 300,
+          "description": "Seconds between sweeps",
+          "minimum": 5,
+          "title": "Sweep Interval Seconds",
+          "type": "integer"
+        },
+        "max_sessions_per_cycle": {
+          "default": 5,
+          "description": "Maximum compaction attempts per sweep",
+          "minimum": 1,
+          "title": "Max Sessions Per Cycle",
+          "type": "integer"
+        },
+        "max_sessions_per_scope_per_cycle": {
+          "default": 2,
+          "description": "Maximum attempts per scope per sweep",
+          "minimum": 1,
+          "title": "Max Sessions Per Scope Per Cycle",
+          "type": "integer"
+        },
+        "retry_cooldown_seconds": {
+          "default": 300,
+          "description": "Initial retry delay in seconds",
+          "minimum": 1,
+          "title": "Retry Cooldown Seconds",
+          "type": "integer"
+        },
+        "max_retry_cooldown_seconds": {
+          "default": 3600,
+          "description": "Maximum retry delay in seconds",
+          "minimum": 1,
+          "title": "Max Retry Cooldown Seconds",
+          "type": "integer"
+        },
+        "stale_ttl_seconds": {
+          "default": 86400,
+          "description": "Seconds to keep retrying a failing session",
+          "minimum": 60,
+          "title": "Stale Ttl Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "IdleCompactionConfig",
+      "type": "object"
+    },
+    "IdleCompactionOverrideConfig": {
+      "additionalProperties": false,
+      "description": "Optional per-scope overrides for idle compaction.",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Override for idle compaction; explicit null disables it",
+          "title": "Enabled"
+        },
+        "idle_seconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Quiet time in seconds before idle compaction",
+          "title": "Idle Seconds"
+        },
+        "threshold_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Idle compaction threshold in tokens",
+          "title": "Threshold Tokens"
+        },
+        "threshold_percent": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Idle threshold as a replay fraction",
+          "title": "Threshold Percent"
+        }
+      },
+      "title": "IdleCompactionOverrideConfig",
       "type": "object"
     },
     "JudgmentConfig": {
@@ -3511,7 +3618,7 @@
           "type": "string"
         },
         "model": {
-          "description": "Rerank model, such as 'rerank-v3.5', 'BAAI/bge-reranker-v2-m3' or 'semantic-ranker-default@latest'",
+          "description": "Rerank model, such as 'rerank-v5.0-pro', 'BAAI/bge-reranker-v2-m3' or 'semantic-ranker-default@latest'",
           "title": "Model",
           "type": "string"
         },
@@ -4485,9 +4592,38 @@
       "additionalProperties": false,
       "description": "Choose whether an agent's active turn may finish before handling queued messages.",
       "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether to judge queued messages during an active response",
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "judgment": {
-          "$ref": "#/$defs/JudgmentConfig",
-          "description": "LLM model alias, TypeSafe, or OpenAI Decisions backend that makes the decision"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Judgment alias. Omit on an agent to inherit defaults.mid_turn.judgment if defined, or judgments.default otherwise. Explicit null clears the inherited alias and uses judgments.default. A configured backend is required when enabled; 'disabled' is not accepted.",
+          "title": "Judgment",
+          "x-mindroom": {
+            "explicit_null": true,
+            "reference": "judgment"
+          }
+        },
+        "threshold": {
+          "default": 0.8,
+          "description": "Minimum probability of deferring a queued message (ignored by LLM judgments)",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         },
         "instructions": {
           "default": "",
@@ -4495,6 +4631,7 @@
           "title": "Instructions",
           "type": "string",
           "x-mindroom": {
+            "explicit_empty": true,
             "multiline": true
           }
         },
@@ -4512,12 +4649,12 @@
           ],
           "default": null,
           "description": "Reaction such as \ud83d\udc40 added when a queued message can wait; the message remains queued",
-          "title": "Defer Reaction"
+          "title": "Defer Reaction",
+          "x-mindroom": {
+            "explicit_null": true
+          }
         }
       },
-      "required": [
-        "judgment"
-      ],
       "title": "MidTurnConfig",
       "type": "object"
     },
@@ -4769,14 +4906,6 @@
       "additionalProperties": false,
       "description": "Use OpenAI Decisions API probabilities.",
       "properties": {
-        "threshold": {
-          "default": 0.8,
-          "description": "Minimum probability required to accept an answer",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Threshold",
-          "type": "number"
-        },
         "timeout_seconds": {
           "default": 1.5,
           "description": "Seconds to wait for the judgment before falling back",
@@ -4815,6 +4944,12 @@
       "additionalProperties": false,
       "description": "Pause and judgment settings for an agent's existing threads in any room.",
       "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether to decide when to join existing multi-human threads",
+          "title": "Enabled",
+          "type": "boolean"
+        },
         "debounce_seconds": {
           "default": 3.0,
           "description": "Quiet window in seconds for eligible text before deciding whether to participate",
@@ -4829,6 +4964,7 @@
           "title": "Instructions",
           "type": "string",
           "x-mindroom": {
+            "explicit_empty": true,
             "multiline": true
           }
         },
@@ -4846,19 +4982,37 @@
           ],
           "default": null,
           "description": "Reaction such as \ud83d\udc4d added to a deliberately declined message; unset keeps declines invisible",
-          "title": "Decline Reaction"
+          "title": "Decline Reaction",
+          "x-mindroom": {
+            "explicit_null": true
+          }
         },
         "judgment": {
           "anyOf": [
             {
-              "$ref": "#/$defs/JudgmentConfig"
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Separate judgment backend for the decision; unset uses the agent's reply model"
+          "description": "Judgment alias. Omit on an agent to inherit defaults.participation.judgment if defined, or judgments.default otherwise. Explicit null clears the inherited alias and uses judgments.default. Use the agent's reply model if no backend resolves or the alias is 'disabled'.",
+          "title": "Judgment",
+          "x-mindroom": {
+            "explicit_null": true,
+            "reference": "judgment_or_disabled"
+          }
+        },
+        "threshold": {
+          "default": 0.5,
+          "description": "Minimum probability to participate (probability backends only; ignored by LLM judgments)",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         }
       },
       "title": "ParticipationConfig",
@@ -5631,14 +5785,28 @@
         "judgment": {
           "anyOf": [
             {
-              "$ref": "#/$defs/JudgmentConfig"
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "Optional System One, OpenAI Decisions, or tool-free LLM judgment for responder and team-mode selection"
+          "description": "Judgment alias for responder and team-mode selection; unset inherits judgments.default",
+          "title": "Judgment",
+          "x-mindroom": {
+            "reference": "judgment_or_disabled"
+          }
+        },
+        "threshold": {
+          "default": 0.65,
+          "description": "Minimum probability to accept the routing judgment (ignored by LLM judgments)",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         },
         "accept_invites": {
           "anyOf": [
@@ -6223,18 +6391,204 @@
       "title": "ToolTracePreviewConfig",
       "type": "object"
     },
+    "TriggersConfig": {
+      "additionalProperties": false,
+      "description": "Configure direct signed webhooks, reactive watches, shared event sources, and script checks.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether the external trigger API is enabled",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "default_replay_window_seconds": {
+          "default": 300,
+          "description": "Default accepted signature age for newly created signed triggers",
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Default Replay Window Seconds",
+          "type": "integer"
+        },
+        "max_replay_window_seconds": {
+          "default": 3600,
+          "description": "Maximum accepted signature age any signed trigger may request",
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Max Replay Window Seconds",
+          "type": "integer"
+        },
+        "default_max_body_bytes": {
+          "default": 65536,
+          "description": "Default request body size limit for newly created triggers",
+          "maximum": 262144,
+          "minimum": 1024,
+          "title": "Default Max Body Bytes",
+          "type": "integer"
+        },
+        "max_body_bytes": {
+          "default": 262144,
+          "description": "Maximum request body size any trigger may request",
+          "maximum": 262144,
+          "minimum": 1024,
+          "title": "Max Body Bytes",
+          "type": "integer"
+        },
+        "max_triggers_per_owner": {
+          "default": 20,
+          "description": "Maximum trigger records one owner may create",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Triggers Per Owner",
+          "type": "integer"
+        },
+        "admin_users": {
+          "default": [],
+          "description": "Matrix users allowed to manage external triggers for other owners",
+          "items": {
+            "type": "string"
+          },
+          "title": "Admin Users",
+          "type": "array"
+        },
+        "reactive_enabled": {
+          "default": true,
+          "description": "Whether reactive triggers are enabled",
+          "title": "Reactive Enabled",
+          "type": "boolean"
+        },
+        "max_reactive_triggers_per_owner": {
+          "default": 50,
+          "description": "Maximum reactive trigger records one owner may create",
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Reactive Triggers Per Owner",
+          "type": "integer"
+        },
+        "max_fires_per_hour": {
+          "default": 60,
+          "description": "Maximum allowed fires per hour cap for reactive triggers",
+          "maximum": 600,
+          "minimum": 1,
+          "title": "Max Fires Per Hour",
+          "type": "integer"
+        },
+        "event_sources": {
+          "additionalProperties": {
+            "discriminator": {
+              "mapping": {
+                "ed25519": "#/$defs/Ed25519EventSourceConfig",
+                "github": "#/$defs/GitHubEventSourceConfig",
+                "hmac": "#/$defs/HmacEventSourceConfig"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/GitHubEventSourceConfig"
+              },
+              {
+                "$ref": "#/$defs/Ed25519EventSourceConfig"
+              },
+              {
+                "$ref": "#/$defs/HmacEventSourceConfig"
+              }
+            ]
+          },
+          "default": {},
+          "description": "Named shared external event sources keyed by source_id",
+          "title": "Event Sources",
+          "type": "object"
+        },
+        "github_pr_polling_enabled": {
+          "default": true,
+          "description": "Enable polling for github_pr watches",
+          "title": "Github Pr Polling Enabled",
+          "type": "boolean"
+        },
+        "min_github_pr_poll_interval_seconds": {
+          "default": 60,
+          "description": "Min PR poll interval (s)",
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Min Github Pr Poll Interval Seconds",
+          "type": "integer"
+        },
+        "max_github_pr_watches_per_owner": {
+          "default": 20,
+          "description": "Max github_pr watches/owner",
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Github Pr Watches Per Owner",
+          "type": "integer"
+        },
+        "script_check_enabled": {
+          "default": true,
+          "description": "Enable scheduled script_check triggers",
+          "title": "Script Check Enabled",
+          "type": "boolean"
+        },
+        "script_check_runtime": {
+          "default": "auto",
+          "description": "Runtime for new scheduled script checks",
+          "enum": [
+            "auto",
+            "monty",
+            "worker"
+          ],
+          "title": "Script Check Runtime",
+          "type": "string"
+        },
+        "min_script_check_poll_interval_seconds": {
+          "default": 60,
+          "description": "Min script_check poll (s)",
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Min Script Check Poll Interval Seconds",
+          "type": "integer"
+        },
+        "max_script_checks_per_owner": {
+          "default": 10,
+          "description": "Max active script_check triggers/owner",
+          "maximum": 200,
+          "minimum": 1,
+          "title": "Max Script Checks Per Owner",
+          "type": "integer"
+        },
+        "script_check_timeout_seconds": {
+          "default": 30,
+          "description": "Max runtime per script_check tick (s)",
+          "maximum": 120,
+          "minimum": 5,
+          "title": "Script Check Timeout Seconds",
+          "type": "integer"
+        },
+        "script_check_allowed_tools": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional toolkit allowlist for ticks",
+          "title": "Script Check Allowed Tools",
+          "x-mindroom": {
+            "reference": "tool"
+          }
+        }
+      },
+      "title": "TriggersConfig",
+      "type": "object"
+    },
     "TypeSafeJudgmentConfig": {
       "additionalProperties": false,
       "description": "Use System One probabilities.",
       "properties": {
-        "threshold": {
-          "default": 0.8,
-          "description": "Minimum probability required to accept an answer",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Threshold",
-          "type": "number"
-        },
         "timeout_seconds": {
           "default": 1.5,
           "description": "Seconds to wait for the judgment before falling back",
@@ -6541,14 +6895,6 @@
       "additionalProperties": false,
       "description": "OpenAI Decisions as the reranker: one probability per candidate, and recall keeps those at its threshold.",
       "properties": {
-        "threshold": {
-          "default": 0.3,
-          "description": "Minimum probability, from 0 to 1, of a memory recalled without being asked for; 0.3 is the value the recall benchmark picked",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Threshold",
-          "type": "number"
-        },
         "timeout_seconds": {
           "default": 1.5,
           "description": "Seconds to wait for the judgment before falling back",
@@ -6575,6 +6921,14 @@
           "default": null,
           "description": "Credential service holding the OpenAI API key; defaults to the OpenAI provider credential, which may hold a proxy key that api.openai.com rejects",
           "title": "Credentials Service"
+        },
+        "threshold": {
+          "default": 0.3,
+          "description": "Minimum probability, from 0 to 1, of a memory recalled without being asked for; 0.3 is the value the recall benchmark picked",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         }
       },
       "required": [
@@ -6587,14 +6941,6 @@
       "additionalProperties": false,
       "description": "System One as the reranker: one probability per candidate, and recall keeps those at its threshold.",
       "properties": {
-        "threshold": {
-          "default": 0.3,
-          "description": "Minimum probability, from 0 to 1, of a memory recalled without being asked for; 0.3 is the value the recall benchmark picked",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "title": "Threshold",
-          "type": "number"
-        },
         "timeout_seconds": {
           "default": 1.5,
           "description": "Seconds to wait for the judgment before falling back",
@@ -6608,6 +6954,14 @@
           "description": "Judge with System One; requires TYPESAFE_API_KEY",
           "title": "Provider",
           "type": "string"
+        },
+        "threshold": {
+          "default": 0.3,
+          "description": "Minimum probability, from 0 to 1, of a memory recalled without being asked for; 0.3 is the value the recall benchmark picked",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Threshold",
+          "type": "number"
         }
       },
       "required": [
@@ -6769,10 +7123,25 @@
         "max_consecutive_agent_replies": 50,
         "knowledge_graph": false,
         "knowledge_graph_edits": true,
+        "participation": null,
+        "mid_turn": null,
+        "cold_cache": null,
         "cheap_model": null,
         "compaction": {
           "enabled": true,
           "fallback_model": null,
+          "idle": {
+            "enabled": true,
+            "idle_seconds": null,
+            "max_retry_cooldown_seconds": 3600,
+            "max_sessions_per_cycle": 5,
+            "max_sessions_per_scope_per_cycle": 2,
+            "retry_cooldown_seconds": 300,
+            "stale_ttl_seconds": 86400,
+            "sweep_interval_seconds": 300,
+            "threshold_percent": null,
+            "threshold_tokens": null
+          },
           "model": null,
           "replay_window_tokens": null,
           "reserve_tokens": 16384,
@@ -6808,6 +7177,7 @@
           "min_update_interval": 0.5,
           "update_interval": 5.0
         },
+        "thread_summary_passive": false,
         "thread_summary_model": null,
         "thread_summary_temperature": 0.2,
         "thread_summary_first_threshold": 1,
@@ -6915,8 +7285,8 @@
       "title": "Mcp Servers",
       "type": "object"
     },
-    "external_trigger_policy": {
-      "$ref": "#/$defs/ExternalTriggerPolicyConfig",
+    "triggers": {
+      "$ref": "#/$defs/TriggersConfig",
       "default": {
         "enabled": true,
         "default_replay_window_seconds": 300,
@@ -6933,12 +7303,13 @@
         "min_github_pr_poll_interval_seconds": 60,
         "max_github_pr_watches_per_owner": 20,
         "script_check_enabled": true,
+        "script_check_runtime": "auto",
         "min_script_check_poll_interval_seconds": 60,
         "max_script_checks_per_owner": 10,
         "script_check_timeout_seconds": 30,
         "script_check_allowed_tools": null
       },
-      "description": "Global policy for tool-managed signed external triggers"
+      "description": "Global settings for direct signed webhooks, reactive watches, shared event sources, and script checks"
     },
     "models": {
       "additionalProperties": {
@@ -6968,11 +7339,24 @@
       },
       "description": "Invites to a room by email through the email_invite tool"
     },
+    "judgments": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JudgmentConfig"
+      },
+      "default": {},
+      "description": "Named judgment backends (optional 'default' is inherited by active judgment sites)",
+      "title": "Judgments",
+      "type": "object",
+      "x-mindroom": {
+        "key_placeholder": "default"
+      }
+    },
     "router": {
       "$ref": "#/$defs/RouterConfig",
       "default": {
         "model": "default",
         "judgment": null,
+        "threshold": 0.65,
         "accept_invites": null,
         "access": null
       },

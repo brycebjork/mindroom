@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from mindroom.budgets.monitor import budget_model
@@ -17,11 +17,10 @@ if TYPE_CHECKING:
     from mindroom.budgets.monitor import BudgetMonitor
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
+    from mindroom.hooks.types import ModelSelectionSource
 
 _AD_HOC_MODEL_NAME = "default"
 
-# What chose a requested model; the first three are overrides.
-type _ModelSource = Literal["explicit", "thread", "room", "room_config", "agent"]
 # What chose a model an entity inherits in a room without a thread choice.
 type _InheritedModelSource = Literal["room", "room_config", "agent"]
 
@@ -33,7 +32,7 @@ class ModelScope:
     ``entity`` names the agent, configured team, or router that owns the turn's model; a team an agent hosts names
     that agent. None is an ad hoc history scope with no owning entity, which runs the default model.
     ``explicit`` is a model already chosen for this turn: a scheduled model, a continuation's model, or a switch.
-    ``explicit_context_window`` keeps a window a caller already planned the turn's history with.
+    ``explicit_context_window`` keeps the caller's planned history window if the budget doesn't swap the model.
     """
 
     entity: str | None
@@ -41,6 +40,7 @@ class ModelScope:
     thread_id: str | None = None
     explicit: str | None = None
     explicit_context_window: int | None = None
+    planned: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,12 @@ class TurnModel:
     context_window: int | None
     # An explicit choice, a thread override, or the room's `model` setting chose the requested model.
     overridden: bool
+    source: ModelSelectionSource = field(default="agent", compare=False)
+
+    @property
+    def budget_fallback_from(self) -> str | None:
+        """Return the requested model only when the budget replaced it."""
+        return self.requested_model_name if self.requested_model_name != self.model_name else None
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,7 @@ class TeamTurnModelSelection:
 
     team_model_name: str
     member_model_names: dict[str, str]
+    budget_fallback_from: str | None = field(default=None, compare=False)
 
 
 def _thread_model(config: Config, runtime_paths: RuntimePaths, scope: ModelScope) -> str | None:
@@ -77,7 +84,11 @@ def _thread_model(config: Config, runtime_paths: RuntimePaths, scope: ModelScope
     return resolve_thread_model_override(runtime_paths, scope.thread_id, config=config).active.get(scope.entity)
 
 
-def _requested_choice(config: Config, runtime_paths: RuntimePaths, scope: ModelScope) -> tuple[str, _ModelSource]:
+def _requested_choice(
+    config: Config,
+    runtime_paths: RuntimePaths,
+    scope: ModelScope,
+) -> tuple[str, ModelSelectionSource]:
     if scope.explicit is not None:
         return scope.explicit, "explicit"
     if scope.entity is None:
@@ -87,12 +98,17 @@ def _requested_choice(config: Config, runtime_paths: RuntimePaths, scope: ModelS
     thread_model = _thread_model(config, runtime_paths, scope)
     if thread_model is not None:
         return thread_model, "thread"
-    if scope.room_id is None:
-        return authored, "agent"
-    room_override = resolve_room_model_override(runtime_paths, scope.room_id, configured_models=config.models).active
-    if room_override is not None:
-        return room_override, "room"
-    room_model = resolve_room_scoped_value(config.room_models, scope.room_id, runtime_paths)
+    if scope.room_id is not None:
+        room_override = resolve_room_model_override(
+            runtime_paths,
+            scope.room_id,
+            configured_models=config.models,
+        ).active
+        if room_override is not None:
+            return room_override, "room"
+    if scope.planned is not None:
+        return scope.planned, "planned"
+    room_model = resolve_room_scoped_value(config.room_models, scope.room_id, runtime_paths) if scope.room_id else None
     return (room_model, "room_config") if room_model else (authored, "agent")
 
 
@@ -113,7 +129,7 @@ def resolve_inherited_model(
     """
     model_name, source = _requested_choice(config, runtime_paths, ModelScope(entity=entity, room_id=room_id))
     # A scope without a thread or an explicit choice never names either.
-    assert source not in ("explicit", "thread")
+    assert source not in ("explicit", "thread", "planned")
     return model_name, source
 
 
@@ -138,22 +154,23 @@ def resolve_turn_model(
 ) -> TurnModel:
     """Return the model one entity's turn runs.
 
-    Precedence: an explicit choice, the thread's saved choice for the entity, the room's `model` setting, the authored
-    `room_models` entry, then the entity's authored model; the requester's budget may then swap in its fallback.
+    Precedence: an explicit choice, the thread's saved choice for the entity, the room's `model` setting, a per-turn
+    plan, the authored `room_models` entry, then the agent's authored model; the budget may then swap in its fallback.
     ``budget`` None skips the budget, for a turn that runs a model already budgeted or no requester's turn.
     """
-    requested, overridden = _requested_model(config, runtime_paths, scope)
+    requested, source = _requested_choice(config, runtime_paths, scope)
     model_name = _budgeted(config, runtime_paths, requested, budget)
     context_window = (
         scope.explicit_context_window
-        if scope.explicit_context_window is not None
+        if scope.explicit_context_window is not None and model_name == requested
         else config.get_model_context_window(model_name)
     )
     return TurnModel(
         model_name=model_name,
         requested_model_name=requested,
         context_window=context_window,
-        overridden=overridden,
+        overridden=source in ("explicit", "thread", "room"),
+        source=source,
     )
 
 
@@ -188,7 +205,9 @@ def resolve_team_turn_models(
     budgeted = {
         name: _budgeted(config, runtime_paths, name, budget) for name in {team_requested, *member_requested.values()}
     }
+    team_model_name = budgeted[team_requested]
     return TeamTurnModelSelection(
-        team_model_name=budgeted[team_requested],
+        team_model_name=team_model_name,
         member_model_names={member: budgeted[name] for member, name in member_requested.items()},
+        budget_fallback_from=team_requested if team_model_name != team_requested else None,
     )

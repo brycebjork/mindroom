@@ -44,6 +44,7 @@ _EXPORTS = [
     "EVENT_COMPACTION_BEFORE",
     "EVENT_CONFIG_RELOADED",
     "EVENT_CONTACT_BEFORE_SEND",
+    "EVENT_JUDGMENT_COMPLETED",
     "EVENT_MESSAGE_AFTER_RESPONSE",
     "EVENT_MESSAGE_BEFORE_RESPONSE",
     "EVENT_MESSAGE_CANCELLED",
@@ -62,6 +63,7 @@ _EXPORTS = [
     "EVENT_TOOL_RESULT_TRANSFORM",
     "EVENT_TURN_ENDED",
     "EVENT_TURN_PAUSED",
+    "EVENT_TURN_RESOLVE_PLAN",
     "EVENT_TURN_RESUMED",
     "EVENT_TURN_STARTED",
     "PLUGIN_API_VERSION",
@@ -76,6 +78,7 @@ _EXPORTS = [
     "Audio",
     "AutomationContext",
     "BeforeResponseContext",
+    "BoundTurnRerunner",
     "CancelledResponseContext",
     "CompactionHookContext",
     "Config",
@@ -102,6 +105,8 @@ _EXPORTS = [
     "HookMatrixAdmin",
     "HookMessageSender",
     "Image",
+    "JudgmentCompletedContext",
+    "JudgmentSummary",
     "ManagedEntity",
     "MessageEnrichContext",
     "MessageEnvelope",
@@ -109,6 +114,7 @@ _EXPORTS = [
     "MessageTarget",
     "ModelProvider",
     "ModelScope",
+    "ModelSelectionSource",
     "OAuthConnectionRequired",
     "OAuthConsentGroup",
     "OAuthDiscoveryConfig",
@@ -116,6 +122,7 @@ _EXPORTS = [
     "OAuthProviderError",
     "PluginContext",
     "PluginLifecycle",
+    "ProviderCall",
     "PublicFetchError",
     "PublicFetchResult",
     "ReactionReceivedContext",
@@ -124,12 +131,14 @@ _EXPORTS = [
     "ResponseResult",
     "RoomMemberJoinedContext",
     "RoomMemberLeftContext",
+    "RunTelemetry",
     "RuntimePaths",
     "ScheduleFiredContext",
     "SenderKind",
     "SessionHookContext",
     "SetupType",
     "SystemEnrichContext",
+    "TokenCounts",
     "ToolAfterCallContext",
     "ToolBeforeCallContext",
     "ToolCategory",
@@ -144,10 +153,16 @@ _EXPORTS = [
     "ToolValue",
     "Toolkit",
     "TranscriptLine",
+    "TurnAgentMode",
     "TurnIntent",
     "TurnLifecycleContext",
     "TurnOrigin",
     "TurnOutcome",
+    "TurnPlan",
+    "TurnPlanContext",
+    "TurnPromptCacheEstimate",
+    "TurnRerunResult",
+    "TurnRerunStatus",
     "TurnTrust",
     "ValidatedSubscription",
     "Video",
@@ -211,7 +226,7 @@ _TOOL_HOOK = f"config, runtime_paths, correlation_id, *, event_name, {_HOOK_HELP
 # Each callable's parameter names and kinds, written as a signature without annotations or defaults.
 # A class lists its constructor parameters; underscore-prefixed ones are MindRoom's own wiring and are left out.
 _SIGNATURES = {
-    "AfterResponseContext": f"({_HOOK}, result, *, {_HOOK_HELPERS})",
+    "AfterResponseContext": f"({_HOOK}, result, *, {_HOOK_HELPERS}, run)",
     "AgentLifecycleContext": (
         f"({_HOOK}, entity_name, entity_type, rooms, matrix_user_id, joined_room_ids, stop_reason, *, {_HOOK_HELPERS})"
     ),
@@ -224,7 +239,7 @@ _SIGNATURES = {
     "AtlassianConnectionConfig": "(*, name, display_name, site_url, cloud_id, products, write, requester_scoped, client_config_service)",
     "Audio": "(*, id, url, filepath, content, format, mime_type, duration, sample_rate, channels, transcript, expires_at, metadata)",
     "BeforeResponseContext": f"({_HOOK}, draft, *, {_HOOK_HELPERS})",
-    "CancelledResponseContext": f"({_HOOK}, info, *, {_HOOK_HELPERS})",
+    "CancelledResponseContext": f"({_HOOK}, info, *, {_HOOK_HELPERS}, run)",
     "CompactionHookContext": (
         f"({_HOOK}, agent_name, scope, room_id, thread_id, transcript, session_id, token_count_before, "
         f"token_count_after, compaction_summary, *, {_HOOK_HELPERS}, workspace_root, kind, mode, summary_model, "
@@ -268,6 +283,12 @@ _SIGNATURES = {
     ),
     "HookContext": f"({_HOOK}, *, {_HOOK_HELPERS})",
     "Image": "(*, id, url, filepath, content, format, mime_type, detail, original_prompt, revised_prompt, alt_text, metadata)",
+    "JudgmentCompletedContext": f"({_HOOK}, *, {_HOOK_HELPERS}, summary, agent_name, room_id, thread_id)",
+    "JudgmentSummary": (
+        "(*, question_id, kind, backend, outcome, latency_ms, state_bytes, model_name, model_id, "
+        "decision, probability, threshold, failure, input_tokens, output_tokens, batch_answered, batch_abstained, "
+        "provider_calls)"
+    ),
     "ManagedEntity": "(name, kind, display_name, tool_names)",
     "MessageEnrichContext": f"({_HOOK}, envelope, target_entity_name, target_member_names, *, {_HOOK_HELPERS})",
     "MessageEnvelope": (
@@ -276,7 +297,7 @@ _SIGNATURES = {
     ),
     "MessageReceivedContext": f"({_HOOK}, envelope, skip_plugin_names, suppress, *, {_HOOK_HELPERS})",
     "MessageTarget": "(room_id, source_thread_id, resolved_thread_id, reply_to_event_id, session_id)",
-    "ModelScope": "(entity, room_id, thread_id, explicit, explicit_context_window)",
+    "ModelScope": "(entity, room_id, thread_id, explicit, explicit_context_window, planned)",
     "OAuthConsentGroup": "(key, display_name)",
     "OAuthDiscoveryConfig": (
         "(resource, discovery, authorization_server, authorization_url, token_url, registration_url, "
@@ -294,10 +315,15 @@ _SIGNATURES = {
     ),
     "PluginContext": "(plugin_name, runtime_paths)",
     "PluginLifecycle": "(plugin_name, process_state)",
+    "ProviderCall": (
+        "(*, provider_attempt_id, provider, started_at, duration_ms, outcome, model_name, model_id, run_id, "
+        "parent_run_id, workflow_run_id, tokens, time_to_first_token_ms)"
+    ),
     "PublicFetchError": "(message, *, code, status_code)",
     "PublicFetchResult": "(url, content_type, content)",
     "ReactionReceivedContext": (
-        f"({_HOOK}, room_id, event_id, sender_id, reaction_key, target_event_id, thread_id, *, {_HOOK_HELPERS})"
+        f"({_HOOK}, room_id, event_id, sender_id, reaction_key, target_event_id, thread_id, *, {_HOOK_HELPERS}, "
+        "target_run_id, agent_name, target_entity_name)"
     ),
     "ResolvedWorkerTarget": (
         "(worker_scope, routing_agent_name, execution_identity, tenant_id, account_id, worker_key, private_agent_names, "
@@ -313,11 +339,19 @@ _SIGNATURES = {
         f"({_HOOK}, agent_name, room_id, event_id, user_id, sender_id, display_name, avatar_url, membership, "
         f"prev_membership, *, {_HOOK_HELPERS})"
     ),
+    "RunTelemetry": (
+        "(*, run_id, parent_run_id, workflow_run_id, model_name, model_id, provider, fallback_from, budget_fallback_from, "
+        "tokens, time_to_first_token_ms, duration_ms, cost_usd, subagents_cost_usd, tool_count, tool_error_count, provider_calls)"
+    ),
     "ScheduleFiredContext": (
         f"({_HOOK}, task_id, workflow, room_id, thread_id, created_by, message_text, suppress, *, {_HOOK_HELPERS})"
     ),
     "SessionHookContext": f"({_HOOK}, agent_name, scope, session_id, room_id, thread_id, *, {_HOOK_HELPERS})",
     "SystemEnrichContext": f"({_HOOK}, envelope, target_entity_name, target_member_names, *, {_HOOK_HELPERS})",
+    "TokenCounts": (
+        "(*, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, "
+        "audio_input_tokens, audio_output_tokens, audio_total_tokens)"
+    ),
     "ToolAfterCallContext": (
         f"({_TOOL_HOOK}, tool_name, arguments, agent_name, room_id, thread_id, requester_id, session_id, result, "
         "error, blocked, duration_ms, message_received_depth, shown)"
@@ -345,7 +379,15 @@ _SIGNATURES = {
     "ToolValue": "(*, content, images, audios, videos, files)",
     "Toolkit": "(*, name, tools, instructions)",
     "TranscriptLine": "(role, sender, display_name, text)",
-    "TurnLifecycleContext": f"({_HOOK}, envelope, outcome, *, {_HOOK_HELPERS})",
+    "TurnLifecycleContext": f"({_HOOK}, envelope, outcome, *, {_HOOK_HELPERS}, run, routing_metadata)",
+    "TurnPlan": "(model_name, agent_mode, routing_metadata)",
+    "TurnPlanContext": (
+        f"({_HOOK}, envelope, agent_name, session_id, prompt, has_media, default_model_name, model_source, "
+        "model_locked, default_agent_mode, mode_locked, available_models, available_tools, minimal_mode_available, "
+        f"prompt_cache_idle_estimate, is_regeneration, is_rerun, rerun_of_event_id, *, {_HOOK_HELPERS})"
+    ),
+    "TurnPromptCacheEstimate": "(status, reason, idle_seconds)",
+    "TurnRerunResult": "(status, agent_name, rerun_id, reason)",
     "ValidatedSubscription": "(kind, match, binding)",
     "Video": "(*, id, url, filepath, content, format, mime_type, duration, width, height, fps, eta, original_prompt, revised_prompt, metadata)",
     "WorkerService": "(name, module, idle_timeout_seconds)",
@@ -406,7 +448,7 @@ _SIGNATURES = {
     "resolve_turn_model": "(config, runtime_paths, scope, budget)",
     "shared_room_ids": "(context, *, contact_room_ok)",
     "stop_worker_service": "(context, service, target)",
-    "tool": "(function, /, *, name, description, offer_background_after, offer_output_path)",
+    "tool": "(function, /, *, name, description, offer_background_after, offer_output_path, read_only)",
     "toolkit_functions": "(toolkit)",
     "write_agent_file": "(raw_path, payload, *, workspace_root, file_access)",
     "write_file_within_root": "(root, relative_path, payload, *, file_mode, dir_mode, exclusive)",
@@ -477,6 +519,8 @@ _ENUM_MEMBERS = {
 # parameters written as `_SIGNATURES` writes them. `ScheduleFiredContext` overrides `send_message` with the same ones.
 _SEND_MESSAGE = "(self, room_id, text, *, thread_id, extra_content, trigger_dispatch, mentions, wake_mentioned)"
 _MEMBERS = {
+    "mindroom.plugin_api.ReactionReceivedContext": {"request_rerun": "(self, *, model_name)"},
+    "mindroom.plugin_api.TurnRerunResult": {"accepted": "property"},
     "mindroom.plugin_api.HookContext": {
         "state_root": "property",
         "send_message": _SEND_MESSAGE,
@@ -625,6 +669,7 @@ _CONSTANTS = {
     "EVENT_COMPACTION_BEFORE": "compaction:before",
     "EVENT_CONFIG_RELOADED": "config:reloaded",
     "EVENT_CONTACT_BEFORE_SEND": "contact:before_send",
+    "EVENT_JUDGMENT_COMPLETED": "judgment:completed",
     "EVENT_MESSAGE_AFTER_RESPONSE": "message:after_response",
     "EVENT_MESSAGE_BEFORE_RESPONSE": "message:before_response",
     "EVENT_MESSAGE_CANCELLED": "message:cancelled",
@@ -643,6 +688,7 @@ _CONSTANTS = {
     "EVENT_TOOL_RESULT_TRANSFORM": "tool:result_transform",
     "EVENT_TURN_ENDED": "turn:ended",
     "EVENT_TURN_PAUSED": "turn:paused",
+    "EVENT_TURN_RESOLVE_PLAN": "turn:resolve_plan",
     "EVENT_TURN_RESUMED": "turn:resumed",
     "EVENT_TURN_STARTED": "turn:started",
     "ROUTER_AGENT_NAME": "router",
@@ -733,7 +779,7 @@ _ELSEWHERE_SIGNATURES = {
 }
 
 # The plugin API version these pins describe, and their digest.
-_PINNED_VERSION = ((1, 41), "79559211cbbb031807af8ca946b30f2faee9b90943f9fe6d72c58de8a9a7b1f3")
+_PINNED_VERSION = ((1, 44), "c664aaa32e5dc46ac3208c18ea7cedc29b068c816eb0b4bc21bc1ba98564c1f3")
 
 
 def _is_enum(obj: object) -> bool:
@@ -758,6 +804,42 @@ def test_plugin_api_exports_exactly_the_supported_names() -> None:
     """Adding or removing a supported name is a deliberate change to this list."""
     assert plugin_api.__all__ == _EXPORTS
     assert all(hasattr(plugin_api, name) for name in plugin_api.__all__)
+
+
+def test_observability_fields_preserve_positional_hook_construction() -> None:
+    """Existing hook contexts accept the same positional arguments, without a telemetry value."""
+    config, paths = MagicMock(), MagicMock()
+    envelope = MagicMock(spec=plugin_api.MessageEnvelope)
+    result = plugin_api.ResponseResult("Reply", "$reply", "sent", "ai", envelope)
+    after = plugin_api.AfterResponseContext(plugin_api.EVENT_MESSAGE_AFTER_RESPONSE, config, paths, "corr", result)
+    cancelled = plugin_api.CancelledResponseContext(
+        plugin_api.EVENT_MESSAGE_CANCELLED,
+        config,
+        paths,
+        "corr",
+        MagicMock(),
+    )
+    ended = plugin_api.TurnLifecycleContext(
+        plugin_api.EVENT_TURN_ENDED,
+        config,
+        paths,
+        "corr",
+        envelope,
+        plugin_api.TurnOutcome.COMPLETED,
+    )
+    reaction = plugin_api.ReactionReceivedContext(
+        plugin_api.EVENT_REACTION_RECEIVED,
+        config,
+        paths,
+        "corr",
+        "!room:example.org",
+        "$react",
+        "@user:example.org",
+        "👍",
+        "$reply",
+        None,
+    )
+    assert after.run is cancelled.run is ended.run is reaction.target_run_id is None
 
 
 def test_each_exported_callable_keeps_its_parameter_names_and_kinds() -> None:

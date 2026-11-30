@@ -158,16 +158,20 @@ List such accounts in the top-level [`bot_accounts`](../authorization.md#bot-acc
 
 ## Adaptive Participation
 
-Set `agents.<name>.participation` to let an agent that already replied in a multi-human thread decide whether to answer an untagged message or stay silent.
-`participation: {}` enables it with the defaults below; omitting it or setting it to `null` keeps the mention requirement.
+Set `defaults.participation` or `agents.<name>.participation` to let agents that already replied in a multi-human thread decide whether to answer an untagged message or stay silent.
+Use `participation: {}` to enable it or `participation: {enabled: false}` on an agent to opt out and keep the mention requirement.
+Per-agent fields override the corresponding default fields; omitting the per-agent block or setting it to `null` inherits `defaults.participation`.
 The setting applies in every room where the agent may reply, including ad hoc rooms, and has no per-room override.
+<a id="judgment-backends"></a>See [Judgments & Decisions](judgments.md#judgment-backends) for backend setup, `judgments.default`, `"disabled"`, and shared limits.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether to use adaptive participation when the block is configured |
 | `debounce_seconds` | number | `3.0` | Quiet window before deciding, from `0` to `30` seconds; a burst of messages from one sender is judged as one turn |
 | `instructions` | string | `""` | Additional guidance for deciding whether the agent should participate |
 | `decline_reaction` | string or null | `null` | Reaction to a deliberate decline, such as `"👀"`; nonblank and at most 64 characters; `null` keeps declines invisible |
-| `judgment` | object or null | `null` | Separate [judgment backend](#judgment-backends); `null` lets the agent's reply model decide |
+| `judgment` | string or null | `null` | Alias in [`judgments`](judgments.md#judgment-backends); `null` uses `judgments.default` if configured, and `"disabled"` skips the separate judge |
+| `threshold` | number | `0.5` | Minimum probability from `0` to `1` to participate; ignored by LLM backends |
 
 ```yaml
 agents:
@@ -195,60 +199,11 @@ An agent that declines sends no reply; with `decline_reaction` set, it reacts on
 Choose the emoji with care, because 👍 can read as agreement with the message.
 A failed check never reacts and the agent stays quiet.
 
-Without `judgment`, the agent's own reply model decides with tools disabled.
+Without a separate judge, the agent's own reply model decides with tools disabled.
 Gemini explicit context caches, OpenAI Chat search-only requests, OpenRouter automatic web search, and Groq Compound systems cannot decide this way, so agents using them stay quiet unless a separate judgment backend approves.
 After a judgment backend approves, the agent replies normally with its own model, including those provider modes.
 
-### Judgment Backends
-
-`participation.judgment` and `mid_turn.judgment` select a separate decision model, while the agent's configured model still writes the reply.
-
-| Field | Backend | Default | Description |
-|-------|---------|---------|-------------|
-| `provider` | all | Required | `llm` for a configured model alias, `typesafe` for System One, or `openai_decisions` for the OpenAI Decisions API |
-| `model` | `llm` | Required | Existing alias under `models`, which can be cheaper than the reply model |
-| `threshold` | `typesafe`, `openai_decisions` | `0.8` | Minimum probability from `0` to `1`; rejected for `llm` |
-| `credentials_service` | `openai_decisions` | `null` | Credential service holding the OpenAI API key, instead of the OpenAI model credential |
-| `timeout_seconds` | all | `5` for `llm`, otherwise `1.5` | Positive deadline of at most `30` seconds; for participation it starts after `debounce_seconds` |
-
-Unknown fields are rejected.
-
-```yaml
-agents:
-  assistant:
-    display_name: Assistant
-    participation:
-      instructions: "Reply when you can help; leave human conversation uninterrupted."
-      judgment:
-        provider: llm
-        model: fast
-        timeout_seconds: 5
-```
-
-To use System One instead, set `TYPESAFE_API_KEY` in the process environment or config-adjacent `.env` and change the judgment:
-
-```yaml
-      judgment:
-        provider: typesafe
-        threshold: 0.8
-        timeout_seconds: 1.5
-```
-
-To use the OpenAI Decisions API with `gpt-6-luna`, set `provider: openai_decisions` instead.
-It uses the same OpenAI API key as OpenAI models, from `OPENAI_API_KEY` or the dashboard, and always calls `api.openai.com`, regardless of any model `base_url`.
-When OpenAI models go through a proxy, that credential holds the proxy's key, which `api.openai.com` rejects; set `credentials_service` to a service holding a real OpenAI key instead.
-A named service that has no key skips the backend; it never falls back to the OpenAI model credential.
-No environment variable fills a custom service name, so add its `api_key` in the dashboard or through [credential seeds](../oauth-framework.md#credential-seeds).
-
-The LLM backend uses the alias's normal provider credentials and receives no tools, agent system prompt, or agent memory.
-A model alias whose provider adds native tools that cannot be disabled is refused.
-For participation, a TypeSafe or OpenAI Decisions probability at or above `threshold` approves; the default `0.8` has not been calibrated on representative conversations.
-All backends get the same question and context, but their judgments can differ.
-
-At most eight judgments run at once across the process, including [router judgments](router.md#responder-selection-judgments) but not [reranking](../knowledge.md#judgment-rerankers), and one per agent; a judgment that finds the limit full is not queued and is treated as failed.
-Judgment outcome logs record backend, model, decision, latency, token usage, input size, and failure category, plus probability and threshold for TypeSafe and OpenAI Decisions, without request text or credentials.
-
-#### Participation Context and Fallback
+### Participation Context and Fallback
 
 A participation judgment sends the agent's display name, its guidance, and up to eight recent messages, where one reply's consecutive agent messages count as one, with Matrix identities replaced by aliases that tell people (`speaker_1`) from agents (`agent_1`).
 The newest message is sent whole, while long earlier messages are shortened to their start and end and the oldest drop out first, so the request fits 16 KB.
@@ -266,33 +221,38 @@ A "thanks" or "is this still running?" can therefore cut a long task short.
 These messages send the agent no wrap-up notice and get no ⏳ reaction from it: one that mentions only other agents or people who have joined the room (unless it asks for a team the agent answers for), and one outside any thread that a `mentions` room leaves unanswered, because it mentions no agent or team (see [Reply Mode](#reply-mode)).
 A person's edit of a text message still waiting in the coalescing queue decides it again, though a ⏳ already on it stays; an edited media caption, or a message not yet queued, is not decided again.
 A running agent hears of a voice message only once it is transcribed, so a voice message for someone else sends no notice and gets no ⏳.
-Set `agents.<name>.mid_turn` to let a judge decide whether the queued messages can wait until the task finishes.
+Set `defaults.mid_turn` or `agents.<name>.mid_turn` to let a judge decide whether the queued messages can wait until the task finishes.
+An omitted or `null` per-agent block inherits `defaults.mid_turn`, and per-agent fields override the corresponding default fields.
+Set `mid_turn: {enabled: false}` on an agent to opt out.
 The setting applies in every room where the agent may reply and has no per-room override; teams do not inherit it from their members.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `judgment` | object | Required | LLM model alias, TypeSafe, or OpenAI Decisions backend; see [Judgment Backends](#judgment-backends) |
+| `enabled` | bool | `true` | Whether to judge queued messages when the block is configured |
+| `judgment` | string or null | `null` | Alias in [`judgments`](judgments.md#judgment-backends); `null` requires `judgments.default` when enabled, and `"disabled"` is not accepted |
+| `threshold` | number | `0.8` | Minimum probability from `0` to `1` to let the current task continue; ignored by LLM backends |
 | `instructions` | string | `""` | Extra guidance for the continue-or-wrap-up decision |
 | `defer_reaction` | string or null | `null` | Reaction such as `"👀"` on a queued message that can wait, except another person's message that mentions nobody, which the agent may decline to answer after the task |
 
 ```yaml
+defaults:
+  mid_turn: {}  # Uses judgments.default
 agents:
-  helper:
-    display_name: Helper
+  assistant:
+    display_name: Assistant
     mid_turn:
       instructions: Continue for acknowledgements; wrap up for corrections or changed requirements.
       defer_reaction: "👀"
-      judgment:
-        provider: llm
-        model: fast  # An existing alias under models
-        timeout_seconds: 5
+  helper:
+    display_name: Helper
+    mid_turn:
+      enabled: false
 ```
 
 The judge lets the task continue for acknowledgements, thanks, "continue", "do not interrupt", and unrelated requests, which wait for a later turn.
 It also lets the task continue for a message from another person than the one the agent is answering that is not about the task, such as a remark to someone else in the thread.
 It decides a message cannot wait when it stops, pauses, or corrects the task, changes a relevant requirement, or asks to switch tasks now, even alongside praise, whoever sends it.
 When the judge is unsure, times out, or fails, the agent gets the wrap-up notice, except for the queued messages described below.
-With TypeSafe or OpenAI Decisions, the task continues only when the probability that no interruption is needed is at least `threshold` (default `0.8`).
 
 The judge sees the active request, recent earlier messages in the thread, up to eight queued messages, whether each was sent by the person the agent is answering or by another person, the reply text the agent had published when each message arrived, and your `instructions`.
 Long earlier messages are shortened and the oldest drop out first, so the request fits the judge's 16 KB limit.

@@ -1882,6 +1882,7 @@ def _entity_edit_config(change: Callable[[dict[str, Any]], object] | None = None
             "fast": {"provider": "openai", "id": "gpt-6-luna"},
         },
         "mcp_servers": {"docs": {"transport": "stdio", "command": "npx"}},
+        "judgments": {"mid-turn": {"provider": "typesafe"}},
     }
     if change is not None:
         change(data)
@@ -1931,7 +1932,7 @@ def _update_helper(**fields: object) -> Callable[[dict[str, Any]], object]:
             id="tool-override",
         ),
         pytest.param(_update_helper(participation={"decline_reaction": "👍"}), "helper", id="participation"),
-        pytest.param(_update_helper(mid_turn={"judgment": {"provider": "typesafe"}}), "helper", id="mid-turn"),
+        pytest.param(_update_helper(mid_turn={"judgment": "mid-turn"}), "helper", id="mid-turn"),
         pytest.param(_update_helper(contacts={"rules": ["Be brief."]}), "helper", id="contacts"),
         pytest.param(_update_helper(cheap_model="fast"), "helper", id="cheap-model"),
         pytest.param(_update_helper(cheap_model="fast", cold_cache={}), "helper", id="cold-cache"),
@@ -2229,7 +2230,7 @@ def test_config_update_plan_reconciles_room_metadata_without_restarting_bots() -
         pytest.param({"bot_accounts": ["@bridge:localhost"]}, True, id="bot-accounts"),
         pytest.param({"room_defaults": {"invite_users": ["@alice:localhost"]}}, True, id="room-defaults"),
         pytest.param({"router": {"access": {"users": ["@alice:localhost"]}}}, True, id="router-access"),
-        pytest.param({"external_trigger_policy": {"enabled": False}}, True, id="trigger-policy"),
+        pytest.param({"triggers": {"enabled": False}}, True, id="trigger-policy"),
     ],
 )
 def test_config_update_plan_drains_responses_only_for_restarts_or_reply_authorization(

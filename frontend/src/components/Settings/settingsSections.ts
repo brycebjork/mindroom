@@ -108,6 +108,18 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     entries: [{ root: "reranker" }],
   },
   {
+    id: "judgments",
+    title: "Judgments",
+    description: "Named judgment backends and default agent judgment settings.",
+    entries: [
+      { root: "judgments" },
+      {
+        root: "defaults",
+        keys: ["participation", "mid_turn", "cold_cache", "cheap_model"],
+      },
+    ],
+  },
+  {
     id: "router",
     title: "Router",
     description:
@@ -167,7 +179,7 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
       { root: "authorization" },
       { root: "bot_accounts" },
       { root: "mindroom_user" },
-      { root: "external_trigger_policy" },
+      { root: "triggers" },
       { root: "email_invites" },
       { root: "slack" },
     ],

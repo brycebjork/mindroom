@@ -22,7 +22,8 @@ Switch one agent's tool interface for its next Matrix responses in the current c
 !mode helper reset
 ```
 
-`standard` and `reset` both remove the saved choice and restore standard mode.
+`standard` pins standard mode for the conversation.
+`reset` removes the pin so the agent uses its normal per-turn mode selection.
 You must be authorized to use the named agent.
 For agents using threads, run the command inside an existing thread and keep talking to the agent in that thread.
 For agents using `thread_mode: room`, the choice applies to the whole room, including commands sent from a thread.
@@ -279,4 +280,4 @@ The external MCP gateway keeps its own authentication and tool restrictions; min
 A smaller initial prompt alone does not establish lower total cost or better task quality.
 To evaluate minimal mode, run the same tasks with the same agent, model, tool configuration, and starting workspace in both modes, including tool-heavy work, approval waits, and tasks that depend on long instructions.
 Compare task success, input and output tokens, elapsed time, editing failures, and discovery calls, and record the model and configuration versions.
-[Headless runs](https://docs.mindroom.chat/headless/) run such tasks from a script to compare agents and models in standard mode, but not minimal against standard mode.
+[Headless runs](https://docs.mindroom.chat/headless/) can compare standard and minimal mode from a script; pass `minimal=True` for the minimal run.
