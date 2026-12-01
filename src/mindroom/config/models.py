@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import PurePath, PureWindowsPath
 from typing import Any, Literal, Self, cast
 from urllib.parse import urlsplit
@@ -16,6 +18,7 @@ from mindroom.config.cold_cache import ColdCacheConfig  # noqa: TC001
 from mindroom.config.judgment import JudgmentAlias, JudgmentThreshold  # noqa: TC001
 from mindroom.config.legacy_fields import (
     RETIRED_DEFAULTS_FIELDS,
+    RETIRED_IDLE_SWEEP_FIELDS,
     drop_retired_fields,
     reject_legacy_defaults_fields,
     strip_legacy_dynamic_workflow_overrides,
@@ -195,6 +198,9 @@ class BackgroundToolJobsConfig(BaseModel):
     )
 
 
+_DEBUG_POLICY_GENERATIONS = itertools.count(1)
+
+
 class DebugConfig(BaseModel):
     """Debug and diagnostic settings."""
 
@@ -208,6 +214,24 @@ class DebugConfig(BaseModel):
         default=None,
         description="Directory for LLM request logs; defaults to mindroom_data/logs/llm_requests",
     )
+    llm_request_log_retention_days: int = Field(
+        default=14,
+        ge=0,
+        strict=True,
+        description=(
+            "Days of closed daily LLM request logs to keep; past days are zstd-compressed (.jsonl.zst) "
+            "and files older than this many days are deleted (0 keeps compressed closed days indefinitely)"
+        ),
+    )
+
+    @cached_property
+    def llm_request_log_policy_generation(self) -> int:
+        """Monotonic generation of this debug config snapshot for request-log retention ordering."""
+        return next(_DEBUG_POLICY_GENERATIONS)
+
+    def model_post_init(self, _context: object, /) -> None:
+        """Assign the generation at config construction, even when a provider is built later."""
+        _ = self.llm_request_log_policy_generation
 
 
 def _normalize_tool_entry_overrides(
@@ -459,7 +483,14 @@ class IdleCompactionOverrideConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = Field(default=None, description="Override for idle compaction; explicit null disables it")
-    idle_seconds: int | None = Field(default=None, ge=1, description="Quiet time in seconds before idle compaction")
+    idle_seconds: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Quiet time override in seconds; explicit null schedules before expiry only on routes "
+            "with a fixed prompt-cache TTL"
+        ),
+    )
     threshold_tokens: int | None = Field(default=None, ge=1, description="Idle compaction threshold in tokens")
     threshold_percent: float | None = Field(default=None, gt=0, lt=1, description="Idle threshold as a replay fraction")
 
@@ -474,20 +505,27 @@ class IdleCompactionOverrideConfig(BaseModel):
 
 
 class IdleCompactionConfig(BaseModel):
-    """Idle compaction defaults and global sweep limits."""
+    """Warm-cache idle compaction settings."""
 
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool = Field(default=True, description="Whether to compact large conversations while idle")
-    idle_seconds: int | None = Field(default=None, ge=1, description="Quiet time in seconds; null uses cache lifetime")
+    enabled: bool = Field(
+        default=True,
+        description="Whether to compact large idle conversations while their prompt cache is still warm",
+    )
+    idle_seconds: int | None = Field(
+        default=None,
+        ge=1,
+        description="Quiet time in seconds; null schedules before expiry only on routes with a fixed prompt-cache TTL",
+    )
     threshold_tokens: int | None = Field(default=None, ge=1, description="Idle compaction threshold in tokens")
     threshold_percent: float | None = Field(default=None, gt=0, lt=1, description="Idle threshold as a replay fraction")
-    sweep_interval_seconds: int = Field(default=300, ge=5, description="Seconds between sweeps")
-    max_sessions_per_cycle: int = Field(default=5, ge=1, description="Maximum compaction attempts per sweep")
-    max_sessions_per_scope_per_cycle: int = Field(default=2, ge=1, description="Maximum attempts per scope per sweep")
-    retry_cooldown_seconds: int = Field(default=300, ge=1, description="Initial retry delay in seconds")
-    max_retry_cooldown_seconds: int = Field(default=3600, ge=1, description="Maximum retry delay in seconds")
-    stale_ttl_seconds: int = Field(default=86400, ge=60, description="Seconds to keep retrying a failing session")
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_retired_sweep_fields(cls, data: object) -> object:
+        """Accept existing configurations without exposing removed sweep settings."""
+        return drop_retired_fields(data, RETIRED_IDLE_SWEEP_FIELDS)
 
     @model_validator(mode="after")
     def validate_threshold_choice(self) -> Self:

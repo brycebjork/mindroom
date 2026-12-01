@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from mindroom.cancellation import request_task_cancel
 from mindroom.history.types import COMPACTION_SUMMARY_RETRY_FLOOR_TOKENS
@@ -35,6 +35,7 @@ from mindroom.llm.provider import (
 )
 from mindroom.llm.usage import MessageMetrics
 from mindroom.logging_config import get_logger
+from mindroom.native_compaction import checkpoint_items, native_checkpoint_id, on_demand_checkpoint_item
 from mindroom.timing import timed
 from mindroom.tool_system.context_bound_streams import closing_async_stream
 
@@ -147,9 +148,8 @@ class SummaryRetryPolicy:
         input_tokens: int,
         minimum_progress_input_tokens: int,
         error: Exception,
-        terminal_budget_errors: bool = False,
     ) -> _SummaryRetryDecision | None:
-        """Return the next retry action, or None when retries end or the caller treats budget errors as terminal.
+        """Return the next retry action, or None when retries end.
 
         The decision kind is authoritative so callers cannot independently
         reclassify the error and apply shrink-only safeguards to a same-budget
@@ -158,7 +158,7 @@ class SummaryRetryPolicy:
         every run; shrink targets clamp there so a granted shrink is issued only
         when it rebuilds to a strictly smaller request with summarizable content.
         """
-        if attempt >= self.max_attempts or (terminal_budget_errors and isinstance(error, SummaryBudgetExceededError)):
+        if attempt >= self.max_attempts:
             return None
         if self.should_shrink(error):
             smaller_budget = min(
@@ -291,15 +291,14 @@ async def _request_summary(
 
 
 @timed("system_prompt_assembly.history_prepare.compaction.summary_model_request")
-async def request_compaction_summary(
+async def _request_compaction_turn(
     *,
     model: ModelProvider,
     request: ModelRequest,
     timeout_seconds: float,
     on_usage: SummaryUsageRecorder | None,
-    reject_tool_calls: bool = False,
-) -> str:
-    """Bound one compaction summary request, persist returned usage, and validate the returned summary text."""
+) -> ModelTurn:
+    """Bound one compaction request and persist usage before the caller validates the result."""
     provider_done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     response_task = asyncio.create_task(
         _request_summary(model, request, provider_done, on_usage),
@@ -316,6 +315,55 @@ async def request_compaction_summary(
         _cancel_and_detach(response_task, reason="outer_cancellation")
         raise
 
+    return turn
+
+
+async def request_native_compaction(
+    *,
+    model: ModelProvider,
+    request: ModelRequest,
+    timeout_seconds: float,
+    on_usage: SummaryUsageRecorder,
+) -> tuple[dict[str, Any], MessageMetrics]:
+    """Request one replayable checkpoint and reject incomplete, rewritten, or non-compaction replies."""
+    assert request.native_compaction is not None
+    turn = await _request_compaction_turn(
+        model=model,
+        request=request,
+        timeout_seconds=timeout_seconds,
+        on_usage=on_usage,
+    )
+    item = on_demand_checkpoint_item(checkpoint_items(turn.message, request.native_compaction.route))
+    if (
+        item is None
+        or turn.stop_reason not in {None, "end", "compaction"}
+        or turn.tool_calls
+        or turn.message.meta.attempt_rewritten
+        or turn.message.meta.fallback_model is not None
+    ):
+        msg = "The provider did not return a valid native compaction checkpoint."
+        raise CompactionSummaryIncompleteError(msg)
+    return item, turn.usage
+
+
+async def request_compaction_summary(
+    *,
+    model: ModelProvider,
+    request: ModelRequest,
+    timeout_seconds: float,
+    on_usage: SummaryUsageRecorder | None,
+    reject_tool_calls: bool = False,
+) -> str:
+    """Return a completed text summary, never a provider-native checkpoint."""
+    turn = await _request_compaction_turn(
+        model=model,
+        request=request,
+        timeout_seconds=timeout_seconds,
+        on_usage=on_usage,
+    )
+    if native_checkpoint_id(turn.message) is not None:
+        msg = "provider compacted during a text summary request; refusing to persist its output"
+        raise CompactionSummaryIncompleteError(msg)
     if turn.stop_reason == "output_limit":
         msg = "compaction summary hit configured output token limit; refusing to persist incomplete summary"
         raise CompactionSummaryOutputLimitError(msg)

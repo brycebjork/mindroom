@@ -16,6 +16,7 @@ from dotenv import dotenv_values
 
 from mindroom import runtime_env_policy
 from mindroom.atomic_file import atomic_write_bytes_at
+from mindroom.matrix.event_types import WORKFLOW_RUN_CONTENT_KEY
 from mindroom.providers.names import provider_route
 
 # Agent names
@@ -1181,6 +1182,7 @@ WAKE_MENTIONED_KEY = "io.mindroom.wake_mentioned"
 VOICE_RAW_AUDIO_FALLBACK_KEY = "com.mindroom.voice_raw_audio_fallback"
 VOICE_TRANSCRIPT_KEY = "com.mindroom.voice_transcript"
 ATTACHMENT_IDS_KEY = "com.mindroom.attachment_ids"
+AI_RUN_METADATA_VERSION = 1
 AI_RUN_METADATA_KEY = "io.mindroom.ai_run"
 # Agent names on a managed account's ad hoc team reply.
 TEAM_MEMBERS_CONTENT_KEY = "io.mindroom.team_members"
@@ -1198,6 +1200,8 @@ PRIOR_USAGE_BY_RUN_METADATA_KEY = "mindroom_prior_usage_by_run"
 SUBAGENT_COST_RUN_METADATA_KEY = "mindroom_subagent_cost_usd"
 # Run metadata key holding that cost by the delegation id of each received turn, which the sum above totals.
 SUBAGENT_RECEIPTS_RUN_METADATA_KEY = "mindroom_subagent_receipts"
+RECEIVED_DELEGATIONS_KEY = "mindroom_received_delegations"
+DIRECT_CHILD_RUNS_KEY = "mindroom_direct_child_runs"
 # The id a turn's carried cost is kept under when it was stored as one sum, without the ids above.
 LEGACY_COST_ID = "legacy"
 MATRIX_MESSAGE_TARGET_ENRICHMENT_KEY = "matrix_message_target"
@@ -1227,6 +1231,9 @@ INLINE_MEDIA_CONTENT_KEY = "io.mindroom.inline_media"
 THREAD_SUMMARY_CONTENT_KEY = "io.mindroom.thread_summary"
 # Marks a notice that asks its reader to reply in its thread, so clients show it as a conversation, not a status.
 CONVERSATION_CONTENT_KEY = "io.mindroom.conversation"
+# The row names its call in its content, and so does the transcript message.
+CALL_CONTENT_KEY = "io.mindroom.call"
+ROOM_THREAD_MODE_EVENT_TYPE = "io.mindroom.thread_mode"
 # A finished call's duration and spoken turns by sender ID, on its transcript message.
 CALL_TRANSCRIPT_CONTENT_KEY = "io.mindroom.call_transcript"
 STREAM_STATUS_KEY = "io.mindroom.stream_status"
@@ -1240,7 +1247,9 @@ STREAM_VISIBLE_BODY_KEY = "io.mindroom.visible_body"
 STREAM_WARMUP_SUFFIX_KEY = "io.mindroom.warmup_suffix"
 TOOL_TRACE_CONTENT_KEY = "io.mindroom.tool_trace"
 # Rich payloads that belong to a Matrix edit's replacement, not its fallback.
-EDIT_REPLACEMENT_ONLY_CONTENT_KEYS = frozenset({INLINE_MEDIA_CONTENT_KEY, TOOL_TRACE_CONTENT_KEY})
+EDIT_REPLACEMENT_ONLY_CONTENT_KEYS = frozenset(
+    (INLINE_MEDIA_CONTENT_KEY, TOOL_TRACE_CONTENT_KEY, WORKFLOW_RUN_CONTENT_KEY),
+)
 # The identity of the outbox row a payload was frozen for; a write sent outside the outbox carries none.
 DURABLE_DELIVERY_ID_KEY = "io.mindroom.delivery_id"
 STREAM_STATUS_PENDING = "pending"

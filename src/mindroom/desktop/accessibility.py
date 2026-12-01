@@ -16,8 +16,23 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
-from mindroom.desktop import macos_skylight
-from mindroom.desktop.input import MINDROOM_APP_IDS
+from mindroom.desktop import macos_skylight, os_safety
+from mindroom.desktop.input import DESKTOP_SCROLL_DIRECTIONS, MINDROOM_APP_IDS
+from mindroom.desktop.macos_ax_activation import (
+    CHROMIUM_APP_IDS,
+    SPARSE_TREE_INTERACTIVE_THRESHOLD,
+    AXEnablementTracker,
+)
+from mindroom.desktop.macos_ax_helpers import (
+    FLATTENABLE_ANCESTOR_ROLES,
+    collect_focus_ancestor_chain,
+    evict_tail_for_focus_path,
+    merge_flattened_static_text,
+    read_element_attributes,
+    rect_coords_from_ax_values,
+    resolve_title_ui_element_text,
+)
+from mindroom.desktop.os_safety import is_protected_system_app, protected_security_app_error
 from mindroom.desktop.state_diff import AccessibilityStateDiff, diff_accessibility_states, diff_result_fields
 
 if TYPE_CHECKING:
@@ -67,19 +82,20 @@ _MIN_POST_CHANGE_SETTLE_SECONDS = 0.5
 _DEADLINE_EPSILON_SECONDS = 1e-6
 _VALUE_VERIFICATION_ATTEMPTS = 4
 _LAUNCH_ATTEMPTS = 100
+_ELEMENT_FOCUS_BACKOFF_SECONDS = (0.015, 0.015, 0.02, 0.025, 0.025)
+_ELEMENT_FOCUS_CONFIRM_TIMEOUT_SECONDS = 0.1
+_LAUNCH_WINDOW_BACKOFF_SECONDS = (0.05, 0.1, 0.15, 0.2)
+_LAUNCH_WINDOW_TIMEOUT_SECONDS = 3.0
+_MAX_MENU_BAR_DEPTH = 5
+_MAX_MENU_BAR_ITEMS = 400
 _FOCUS_BEFORE_SET_ROLES = frozenset({"AXComboBox", "AXSearchField", "AXTextField"})
-CHROMIUM_APP_IDS = frozenset(
-    {
-        "com.google.Chrome",
-        "com.google.Chrome.canary",
-        "com.brave.Browser",
-        "com.microsoft.edgemac",
-        "org.chromium.Chromium",
-        "company.thebrowser.Browser",
-        "com.vivaldi.Vivaldi",
-        "com.operasoftware.Opera",
-    },
-)
+_TEXT_CLICK_FALLBACK_ROLES = frozenset({"AXComboBox", "AXSearchField", "AXTextArea", "AXTextField"})
+_AX_SCROLL_PAGE_ACTIONS: dict[str, str] = {
+    "up": "AXScrollUpByPage",
+    "down": "AXScrollDownByPage",
+    "left": "AXScrollLeftByPage",
+    "right": "AXScrollRightByPage",
+}
 _VISIBLE_ROW_CONTAINER_ROLES = frozenset({"AXOutline", "AXTable"})
 _CONTAINER_ROLES = frozenset(
     {
@@ -213,6 +229,10 @@ class AccessibilityElement:
     bounds: DesktopRect | None
     actions: tuple[str, ...]
     description: str | None = None
+    focused: bool = False
+    selected: bool = False
+    busy: bool = False
+    placeholder: str | None = None
 
     def to_result(
         self,
@@ -226,18 +246,30 @@ class AccessibilityElement:
             "depth": self.depth,
             "role": self.role,
         }
-        if self.parent_index is not None:
-            result["parent_index"] = self.parent_index
-        if self.subrole is not None:
-            result["subrole"] = self.subrole
-        if self.name is not None:
-            result["name"] = self.name
-        if self.value is not None:
-            result["value"] = self.value
+        result.update(
+            {
+                key: field_value
+                for key, field_value in (
+                    ("parent_index", self.parent_index),
+                    ("subrole", self.subrole),
+                    ("name", self.name),
+                    ("value", self.value),
+                )
+                if field_value is not None
+            },
+        )
         if self.enabled is False:
             result["enabled"] = False
-        if self.settable:
-            result["settable"] = True
+        for flag_key, flag_value in (
+            ("settable", self.settable),
+            ("focused", self.focused),
+            ("selected", self.selected),
+            ("busy", self.busy),
+        ):
+            if flag_value:
+                result[flag_key] = True
+        if self.placeholder is not None and (self.value is None or self.value == ""):
+            result["placeholder"] = self.placeholder
         if self.actions:
             result["actions"] = list(self.actions)
         if self.bounds is not None and (include_bounds or not _is_passive_bounds_node(self)):
@@ -376,14 +408,23 @@ class AccessibilityState:
 
 
 @dataclass(frozen=True, slots=True)
+class AttachedSheetCapture:
+    """One verified attached sheet window bound to a parent capture."""
+
+    window_id: int | None
+    rect: DesktopRect
+
+
+@dataclass(frozen=True, slots=True)
 class AccessibilityCapture:
     """One revalidated capture or pointer target kept local to the desktop bridge."""
 
     state: AccessibilityState
     process_id: int | None
     window_id: int | None = None
-    attached_sheet_rects: tuple[DesktopRect, ...] = ()
+    attached_sheets: tuple[AttachedSheetCapture, ...] = ()
     allow_xpc_panel: bool = False
+    input_window_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +435,8 @@ class KeyboardTarget:
     process_id: int | None = None
     window_id: int | None = None
     window: DesktopRect | None = None
+    input_window_id: int | None = None
+    allow_xpc_panel: bool = False
 
     def __call__(self) -> None:
         """Run the pre-input target guard."""
@@ -408,6 +451,8 @@ class ElementActionTarget:
     process_id: int | None
     window: DesktopRect
     window_id: int | None = None
+    input_window_id: int | None = None
+    allow_xpc_panel: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,7 +469,9 @@ class DesktopApp:
 
 
 def app_targetable(app_id: str, allowed_app_ids: frozenset[str], *, all_apps: bool) -> bool:
-    """Return whether an app may be targeted: a saved one, or with ``all_apps`` any but MindRoom's own."""
+    """Return whether an app may be targeted: saved or ``all_apps``, never MindRoom or protected security apps."""
+    if is_protected_system_app(app_id):
+        return False
     return app_id in allowed_app_ids or (all_apps and app_id not in MINDROOM_APP_IDS)
 
 
@@ -497,8 +544,47 @@ class AccessibilityBackend(Protocol):
         """Validate a fresh state and return one indexed element plus its process and window target."""
         ...
 
-    def click_element(self, app_id: str, state_id: str, element_index: int) -> ElementActionTarget | None:
+    def reset_ax_enablements(self) -> int:
+        """Restore any flipped per-app AX enablement attributes on teardown."""
+        ...
+
+    def click_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        require_fallback: bool = False,
+    ) -> ElementActionTarget | None:
         """Invoke AXPress on one element, or return a validated target for safe center-click fallback."""
+        ...
+
+    def scroll_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        direction: str,
+        pages: int,
+    ) -> ElementActionTarget | None:
+        """Try native AX scroll actions on an element or its scroll container before wheel fallback."""
+        ...
+
+    def scroll_to_visible(self, app_id: str, state_id: str, element_index: int) -> None:
+        """Invoke native ``AXScrollToVisible`` on one state-scoped element."""
+        ...
+
+    def select_text(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        text: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> None:
+        """Select a substring or character range inside a text element via ``AXSelectedTextRange``."""
         ...
 
     def prepare_typing(self, app_id: str, state_id: str, element_index: int) -> KeyboardTarget:
@@ -507,6 +593,18 @@ class AccessibilityBackend(Protocol):
 
     def prepare_element_keypress(self, app_id: str, state_id: str, element_index: int) -> KeyboardTarget:
         """Focus one exact nonsecure element and return a background keyboard target and guard."""
+        ...
+
+    def perform_menu_shortcut(
+        self,
+        app_id: str,
+        state_id: str,
+        keys: Sequence[str],
+        *,
+        target: KeyboardTarget | None = None,
+        is_xpc_panel: bool = False,
+    ) -> bool:
+        """Invoke a matching enabled macOS menu item for a Command chord, returning whether it ran."""
         ...
 
     def set_value(self, app_id: str, state_id: str, element_index: int, value: str) -> None:
@@ -563,6 +661,7 @@ class _StoredMacState:
     raw_window_title: str | None = None
     attached_sheets: tuple[_AttachedSheet, ...] = ()
     allow_xpc_panel: bool = False
+    child_window_id: int | None | _UnsetType = _UNSET
 
 
 class MacAccessibilityBackend:
@@ -579,7 +678,23 @@ class MacAccessibilityBackend:
         self._services: Any = ApplicationServices
         self._workspace: _Workspace = AppKit.NSWorkspace.sharedWorkspace()  # ty: ignore[missing-attribute]
         self._states: OrderedDict[str, _StoredMacState] = OrderedDict()
-        self._ax_enabled_pids: dict[int, object] = {}
+        self._ax_tracker = AXEnablementTracker.create()
+        self._ax_enabled_pids: dict[int, object] = self._ax_tracker.enabled_pids
+
+    def _get_ax_tracker(self) -> AXEnablementTracker:
+        tracker = getattr(self, "_ax_tracker", None)
+        if tracker is None:
+            tracker = AXEnablementTracker.create()
+            existing = getattr(self, "_ax_enabled_pids", None)
+            if isinstance(existing, dict):
+                tracker.enabled_pids = existing
+            self._ax_tracker = tracker
+            self._ax_enabled_pids = tracker.enabled_pids
+        return tracker
+
+    def reset_ax_enablements(self) -> int:
+        """Reset every ``AXManualAccessibility``/``AXEnhancedUserInterface`` flag flipped by this backend."""
+        return self._get_ax_tracker().reset_all(self._services, workspace=self._workspace)
 
     def availability(self) -> dict[str, object]:
         """Report whether macOS granted the process Accessibility permission."""
@@ -595,10 +710,14 @@ class MacAccessibilityBackend:
             str(app.bundleIdentifier()): str(app.localizedName() or app.bundleIdentifier()) for app in applications
         }
         apps: list[DesktopApp] = []
-        listed = self._allowed_app_ids
+        listed = {app_id for app_id in self._allowed_app_ids if not is_protected_system_app(app_id)}
         if self.all_apps:
             # Only apps with a Dock presence; background agents and XPC services stay reachable by bundle id.
-            regular = {str(app.bundleIdentifier()) for app in applications if app.activationPolicy() == 0}
+            regular = {
+                str(app.bundleIdentifier())
+                for app in applications
+                if app.activationPolicy() == 0 and not is_protected_system_app(str(app.bundleIdentifier()))
+            }
             listed = listed | (regular - MINDROOM_APP_IDS) | {PRIMARY_SCREEN_APP_ID}
         for app_id in sorted(listed):
             if app_id == PRIMARY_SCREEN_APP_ID:
@@ -613,6 +732,7 @@ class MacAccessibilityBackend:
         if app_id == PRIMARY_SCREEN_APP_ID:
             msg = "The primary-screen fallback cannot be launched as an application."
             raise AccessibilityError(msg)
+        launched_or_unhidden = False
         try:
             application = self._running_application(app_id)
         except AccessibilityError:
@@ -625,13 +745,35 @@ class MacAccessibilityBackend:
             except AccessibilityError as exc:
                 msg = "Application launch was requested, but its outcome is unknown; request list_apps before retrying."
                 raise AccessibilityActionOutcomeUnknownError(msg) from exc
+            launched_or_unhidden = True
         is_hidden = getattr(application, "isHidden", None)
         unhide = getattr(application, "unhide", None)
         if callable(is_hidden) and callable(unhide) and bool(is_hidden()):
             unhide()
+            launched_or_unhidden = True
+        if launched_or_unhidden:
+            self._wait_for_accessible_window(application)
         for state_id, stored in list(self._states.items()):
             if stored.public.app_id == app_id:
                 del self._states[state_id]
+
+    def _has_accessible_window(self, app_element: object) -> bool:
+        try:
+            window_element, _ = self._window_element(app_element)
+        except AccessibilityError:
+            return False
+        return self._element_rect(window_element) is not None
+
+    def _wait_for_accessible_window(self, application: _RunningApplication) -> None:
+        is_trusted = getattr(self._services, "AXIsProcessTrusted", None)
+        if not callable(is_trusted) or not is_trusted():
+            return
+        app_element = self._services.AXUIElementCreateApplication(int(application.processIdentifier()))
+        _poll_until(
+            lambda: self._has_accessible_window(app_element),
+            delays=_LAUNCH_WINDOW_BACKOFF_SECONDS,
+            timeout_seconds=_LAUNCH_WINDOW_TIMEOUT_SECONDS,
+        )
 
     def get_app_state(
         self,
@@ -943,8 +1085,16 @@ class MacAccessibilityBackend:
         """Revalidate exact state without activating and return the process/window target."""
         revalidate = self._current_window_state if allow_window_fallback else self._fresh_state
         stored = revalidate(app_id, state_id)
+        if stored.application is None:
+            _require_no_visible_protected_security_app()
         process_id = None if stored.application is None else int(stored.application.processIdentifier())
-        return AccessibilityCapture(stored.public, process_id, window_id=stored.window_id)
+        return AccessibilityCapture(
+            stored.public,
+            process_id,
+            window_id=stored.window_id,
+            allow_xpc_panel=stored.allow_xpc_panel,
+            input_window_id=self._discover_child_window_id(stored),
+        )
 
     def prepare_keyboard(
         self,
@@ -958,6 +1108,7 @@ class MacAccessibilityBackend:
         stored = revalidate(app_id, state_id)
         application = stored.application
         if application is None:
+            _require_no_visible_protected_security_app()
             return KeyboardTarget(_primary_screen_keyboard_guard)
         if stored.window_reference is None:
             msg = "Accessibility target window is missing; request get_app_state again before typing."
@@ -968,6 +1119,7 @@ class MacAccessibilityBackend:
         expected_rect = stored.public.window
         expected_title = stored.raw_window_title
         expected_sheets = _attached_sheet_signature(stored.attached_sheets)
+        input_window_id = self._keyboard_input_window_id(expected_pid, stored)
         input_posted = False
 
         def guard() -> None:
@@ -1018,14 +1170,22 @@ class MacAccessibilityBackend:
             process_id=expected_pid,
             window_id=stored.window_id,
             window=expected_rect,
+            input_window_id=input_window_id,
+            allow_xpc_panel=stored.allow_xpc_panel,
         )
 
     def prepare_capture(self, app_id: str, state_id: str) -> AccessibilityCapture:
         """Revalidate app identity and window geometry without raising the app."""
         current = self._current_capture_state(app_id, state_id)
+        if current.application is None:
+            _require_no_visible_protected_security_app()
         process_id = None if current.application is None else int(current.application.processIdentifier())
-        attached_sheet_rects = (
-            tuple(sheet.rect for sheet in current.attached_sheets if sheet.rect is not None)
+        attached_sheets = (
+            tuple(
+                AttachedSheetCapture(window_id=sheet.window_id, rect=sheet.rect)
+                for sheet in current.attached_sheets
+                if sheet.rect is not None
+            )
             if current.attached_sheets and all(sheet.rect is not None for sheet in current.attached_sheets)
             else ()
         )
@@ -1033,7 +1193,7 @@ class MacAccessibilityBackend:
             current.public,
             process_id,
             window_id=current.window_id,
-            attached_sheet_rects=attached_sheet_rects,
+            attached_sheets=attached_sheets,
             allow_xpc_panel=current.allow_xpc_panel,
         )
 
@@ -1055,28 +1215,60 @@ class MacAccessibilityBackend:
             msg = f"Accessibility element {element_index} is outside the allowed app window."
             raise AccessibilityError(msg)
         process_id = None if current.application is None else int(current.application.processIdentifier())
-        return ElementActionTarget(element, process_id, window_id=current.window_id, window=current.public.window)
+        return ElementActionTarget(
+            element,
+            process_id,
+            window=current.public.window,
+            window_id=current.window_id,
+            input_window_id=macos_skylight.ax_window_id(current.references[current_index]),
+            allow_xpc_panel=current.allow_xpc_panel,
+        )
 
-    def click_element(self, app_id: str, state_id: str, element_index: int) -> ElementActionTarget | None:
-        """Perform AXPress when supported, else return a validated target for safe background center-click."""
+    def _unsupported_ax_action_errors(self) -> set[int]:
+        return {
+            getattr(self._services, "kAXErrorActionUnsupported", -25206),
+            getattr(self._services, "kAXErrorNotImplemented", -25208),
+        }
+
+    def _try_scroll_to_visible(self, reference: object, element: AccessibilityElement) -> AccessibilityElement:
+        error = self._services.AXUIElementPerformAction(reference, "AXScrollToVisible")
+        if error == self._services.kAXErrorSuccess:
+            fresh_bounds = self._element_rect(reference)
+            if fresh_bounds is not None:
+                return replace(element, bounds=fresh_bounds)
+        return element
+
+    def click_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        require_fallback: bool = False,
+    ) -> ElementActionTarget | None:
+        """Perform AXPress when supported, else scroll into view and return a validated center-click target."""
         observed = self._stored_state(app_id, state_id)
         current, current_index = self._current_action_state(app_id, state_id, element_index)
         reference = self._validate_element_index(current, current_index)
         self._require_element_enabled(current, current_index)
         element = current.public.elements[current_index]
         press_action = self._services.kAXPressAction
-        if press_action in element.actions:
+        if not require_fallback and press_action in element.actions:
             error = self._services.AXUIElementPerformAction(reference, press_action)
             if error == self._services.kAXErrorSuccess:
                 return None
-            unsupported_errors = {
-                getattr(self._services, "kAXErrorActionUnsupported", -25206),
-                getattr(self._services, "kAXErrorNotImplemented", -25208),
-            }
-            if error not in unsupported_errors:
+            if error not in self._unsupported_ax_action_errors():
                 msg = f"macOS accessibility action returned error {error}; the outcome is unknown."
                 raise AccessibilityActionOutcomeUnknownError(msg)
-        return self._click_fallback_target(observed, current, current_index, element_index, press_action)
+        return self._click_fallback_target(
+            observed,
+            current,
+            current_index,
+            element_index,
+            press_action,
+            reference=reference,
+            allow_text_roles=require_fallback,
+        )
 
     def _click_fallback_target(
         self,
@@ -1085,6 +1277,9 @@ class MacAccessibilityBackend:
         current_index: int,
         element_index: int,
         press_action: str,
+        *,
+        reference: object,
+        allow_text_roles: bool = False,
     ) -> ElementActionTarget:
         if observed.raw_window_title is not None and current.raw_window_title != observed.raw_window_title:
             self._states.pop(observed.public.state_id, None)
@@ -1098,14 +1293,218 @@ class MacAccessibilityBackend:
         if _is_secure_role(element.role, element.subrole):
             msg = "Secure text fields cannot be clicked through fallback coordinates."
             raise AccessibilityError(msg)
-        if not _is_clickable_fallback_element(element):
+        clickable = _is_clickable_fallback_element(element) or (
+            allow_text_roles and element.role in _TEXT_CLICK_FALLBACK_ROLES
+        )
+        if not clickable:
             msg = f"Accessibility element {element_index} does not advertise action {press_action!r}."
             raise AccessibilityError(msg)
+        needs_scroll = (
+            "AXScrollToVisible" in element.actions
+            or element.bounds is None
+            or not rect_inside(element.bounds, current.public.window)
+        )
+        if needs_scroll:
+            element = self._try_scroll_to_visible(reference, element)
         if element.bounds is None or not rect_inside(element.bounds, current.public.window):
             msg = f"Accessibility element {element_index} has no clickable bounds inside the allowed app window."
             raise AccessibilityError(msg)
         process_id = None if current.application is None else int(current.application.processIdentifier())
-        return ElementActionTarget(element, process_id, window=current.public.window, window_id=current.window_id)
+        return ElementActionTarget(
+            element,
+            process_id,
+            window=current.public.window,
+            window_id=current.window_id,
+            input_window_id=macos_skylight.ax_window_id(reference),
+            allow_xpc_panel=current.allow_xpc_panel,
+        )
+
+    def _native_scroll_target(
+        self,
+        current: _StoredMacState,
+        current_index: int,
+        reference: object,
+        scroll_action: str,
+    ) -> object | None:
+        element = current.public.elements[current_index]
+        if scroll_action in element.actions:
+            return reference
+        for ancestor in reversed(current.identities[current_index].ancestors):
+            if self._copy_attribute(ancestor, self._services.kAXRoleAttribute) != "AXScrollArea":
+                continue
+            ancestor_actions = _public_action_names(self._raw_action_names(ancestor))
+            if scroll_action in ancestor_actions:
+                return ancestor
+        return None
+
+    def scroll_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        direction: str,
+        pages: int,
+    ) -> ElementActionTarget | None:
+        """Try native ``AXScroll*ByPage`` actions before falling back to validated wheel coordinates."""
+        if direction not in DESKTOP_SCROLL_DIRECTIONS:
+            msg = "direction must be up, down, left, or right."
+            raise AccessibilityError(msg)
+        if type(pages) is not int or not 1 <= pages <= 10:
+            msg = "pages must be between 1 and 10."
+            raise AccessibilityError(msg)
+        current, current_index = self._current_action_state(app_id, state_id, element_index)
+        reference = self._validate_element_index(current, current_index)
+        self._require_element_enabled(current, current_index)
+        scroll_action = _AX_SCROLL_PAGE_ACTIONS[direction]
+        native_target = self._native_scroll_target(current, current_index, reference, scroll_action)
+        if native_target is not None:
+            unsupported = self._unsupported_ax_action_errors()
+            for page_index in range(pages):
+                error = self._services.AXUIElementPerformAction(native_target, scroll_action)
+                if error == self._services.kAXErrorSuccess:
+                    continue
+                if page_index == 0 and error in unsupported:
+                    break
+                msg = f"macOS accessibility scroll action returned error {error}; the outcome is unknown."
+                raise AccessibilityActionOutcomeUnknownError(msg)
+            else:
+                return None
+        element = current.public.elements[current_index]
+        if "AXScrollToVisible" in element.actions and (
+            element.bounds is None
+            or not _element_inside_target_bounds(element.bounds, current.public.window, current.attached_sheets)
+        ):
+            element = self._try_scroll_to_visible(reference, element)
+        if element.bounds is not None and not _element_inside_target_bounds(
+            element.bounds,
+            current.public.window,
+            current.attached_sheets,
+        ):
+            msg = f"Accessibility element {element_index} is outside the allowed app window."
+            raise AccessibilityError(msg)
+        process_id = None if current.application is None else int(current.application.processIdentifier())
+        return ElementActionTarget(
+            element,
+            process_id,
+            window=current.public.window,
+            window_id=current.window_id,
+            input_window_id=macos_skylight.ax_window_id(reference),
+            allow_xpc_panel=current.allow_xpc_panel,
+        )
+
+    def scroll_to_visible(self, app_id: str, state_id: str, element_index: int) -> None:
+        """Invoke native ``AXScrollToVisible`` on one validated element."""
+        current, current_index = self._current_action_state(app_id, state_id, element_index)
+        reference = self._validate_element_index(current, current_index)
+        self._require_element_enabled(current, current_index)
+        error = self._services.AXUIElementPerformAction(reference, "AXScrollToVisible")
+        if error == self._services.kAXErrorSuccess:
+            return
+        if error in self._unsupported_ax_action_errors():
+            msg = f"Accessibility element {element_index} does not support AXScrollToVisible."
+            raise AccessibilityError(msg)
+        msg = f"macOS accessibility AXScrollToVisible returned error {error}; the outcome is unknown."
+        raise AccessibilityActionOutcomeUnknownError(msg)
+
+    def _resolve_selection_range(
+        self,
+        reference: object,
+        element_index: int,
+        *,
+        text: str | None,
+        start: int | None,
+        end: int | None,
+    ) -> tuple[int, int]:
+        has_range = start is not None or end is not None
+        if (text is None) == (not has_range):
+            msg = "select_text requires either text or both start and end."
+            raise AccessibilityError(msg)
+        if text is not None:
+            if not text:
+                msg = "select_text text must be a non-empty string."
+                raise AccessibilityError(msg)
+            raw_value = self._copy_attribute(reference, self._services.kAXValueAttribute)
+            if not isinstance(raw_value, str):
+                msg = f"Accessibility element {element_index} has no readable text value."
+                raise AccessibilityError(msg)
+            location = raw_value.find(text)
+            if location < 0:
+                msg = "Requested text was not found in the target element."
+                raise AccessibilityError(msg)
+            utf16_location = len(raw_value[:location].encode("utf-16-le")) // 2
+            utf16_length = len(text.encode("utf-16-le")) // 2
+            return utf16_location, utf16_length
+        return self._resolve_numeric_selection_range(reference, start=start, end=end)
+
+    def _resolve_numeric_selection_range(
+        self,
+        reference: object,
+        *,
+        start: int | None,
+        end: int | None,
+    ) -> tuple[int, int]:
+        if type(start) is not int or type(end) is not int or start < 0 or end < start:
+            msg = "select_text start and end must be non-negative integers with start <= end."
+            raise AccessibilityError(msg)
+        raw_value = self._copy_attribute(reference, self._services.kAXValueAttribute)
+        if isinstance(raw_value, str):
+            if _contains_redacted_sensitive_text(raw_value):
+                msg = "select_text numeric offsets cannot be applied to a field containing redacted sensitive content."
+                raise AccessibilityError(msg)
+            if end > len(raw_value):
+                msg = "select_text range exceeds the target element's text length."
+                raise AccessibilityError(msg)
+            utf16_start = len(raw_value[:start].encode("utf-16-le")) // 2
+            utf16_end = len(raw_value[:end].encode("utf-16-le")) // 2
+            return utf16_start, utf16_end - utf16_start
+        char_count = self._element_text_length(reference)
+        if char_count is not None and end > char_count:
+            msg = "select_text range exceeds the target element's text length."
+            raise AccessibilityError(msg)
+        return start, end - start
+
+    def select_text(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        text: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> None:
+        """Select text inside one nonsecure text element via ``AXSelectedTextRange``."""
+        current, current_index = self._current_action_state(app_id, state_id, element_index)
+        reference = self._validate_element_index(current, current_index)
+        self._require_element_enabled(current, current_index)
+        element = current.public.elements[current_index]
+        if _is_secure_role(element.role, element.subrole):
+            msg = "Secure text fields cannot be read or changed through the desktop bridge."
+            raise AccessibilityError(msg)
+        selected_range_attr = getattr(self._services, "kAXSelectedTextRangeAttribute", "AXSelectedTextRange")
+        if not self._attribute_settable(reference, selected_range_attr):
+            msg = f"Accessibility element {element_index} does not support AXSelectedTextRange selection."
+            raise AccessibilityError(msg)
+        location, length = self._resolve_selection_range(reference, element_index, text=text, start=start, end=end)
+        ax_range = self._create_cf_range_ax_value(location, length)
+        if ax_range is None:
+            msg = "macOS CFRange AXValue creation is unavailable for text selection."
+            raise AccessibilityError(msg)
+        if self._attribute_settable(reference, self._services.kAXFocusedAttribute):
+            self._ensure_window_main_for_focus(current)
+            self._services.AXUIElementSetAttributeValue(reference, self._services.kAXFocusedAttribute, True)
+        error = self._services.AXUIElementSetAttributeValue(reference, selected_range_attr, ax_range)
+        if error != self._services.kAXErrorSuccess:
+            msg = f"macOS accessibility select_text returned error {error}; the outcome is unknown."
+            raise AccessibilityActionOutcomeUnknownError(msg)
+
+    def _element_text_length(self, reference: object) -> int | None:
+        num_chars_attr = getattr(self._services, "kAXNumberOfCharactersAttribute", "AXNumberOfCharacters")
+        num_chars = self._copy_attribute(reference, num_chars_attr)
+        if isinstance(num_chars, int) and not isinstance(num_chars, bool) and num_chars >= 0:
+            return num_chars
+        raw_value = self._copy_attribute(reference, self._services.kAXValueAttribute)
+        return len(raw_value.encode("utf-16-le")) // 2 if isinstance(raw_value, str) else None
 
     def prepare_typing(self, app_id: str, state_id: str, element_index: int) -> KeyboardTarget:
         """Focus one exact nonsecure text field without raising the app and return a per-chunk guard."""
@@ -1131,11 +1530,13 @@ class MacAccessibilityBackend:
             raise AccessibilityWindowChangedError(msg)
         reference = self._focusable_keyboard_target(current, index, typing=typing)
         expected_metadata = current.identities[index].metadata_fingerprint
+        app_reference = self._ensure_window_main_for_focus(current)
         error = self._services.AXUIElementSetAttributeValue(reference, self._services.kAXFocusedAttribute, True)
         if error != self._services.kAXErrorSuccess:
             target_kind = "text-field" if typing else "element"
             msg = f"macOS did not confirm {target_kind} focus; the action outcome is unknown."
             raise AccessibilityActionOutcomeUnknownError(msg)
+        self._wait_for_element_focus(app_reference, reference)
 
         def guard() -> None:
             try:
@@ -1157,12 +1558,208 @@ class MacAccessibilityBackend:
 
         guard()
         process_id = None if current.application is None else int(current.application.processIdentifier())
+        input_window_id = macos_skylight.ax_window_id(reference)
         return KeyboardTarget(
             guard=guard,
             process_id=process_id,
             window_id=current.window_id,
             window=current.public.window,
+            input_window_id=input_window_id,
+            allow_xpc_panel=current.allow_xpc_panel,
         )
+
+    def _ensure_window_main_for_focus(self, current: _StoredMacState) -> object | None:
+        if current.application is None:
+            return None
+        pid = int(current.application.processIdentifier())
+        app_reference = self._services.AXUIElementCreateApplication(pid)
+        window_reference = current.window_reference
+        if window_reference is None:
+            return app_reference
+        focused_window = self._copy_attribute(app_reference, self._services.kAXFocusedWindowAttribute)
+        main_window_attr = getattr(self._services, "kAXMainWindowAttribute", "AXMainWindow")
+        main_window = self._copy_attribute(app_reference, main_window_attr)
+        if window_reference not in (focused_window, main_window):
+            main_attr = getattr(self._services, "kAXMainAttribute", "AXMain")
+            self._services.AXUIElementSetAttributeValue(window_reference, main_attr, True)
+            if current.window_id is not None:
+                macos_skylight.activate_without_raise(pid, current.window_id)
+        return app_reference
+
+    def _wait_for_element_focus(self, app_reference: object | None, reference: object) -> None:
+        if app_reference is None:
+            return
+        _poll_until(
+            lambda: self._copy_attribute(app_reference, self._services.kAXFocusedUIElementAttribute) == reference,
+            delays=_ELEMENT_FOCUS_BACKOFF_SECONDS,
+            timeout_seconds=_ELEMENT_FOCUS_CONFIRM_TIMEOUT_SECONDS,
+        )
+
+    def perform_menu_shortcut(
+        self,
+        app_id: str,
+        state_id: str,
+        keys: Sequence[str],
+        *,
+        target: KeyboardTarget | None = None,
+        is_xpc_panel: bool = False,
+    ) -> bool:
+        """Invoke a matching enabled AXMenuItem for a Command chord without stealing focus."""
+        shortcut = _expected_menu_shortcut(keys)
+        if shortcut is None or app_id == PRIMARY_SCREEN_APP_ID:
+            return False
+        stored = self._stored_state(app_id, state_id)
+        pid = (
+            target.process_id
+            if target is not None and target.process_id is not None
+            else (None if stored.application is None else int(stored.application.processIdentifier()))
+        )
+        if pid is None:
+            return False
+        skip_host_menubar = is_xpc_panel or stored.allow_xpc_panel or (target is not None and target.allow_xpc_panel)
+        if skip_host_menubar:
+            if shortcut != ("A", 0):
+                return False
+            app_reference = self._services.AXUIElementCreateApplication(pid)
+            return self._select_all_focused_text_via_ax(app_reference, target=target)
+        app_reference = self._ensure_window_main_for_focus(stored)
+        if app_reference is None:
+            app_reference = self._services.AXUIElementCreateApplication(pid)
+        if self._press_menu_bar_shortcut(app_reference, shortcut, target=target):
+            return True
+        return shortcut == ("A", 0) and self._select_all_focused_text_via_ax(app_reference, target=target)
+
+    def _press_menu_bar_shortcut(
+        self,
+        app_reference: object,
+        shortcut: tuple[str, int],
+        *,
+        target: KeyboardTarget | None,
+    ) -> bool:
+        menu_bar = self._copy_attribute(app_reference, getattr(self._services, "kAXMenuBarAttribute", "AXMenuBar"))
+        item = self._find_menu_shortcut_item(menu_bar, *shortcut) if menu_bar is not None else None
+        if item is None:
+            return False
+        if target is not None:
+            target()
+        error = self._services.AXUIElementPerformAction(item, self._services.kAXPressAction)
+        if error == self._services.kAXErrorSuccess:
+            return True
+        unsupported_errors = {
+            getattr(self._services, "kAXErrorActionUnsupported", -25206),
+            getattr(self._services, "kAXErrorNotImplemented", -25208),
+        }
+        if error in unsupported_errors:
+            return False
+        msg = f"macOS accessibility menu shortcut returned error {error}; the outcome is unknown."
+        raise AccessibilityActionOutcomeUnknownError(msg)
+
+    def _create_cf_range_ax_value(self, location: int, length: int) -> object | None:
+        ax_value_create = getattr(self._services, "AXValueCreate", None)
+        if not callable(ax_value_create):
+            return None
+        cf_range_type = getattr(self._services, "kAXValueCFRangeType", 4)
+        cf_range_ctor = getattr(self._services, "CFRange", None)
+        if not callable(cf_range_ctor):
+            try:
+                import Quartz  # noqa: PLC0415
+
+                cf_range_ctor = getattr(Quartz, "CFRange", None)
+            except ImportError:
+                cf_range_ctor = None
+        if not callable(cf_range_ctor):
+            return None
+        return ax_value_create(cf_range_type, cf_range_ctor(location, length))
+
+    def _select_all_focused_text_via_ax(
+        self,
+        app_reference: object,
+        *,
+        target: KeyboardTarget | None,
+    ) -> bool:
+        focused = self._copy_attribute(app_reference, self._services.kAXFocusedUIElementAttribute)
+        if focused is None:
+            return False
+        selected_range_attr = getattr(self._services, "kAXSelectedTextRangeAttribute", "AXSelectedTextRange")
+        if not self._attribute_settable(focused, selected_range_attr):
+            return False
+        num_chars_attr = getattr(self._services, "kAXNumberOfCharactersAttribute", "AXNumberOfCharacters")
+        num_chars = self._copy_attribute(focused, num_chars_attr)
+        if isinstance(num_chars, bool) or not isinstance(num_chars, int) or num_chars < 0:
+            return False
+        ax_range = self._create_cf_range_ax_value(0, num_chars)
+        if ax_range is None:
+            return False
+        if target is not None:
+            target()
+        error = self._services.AXUIElementSetAttributeValue(focused, selected_range_attr, ax_range)
+        return error == self._services.kAXErrorSuccess
+
+    def _menu_item_matches_shortcut(self, node: object, expected_char: str, expected_mask: int) -> bool:
+        cmd_char_attr = getattr(self._services, "kAXMenuItemCmdCharAttribute", "AXMenuItemCmdChar")
+        cmd_char = self._copy_attribute(node, cmd_char_attr)
+        if not isinstance(cmd_char, str) or len(cmd_char) != 1 or cmd_char.upper() != expected_char:
+            return False
+        cmd_virtual_key_attr = getattr(self._services, "kAXMenuItemCmdVirtualKeyAttribute", "AXMenuItemCmdVirtualKey")
+        if self._copy_attribute(node, cmd_virtual_key_attr) is not None:
+            return False
+        cmd_modifiers_attr = getattr(self._services, "kAXMenuItemCmdModifiersAttribute", "AXMenuItemCmdModifiers")
+        raw_modifiers = self._copy_attribute(node, cmd_modifiers_attr)
+        if raw_modifiers is None:
+            modifiers_mask = 0
+        elif isinstance(raw_modifiers, bool) or not isinstance(raw_modifiers, int):
+            return False
+        else:
+            modifiers_mask = raw_modifiers
+        return modifiers_mask == expected_mask
+
+    def _ordered_menu_bar_roots(self, menu_bar: object) -> list[object]:
+        top_children = self._copy_attribute(menu_bar, self._services.kAXChildrenAttribute)
+        if not isinstance(top_children, Sequence) or isinstance(top_children, str):
+            return []
+        edit_menus: list[object] = []
+        other_menus: list[object] = []
+        seen: set[object] = {menu_bar}
+        for child in top_children:
+            if child in seen:
+                continue
+            seen.add(child)
+            if self._copy_attribute(child, self._services.kAXTitleAttribute) == "Edit":
+                edit_menus.append(child)
+            else:
+                other_menus.append(child)
+        return [*edit_menus, *other_menus]
+
+    def _find_menu_shortcut_item(
+        self,
+        menu_bar: object,
+        expected_char: str,
+        expected_mask: int,
+    ) -> object | None:
+        roots = self._ordered_menu_bar_roots(menu_bar)
+        seen: set[object] = {menu_bar, *roots}
+        stack: list[tuple[object, int]] = [(root, 1) for root in reversed(roots)]
+        visited = 0
+        while stack and visited < _MAX_MENU_BAR_ITEMS:
+            node, depth = stack.pop()
+            visited += 1
+            role = self._copy_attribute(node, self._services.kAXRoleAttribute)
+            if role in {"AXMenuItem", "AXMenuBarItem"}:
+                enabled = self._copy_attribute(node, self._services.kAXEnabledAttribute)
+                if enabled is not None and not bool(enabled):
+                    continue
+                if role == "AXMenuItem" and self._menu_item_matches_shortcut(node, expected_char, expected_mask):
+                    return node
+            if depth >= _MAX_MENU_BAR_DEPTH:
+                continue
+            children = self._copy_attribute(node, self._services.kAXChildrenAttribute)
+            if not isinstance(children, Sequence) or isinstance(children, str):
+                continue
+            for child in reversed(children):
+                if child not in seen:
+                    seen.add(child)
+                    stack.append((child, depth + 1))
+        return None
 
     def _focusable_keyboard_target(self, stored: _StoredMacState, index: int, *, typing: bool) -> object:
         if typing:
@@ -1217,7 +1814,14 @@ class MacAccessibilityBackend:
             self._copy_attribute(app_reference, self._services.kAXFocusedUIElementAttribute) != reference
             or current.public.window != observed.public.window
             or _attached_sheet_signature(current.attached_sheets) != _attached_sheet_signature(observed.attached_sheets)
-            or replace(previous, index=index, parent_index=target.parent_index, value=target.value) != target
+            or replace(
+                previous,
+                index=index,
+                parent_index=target.parent_index,
+                value=target.value,
+                focused=target.focused,
+            )
+            != target
             or observed.identities[element_index].ancestors != current.identities[index].ancestors
             or current.identities[index].metadata_fingerprint != expected_metadata
         ):
@@ -1326,7 +1930,14 @@ class MacAccessibilityBackend:
             # Enumeration offsets may shift, but the selected object and its ancestry cannot.
             if allow_value_change:
                 same_target = (
-                    replace(previous, index=target.index, parent_index=target.parent_index, value=target.value)
+                    replace(
+                        previous,
+                        index=target.index,
+                        parent_index=target.parent_index,
+                        value=target.value,
+                        focused=target.focused,
+                        placeholder=target.placeholder,
+                    )
                     == target
                 )
                 same_identity = (
@@ -1335,7 +1946,15 @@ class MacAccessibilityBackend:
                     == current.identities[current_index].metadata_fingerprint
                 )
             else:
-                same_target = replace(previous, index=target.index, parent_index=target.parent_index) == target
+                same_target = (
+                    replace(
+                        previous,
+                        index=target.index,
+                        parent_index=target.parent_index,
+                        focused=target.focused,
+                    )
+                    == target
+                )
                 same_identity = observed.identities[element_index] == current.identities[current_index]
             if same_target and same_identity and current.public.window == observed.public.window:
                 return current, current_index
@@ -1474,32 +2093,20 @@ class MacAccessibilityBackend:
             ),
         )
 
-    def _ensure_app_ax_enabled(self, application: _RunningApplication, app_id: str) -> None:
-        """Enable occluded AX trees once per (pid, launch_date) for Chromium/Electron apps."""
-        pid = int(application.processIdentifier())
-        launch_date_getter = getattr(application, "launchDate", None)
-        launch_date = launch_date_getter() if callable(launch_date_getter) else None
-        if pid in self._ax_enabled_pids and self._ax_enabled_pids[pid] == launch_date:
-            return
-        app_element = self._services.AXUIElementCreateApplication(pid)
-        success = self._services.kAXErrorSuccess
-        unsupported = getattr(self._services, "kAXErrorAttributeUnsupported", -25205)
-        error = self._services.AXUIElementSetAttributeValue(app_element, "AXManualAccessibility", True)
-        should_cache = error == success
-        if error == unsupported:
-            if app_id in CHROMIUM_APP_IDS or app_id.startswith("com.electron."):
-                fallback_error = self._services.AXUIElementSetAttributeValue(
-                    app_element,
-                    "AXEnhancedUserInterface",
-                    True,
-                )
-                should_cache = fallback_error in {success, unsupported}
-            else:
-                should_cache = True
-        if should_cache:
-            if len(self._ax_enabled_pids) >= 256:
-                self._ax_enabled_pids.pop(next(iter(self._ax_enabled_pids)))
-            self._ax_enabled_pids[pid] = launch_date
+    def _ensure_app_ax_enabled(
+        self,
+        application: _RunningApplication,
+        app_id: str,
+        *,
+        allow_unlisted_probe: bool = False,
+    ) -> bool:
+        """Enable AX for Chromium/Electron apps (and sparse unlisted apps), tracking flips for teardown."""
+        return self._get_ax_tracker().ensure_enabled(
+            self._services,
+            application,
+            app_id,
+            allow_unlisted_probe=allow_unlisted_probe,
+        )
 
     def _collect_app_state(
         self,
@@ -1521,8 +2128,21 @@ class MacAccessibilityBackend:
             include_windows=include_windows,
             read_title=False,
         )
-        self._ensure_app_ax_enabled(resolved.application, app_id)
-        elements, references, identities, truncated, raw_window_title = self._flatten_tree(resolved.window_element)
+        app_element = self._services.AXUIElementCreateApplication(int(resolved.application.processIdentifier()))
+        self._ensure_app_ax_enabled(resolved.application, app_id, allow_unlisted_probe=False)
+        elements, references, identities, truncated, raw_window_title = self._flatten_tree(
+            resolved.window_element,
+            app_element=app_element,
+        )
+        if (
+            not truncated
+            and sum(1 for el in elements if _is_interactive_element(el)) <= SPARSE_TREE_INTERACTIVE_THRESHOLD
+            and self._ensure_app_ax_enabled(resolved.application, app_id, allow_unlisted_probe=True)
+        ):
+            elements, references, identities, truncated, raw_window_title = self._flatten_tree(
+                resolved.window_element,
+                app_element=app_element,
+            )
         state = AccessibilityState(
             state_id=state_id,
             app_id=app_id,
@@ -1548,9 +2168,110 @@ class MacAccessibilityBackend:
             allow_xpc_panel=resolved.allow_xpc_panel,
         )
 
+    def _build_node_snapshot(
+        self,
+        reference: object,
+        *,
+        depth: int,
+        parent_index: int | None,
+        ancestors: tuple[object, ...],
+        attrs: dict[str, object],
+        raw_actions: list[str] | None,
+        actions: tuple[str, ...],
+        raw_labels: tuple[object, object, object, object],
+        linked_title: str | None,
+        role: str,
+        subrole: str | None,
+        name: str | None,
+        raw_value: object,
+        value: str | float | bool | None,
+        secure: bool,
+        settable: bool | None,
+        index: int,
+    ) -> tuple[AccessibilityElement, _MacElementIdentity]:
+        resolved_settable = (
+            (not secure and self._attribute_settable(reference, self._services.kAXValueAttribute))
+            if settable is None
+            else settable
+        )
+        enabled_value = attrs.get("enabled")
+        enabled = enabled_value if isinstance(enabled_value, bool) else None
+        rect_coords = rect_coords_from_ax_values(self._services, attrs.get("position"), attrs.get("size"))
+        bounds = DesktopRect(*rect_coords) if rect_coords is not None else None
+        placeholder = None if secure else _bounded_text(attrs.get("placeholder"))
+        element = AccessibilityElement(
+            index=index,
+            depth=depth,
+            parent_index=parent_index,
+            role=role,
+            subrole=subrole,
+            name=name,
+            value=value,
+            enabled=enabled,
+            settable=resolved_settable,
+            bounds=bounds,
+            actions=actions,
+            description=_bounded_text(raw_labels[1]),
+            focused=attrs.get("focused") is True,
+            selected=attrs.get("selected") is True,
+            busy=attrs.get("busy") is True,
+            placeholder=placeholder,
+        )
+        identity = _MacElementIdentity(
+            ancestors,
+            self._element_content_fingerprint(
+                reference,
+                raw_value,
+                raw_labels=raw_labels,
+                raw_actions=raw_actions,
+                linked_title=linked_title,
+            ),
+            self._element_content_fingerprint(
+                reference,
+                None,
+                raw_labels=raw_labels,
+                raw_actions=raw_actions,
+                linked_title=linked_title,
+            ),
+        )
+        return element, identity
+
+    def _read_node_metadata(
+        self,
+        reference: object,
+    ) -> tuple[
+        dict[str, object],
+        str,
+        str | None,
+        list[str] | None,
+        tuple[str, ...],
+        tuple[object, object, object, object],
+        str | None,
+        str | None,
+        bool,
+        object,
+        str | float | bool | None,
+    ]:
+        attrs = read_element_attributes(self._services, reference)
+        role = _bounded_text(attrs.get("role")) or "AXUnknown"
+        subrole = _bounded_text(attrs.get("subrole"))
+        raw_actions = self._raw_action_names(reference)
+        actions = _public_action_names(raw_actions)
+        raw_labels = (attrs.get("title"), attrs.get("description"), attrs.get("help"), attrs.get("identifier"))
+        linked_title: str | None = None
+        if _bounded_text(raw_labels[0]) is None and _bounded_text(raw_labels[1]) is None:
+            linked_title = resolve_title_ui_element_text(self._services, reference, attrs.get("title_ui_element"))
+        name = _bounded_text(linked_title) if linked_title is not None else _first_bounded_text(raw_labels)
+        secure = _is_secure_role(role, subrole)
+        raw_value = None if secure else attrs.get("value")
+        value = _bounded_value(raw_value)
+        return attrs, role, subrole, raw_actions, actions, raw_labels, linked_title, name, secure, raw_value, value
+
     def _flatten_tree(
         self,
         root: object,
+        *,
+        app_element: object | None = None,
     ) -> tuple[
         tuple[AccessibilityElement, ...],
         tuple[object, ...],
@@ -1571,17 +2292,41 @@ class MacAccessibilityBackend:
             from_sheet = bool(sheet_queue)
             reference, depth, raw_depth, parent_index, ancestors = (sheet_queue if from_sheet else queue).popleft()
             visited += 1
-            role = _bounded_text(self._copy_attribute(reference, self._services.kAXRoleAttribute)) or "AXUnknown"
-            subrole = _bounded_text(self._copy_attribute(reference, self._services.kAXSubroleAttribute))
-            raw_actions = self._raw_action_names(reference)
-            actions = _public_action_names(raw_actions)
-            raw_labels = self._raw_labels(reference)
+            (
+                attrs,
+                role,
+                subrole,
+                raw_actions,
+                actions,
+                raw_labels,
+                linked_title,
+                name,
+                secure,
+                raw_value,
+                value,
+            ) = self._read_node_metadata(reference)
             if raw_depth == 0:
                 root_title = _stripped_title(raw_labels[0])
-            name = _first_bounded_text(raw_labels)
-            secure = _is_secure_role(role, subrole)
-            raw_value = None if secure else self._copy_attribute(reference, self._services.kAXValueAttribute)
-            value = _bounded_value(raw_value)
+            children = self._children(reference, role=role)
+            if (
+                role == "AXStaticText"
+                and parent_index is not None
+                and elements[parent_index].role in FLATTENABLE_ANCESTOR_ROLES
+                and not _has_interactive_action(actions)
+                and attrs.get("focused") is not True
+                and not secure
+                and not children
+                and not self._attribute_settable(reference, self._services.kAXValueAttribute)
+            ):
+                child_text = _first_bounded_text((value, name))
+                merged = merge_flattened_static_text(
+                    elements[parent_index].name,
+                    child_text,
+                    max_length=_MAX_TEXT_LENGTH,
+                )
+                if merged != elements[parent_index].name:
+                    elements[parent_index] = replace(elements[parent_index], name=merged)
+                continue
             include, settable = self._element_inclusion(
                 reference,
                 depth=depth,
@@ -1590,6 +2335,10 @@ class MacAccessibilityBackend:
                 value=value,
                 actions=actions,
                 secure=secure,
+                focused=attrs.get("focused") is True,
+                selected=attrs.get("selected") is True,
+                busy=attrs.get("busy") is True,
+                placeholder=None if secure else _bounded_text(attrs.get("placeholder")),
             )
             current_parent = parent_index
             if include:
@@ -1597,58 +2346,154 @@ class MacAccessibilityBackend:
                     truncated = True
                     break
                 index = len(elements)
-                if settable is None:
-                    settable = not secure and self._attribute_settable(reference, self._services.kAXValueAttribute)
-                enabled_value = self._copy_attribute(reference, self._services.kAXEnabledAttribute)
-                enabled = enabled_value if isinstance(enabled_value, bool) else None
-                elements.append(
-                    AccessibilityElement(
-                        index=index,
-                        depth=depth,
-                        parent_index=parent_index,
-                        role=role,
-                        subrole=subrole,
-                        name=name,
-                        value=value,
-                        enabled=enabled,
-                        settable=settable,
-                        bounds=self._element_rect(reference),
-                        actions=actions,
-                        description=_bounded_text(raw_labels[1]),
-                    ),
+                element, identity = self._build_node_snapshot(
+                    reference,
+                    depth=depth,
+                    parent_index=parent_index,
+                    ancestors=ancestors,
+                    attrs=attrs,
+                    raw_actions=raw_actions,
+                    actions=actions,
+                    raw_labels=raw_labels,
+                    linked_title=linked_title,
+                    role=role,
+                    subrole=subrole,
+                    name=name,
+                    raw_value=raw_value,
+                    value=value,
+                    secure=secure,
+                    settable=settable,
+                    index=index,
                 )
+                elements.append(element)
                 references.append(reference)
-                identities.append(
-                    _MacElementIdentity(
-                        ancestors,
-                        self._element_content_fingerprint(
-                            reference,
-                            raw_value,
-                            raw_labels=raw_labels,
-                            raw_actions=raw_actions,
-                        ),
-                        self._element_content_fingerprint(
-                            reference,
-                            None,
-                            raw_labels=raw_labels,
-                            raw_actions=raw_actions,
-                        ),
-                    ),
-                )
+                identities.append(identity)
                 current_parent = index
             truncated |= _enqueue_level(
                 sheet_queue,
                 queue,
                 seen,
                 self._attached_sheets(reference) if role in _SHEET_HOST_ROLES else (),
-                self._children(reference, role=role),
+                children,
                 (depth + 1 if include else depth, raw_depth + 1, current_parent, (*ancestors, reference)),
                 _MAX_VISITED_ELEMENTS - visited,
                 from_sheet=from_sheet,
             )
         if sheet_queue or queue or visited >= _MAX_VISITED_ELEMENTS:
             truncated = True
+        if truncated and app_element is not None and elements:
+            elements, references, identities = self._preserve_focus_tree(
+                app_element,
+                root,
+                elements,
+                references,
+                identities,
+            )
         return tuple(elements), tuple(references), tuple(identities), truncated, root_title
+
+    def _preserve_focus_tree(
+        self,
+        app_element: object,
+        root: object,
+        elements: list[AccessibilityElement],
+        references: list[object],
+        identities: list[_MacElementIdentity],
+    ) -> tuple[list[AccessibilityElement], list[object], list[_MacElementIdentity]]:
+        chain_result = collect_focus_ancestor_chain(
+            self._services,
+            app_element,
+            root,
+            set(references),
+            max_depth=_MAX_RAW_ACCESSIBILITY_DEPTH,
+        )
+        if chain_result is None:
+            return elements, references, identities
+        anchor_ref, missing_chain = chain_result
+        try:
+            anchor_index = references.index(anchor_ref)
+        except ValueError:
+            return elements, references, identities
+
+        pending_nodes: list[tuple[object, tuple[object, ...], int, tuple[Any, ...], bool | None]] = []
+        running_ancestors = (*identities[anchor_index].ancestors, anchor_ref)
+        current_depth = elements[anchor_index].depth + 1
+        for position, ref in enumerate(missing_chain):
+            is_leaf = position == len(missing_chain) - 1
+            meta = self._read_node_metadata(ref)
+            attrs, role, _, _, actions, _, _, name, secure, _, value = meta
+            if is_leaf:
+                include, settable = True, None
+            else:
+                include, settable = self._element_inclusion(
+                    ref,
+                    depth=current_depth,
+                    role=role,
+                    name=name,
+                    value=value,
+                    actions=actions,
+                    secure=secure,
+                    focused=attrs.get("focused") is True,
+                    selected=attrs.get("selected") is True,
+                    busy=attrs.get("busy") is True,
+                    placeholder=None if secure else _bounded_text(attrs.get("placeholder")),
+                )
+            if include:
+                pending_nodes.append((ref, running_ancestors, current_depth, meta, settable))
+                current_depth += 1
+            running_ancestors = (*running_ancestors, ref)
+
+        if not pending_nodes:
+            return elements, references, identities
+
+        elements, references, identities, parent_index = evict_tail_for_focus_path(
+            elements,
+            references,
+            identities,
+            parent_of=lambda el: el.parent_index,
+            reindex=lambda el, new_index, new_parent: replace(el, index=new_index, parent_index=new_parent),
+            anchor_index=anchor_index,
+            needed_slots=len(pending_nodes),
+            max_elements=MAX_ACCESSIBILITY_ELEMENTS,
+        )
+        for ref, node_ancestors, node_depth, meta, settable in pending_nodes:
+            (
+                attrs,
+                role,
+                subrole,
+                raw_actions,
+                actions,
+                raw_labels,
+                linked_title,
+                name,
+                secure,
+                raw_value,
+                value,
+            ) = meta
+            index = len(elements)
+            element, identity = self._build_node_snapshot(
+                ref,
+                depth=node_depth,
+                parent_index=parent_index,
+                ancestors=node_ancestors,
+                attrs=attrs,
+                raw_actions=raw_actions,
+                actions=actions,
+                raw_labels=raw_labels,
+                linked_title=linked_title,
+                role=role,
+                subrole=subrole,
+                name=name,
+                raw_value=raw_value,
+                value=value,
+                secure=secure,
+                settable=settable,
+                index=index,
+            )
+            elements.append(element)
+            references.append(ref)
+            identities.append(identity)
+            parent_index = index
+        return elements, references, identities
 
     def _element_inclusion(
         self,
@@ -1660,6 +2505,10 @@ class MacAccessibilityBackend:
         value: object,
         actions: tuple[str, ...],
         secure: bool,
+        focused: bool = False,
+        selected: bool = False,
+        busy: bool = False,
+        placeholder: str | None = None,
     ) -> tuple[bool, bool | None]:
         has_value = value is not None and (not isinstance(value, str) or bool(value.strip()))
         include = (
@@ -1667,6 +2516,10 @@ class MacAccessibilityBackend:
             or role not in _CONTAINER_ROLES
             or name is not None
             or has_value
+            or focused
+            or selected
+            or busy
+            or placeholder is not None
             or any(action not in _PRESENTATION_ONLY_ACTIONS for action in actions)
         )
         if not include and role == "AXCell" and not secure:
@@ -1681,6 +2534,7 @@ class MacAccessibilityBackend:
         *,
         raw_labels: tuple[object, object, object, object] | None = None,
         raw_actions: list[str] | None | _UnsetType = _UNSET,
+        linked_title: str | None = None,
     ) -> str:
         # Hash full local text: truncation of the public tree must not hide a changed target.
         labels = self._raw_labels(reference) if raw_labels is None else raw_labels
@@ -1690,6 +2544,8 @@ class MacAccessibilityBackend:
             content.append(json.dumps(sorted(fetched_actions)))
         else:
             content.append(None)
+        if linked_title is not None:
+            content.append(linked_title)
         scalars = [value if isinstance(value, str) else _bounded_value(value) for value in content]
         return hashlib.sha256(json.dumps(scalars, ensure_ascii=True).encode()).hexdigest()
 
@@ -1812,10 +2668,21 @@ class MacAccessibilityBackend:
 
     def _attached_sheets(self, reference: object) -> tuple[object, ...]:
         sheets_attr = getattr(self._services, "kAXSheetsAttribute", "AXSheets")
-        sheets = self._copy_attribute(reference, sheets_attr)
-        if not isinstance(sheets, Sequence) or isinstance(sheets, str):
-            return ()
-        return tuple(sheets)
+        raw_sheets = self._copy_attribute(reference, sheets_attr)
+        discovered: list[object] = []
+        seen: set[object] = set()
+        if isinstance(raw_sheets, Sequence) and not isinstance(raw_sheets, str):
+            for sheet in raw_sheets:
+                if sheet not in seen:
+                    seen.add(sheet)
+                    discovered.append(sheet)
+        raw_children = self._copy_attribute(reference, self._services.kAXChildrenAttribute)
+        if isinstance(raw_children, Sequence) and not isinstance(raw_children, str):
+            for child in raw_children:
+                if child not in seen and self._copy_attribute(child, self._services.kAXRoleAttribute) == "AXSheet":
+                    seen.add(child)
+                    discovered.append(child)
+        return tuple(discovered)
 
     def _attached_sheet_info(self, window_element: object) -> tuple[_AttachedSheet, ...]:
         return tuple(
@@ -1839,6 +2706,57 @@ class MacAccessibilityBackend:
             return None
         return pid
 
+    def _keyboard_input_window_id(self, expected_pid: int, stored: _StoredMacState) -> int | None:
+        """Resolve the target window's own focused or embedded child window ID without leaking sibling host windows."""
+        app_element = self._services.AXUIElementCreateApplication(expected_pid)
+        focused = self._copy_attribute(app_element, self._services.kAXFocusedUIElementAttribute)
+        if focused is not None:
+            focused_window = self._copy_attribute(focused, getattr(self._services, "kAXWindowAttribute", "AXWindow"))
+            in_attached_sheet = focused_window is not None and any(
+                sheet.element == focused_window for sheet in stored.attached_sheets
+            )
+            if (
+                focused_window == stored.window_reference
+                or in_attached_sheet
+                or (focused_window is None and stored.allow_xpc_panel)
+            ):
+                input_window_id = macos_skylight.ax_window_id(focused)
+                if input_window_id is not None:
+                    return input_window_id
+        return self._discover_child_window_id(stored)
+
+    def _child_window_candidates(self, stored: _StoredMacState) -> list[tuple[object, DesktopRect | None]]:
+        if len(stored.references) > 1:
+            return [(ref, el.bounds) for ref, el in zip(stored.references[1:], stored.public.elements[1:])]
+        if stored.window_reference is None:
+            return []
+        raw_children = self._copy_attribute(stored.window_reference, self._services.kAXChildrenAttribute)
+        if not isinstance(raw_children, Sequence) or isinstance(raw_children, str):
+            return []
+        return [(child, self._element_rect(child)) for child in raw_children]
+
+    def _discover_child_window_id(self, stored: _StoredMacState) -> int | None:
+        """Discover and cache one unique embedded child window ID strictly from an XPC-eligible panel's AX tree."""
+        base_window_id = stored.window_id
+        if not stored.allow_xpc_panel or base_window_id is None or stored.attached_sheets:
+            return None
+        cached = self._states.get(stored.public.state_id)
+        cache_state = cached if cached is not None and cached.window_id == base_window_id else stored
+        if not isinstance(cache_state.child_window_id, _UnsetType):
+            return cache_state.child_window_id
+        child_window_ids: set[int] = set()
+        for reference, bounds in self._child_window_candidates(stored):
+            if bounds is not None and not rect_inside(bounds, stored.public.window):
+                continue
+            wid = macos_skylight.ax_window_id(reference)
+            if wid is not None and wid != base_window_id:
+                child_window_ids.add(wid)
+                if len(child_window_ids) > 1:
+                    break
+        result = next(iter(child_window_ids)) if len(child_window_ids) == 1 else None
+        cache_state.child_window_id = result
+        return result
+
     def _allow_xpc_panel(
         self,
         window_element: object,
@@ -1849,7 +2767,7 @@ class MacAccessibilityBackend:
     ) -> bool:
         if window_id is None:
             return False
-        if has_attached_sheet:
+        if has_attached_sheet or self._copy_attribute(window_element, self._services.kAXRoleAttribute) == "AXSheet":
             return True
         element_pid = self._element_pid(window_element)
         return element_pid is not None and element_pid != app_pid
@@ -2049,6 +2967,7 @@ class ScreenshotOnlyAccessibilityBackend:
     def prepare_capture(self, app_id: str, state_id: str) -> AccessibilityCapture:
         """Validate that capture still targets the latest screen geometry."""
         self._require_primary(app_id)
+        _require_no_visible_protected_security_app()
         if self._state is None or self._state.state_id != state_id:
             msg = "Desktop state is stale; request get_app_state again before acting."
             raise AccessibilityError(msg)
@@ -2070,10 +2989,53 @@ class ScreenshotOnlyAccessibilityBackend:
         msg = f"Accessibility elements are unavailable; element index {element_index} cannot be used."
         raise AccessibilityError(msg)
 
-    def click_element(self, app_id: str, state_id: str, element_index: int) -> ElementActionTarget | None:
+    def reset_ax_enablements(self) -> int:
+        """No-op teardown cleanup for screenshot-only backends."""
+        return 0
+
+    def click_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        require_fallback: bool = False,
+    ) -> ElementActionTarget | None:
         """Reject semantic clicking on a screenshot-only backend."""
+        del require_fallback
         self.element_for_action(app_id, state_id, element_index)
         return None
+
+    def scroll_element(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        direction: str,
+        pages: int,
+    ) -> ElementActionTarget | None:
+        """Reject semantic scrolling on a screenshot-only backend."""
+        del direction, pages
+        self.element_for_action(app_id, state_id, element_index)
+        return None
+
+    def scroll_to_visible(self, app_id: str, state_id: str, element_index: int) -> None:
+        """Reject AXScrollToVisible on a screenshot-only backend."""
+        self.element_for_action(app_id, state_id, element_index)
+
+    def select_text(
+        self,
+        app_id: str,
+        state_id: str,
+        element_index: int,
+        *,
+        text: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> None:
+        """Reject text selection on a screenshot-only backend."""
+        del text, start, end
+        self.element_for_action(app_id, state_id, element_index)
 
     def prepare_typing(self, app_id: str, state_id: str, element_index: int) -> KeyboardTarget:  # noqa: ARG002
         """Reject element typing when the platform cannot verify exact AX focus."""
@@ -2086,6 +3048,19 @@ class ScreenshotOnlyAccessibilityBackend:
         self._require_primary(app_id)
         msg = "Element-targeted keypress requires macOS accessibility."
         raise AccessibilityError(msg)
+
+    def perform_menu_shortcut(
+        self,
+        app_id: str,
+        state_id: str,
+        keys: Sequence[str],
+        *,
+        target: KeyboardTarget | None = None,
+        is_xpc_panel: bool = False,
+    ) -> bool:
+        """Report no native menu bar shortcut on screenshot-only backends."""
+        del app_id, state_id, keys, target, is_xpc_panel
+        return False
 
     def set_value(self, app_id: str, state_id: str, element_index: int, value: str) -> None:
         """Reject semantic value changes on a screenshot-only backend."""
@@ -2106,8 +3081,14 @@ class ScreenshotOnlyAccessibilityBackend:
             raise AccessibilityError(msg)
 
 
+def _require_no_visible_protected_security_app() -> None:
+    if (blocked := os_safety.find_visible_protected_security_app()) is not None:
+        raise AccessibilityError(protected_security_app_error(blocked, via_primary_screen=True))
+
+
 def _primary_screen_keyboard_guard() -> None:
-    """Accept any focused app: the primary-screen target already covers the whole screen."""
+    """Fail closed before any primary-screen keyboard input if a protected security app is visible."""
+    _require_no_visible_protected_security_app()
 
 
 def _application_name(application: _RunningApplication, app_id: str) -> str:
@@ -2206,6 +3187,8 @@ def _element_matches_query(element: AccessibilityElement, query_lower: str) -> b
         candidates.append(element.name)
     if element.description is not None:
         candidates.append(element.description)
+    if element.placeholder is not None:
+        candidates.append(element.placeholder)
     if element.value is not None:
         candidates.append(str(element.value))
     return any(query_lower in candidate.lower() for candidate in candidates)
@@ -2337,6 +3320,10 @@ def _element_signature(element: AccessibilityElement) -> dict[str, object]:
             else None
         ),
         "actions": element.actions,
+        "focused": element.focused,
+        "selected": element.selected,
+        "busy": element.busy,
+        "placeholder": None if _passive_volatile_element(element) else element.placeholder,
     }
 
 
@@ -2482,6 +3469,15 @@ def _bounded_value(value: object) -> str | int | float | bool | None:
     return None
 
 
+def _contains_redacted_sensitive_text(raw_value: str) -> bool:
+    if os_safety.redact_sensitive_text(raw_value) != raw_value:
+        return True
+    if len(raw_value) <= _MAX_TEXT_LENGTH:
+        return False
+    bounded_value = raw_value[:_MAX_TEXT_LENGTH]
+    return os_safety.redact_sensitive_text(bounded_value) != bounded_value
+
+
 def _is_secure_role(role: str, subrole: str | None) -> bool:
     return role == "AXSecureTextField" or subrole == "AXSecureTextField"
 
@@ -2540,12 +3536,41 @@ def _unique_window_candidates(raw_windows: object, focused: object | None) -> li
     return candidates
 
 
+def _poll_until(
+    predicate: Callable[[], bool],
+    *,
+    delays: tuple[float, ...],
+    timeout_seconds: float,
+) -> bool:
+    if predicate():
+        return True
+    backoff = BoundedBackoff(delays=delays, budget_seconds=timeout_seconds, deadline=time.monotonic() + timeout_seconds)
+    while (delay := backoff.next_delay(time.monotonic())) is not None:
+        time.sleep(delay)
+        if predicate():
+            return True
+    return False
+
+
+def _expected_menu_shortcut(keys: Sequence[str]) -> tuple[str, int] | None:
+    if len(keys) < 2 or "command" not in keys[:-1]:
+        return None
+    key = keys[-1]
+    if len(key) != 1 or not key.isalpha():
+        return None
+    modifiers = set(keys[:-1])
+    if not modifiers <= {"command", "shift"}:
+        return None
+    return key.upper(), 1 if "shift" in modifiers else 0
+
+
 __all__ = [
     "CHROMIUM_APP_IDS",
     "MAX_ACCESSIBILITY_ELEMENTS",
     "MAX_RETAINED_STATES",
     "PRIMARY_SCREEN_APP_ID",
     "STATE_TTL_SECONDS",
+    "AXEnablementTracker",
     "AccessibilityActionOutcomeUnknownError",
     "AccessibilityBackend",
     "AccessibilityCapture",
@@ -2554,6 +3579,7 @@ __all__ = [
     "AccessibilityState",
     "AccessibilityStateDiff",
     "AccessibilityWindowChangedError",
+    "AttachedSheetCapture",
     "BoundedBackoff",
     "DesktopApp",
     "DesktopRect",

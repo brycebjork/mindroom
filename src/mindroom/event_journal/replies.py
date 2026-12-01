@@ -558,6 +558,11 @@ def drop_replays(
     return tuple(ended)
 
 
+def has_open_delivery(transaction: Transaction, entity_name: str, reply_id: str, delivery_id: str) -> bool:
+    """Return whether a delivery still belongs to an open, unstopped reply of an entity."""
+    return reply_messages.has_open_delivery(transaction, entity_name, reply_id, delivery_id)
+
+
 def end_entity_replies(transaction: Transaction, ends: Callable[[str], bool], *, now_ns: int) -> int:
     """End the open replies and settle the runtime sources of entities with no bot any more; nothing goes to Matrix."""
     journal.settle_runtime_sources_of(transaction, ends)
@@ -632,13 +637,17 @@ class ReplyCreation:
 
 @dataclass(frozen=True, slots=True)
 class PreparedReplyRow:
-    """One reply row's wire payload, prepared after the reply's earlier rows resolved."""
+    """The content to enqueue for one reply row, before its target is decided."""
 
-    payload: Mapping[str, object]
+    payload: Mapping[str, object] | None = None
+    response_intent: Mapping[str, object] | None = None
     result: Mapping[str, object] | None = None
-    permanent_failure_reason: str | None = None
-    # The body an edit carries when the reply's create binds its target only after this row is prepared.
-    new_text: str | None = None
+
+    def __post_init__(self) -> None:
+        """A prepared reply row carries either wire content or a response to materialize."""
+        if (self.payload is None) == (self.response_intent is None):
+            msg = "A prepared reply row requires exactly one of payload or response_intent"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, slots=True)

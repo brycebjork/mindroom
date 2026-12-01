@@ -69,7 +69,7 @@ async def _finish_staged_result(staging: StagedConsumptions, result: object) -> 
         return result
     finalized = finalize_tool_output_file(output_request, result)
     saved = finalized.saved_output if isinstance(finalized, ToolOutcome) else saved_output_envelope(finalized)
-    output_errored = (output_request.path is not None or finalized is not result) and saved is None
+    output_errored = finalized is not result and saved is None
     await (staging.release() if output_errored else staging.commit())
     return ToolOutputFileHandled(finalized)
 
@@ -206,7 +206,8 @@ class JobTools(Toolkit):
             job_id: Job ID (or a unique prefix of at least 8 hex characters), required for wait and cancel.
             limit: Maximum number of jobs to list, from 1 to 100; active jobs first.
             offset: Number of accessible jobs to skip, at least zero.
-            wait_timeout: Seconds to wait; null waits until completion or a newer message, zero returns immediately.
+            wait_timeout: Seconds to wait; omit `wait_timeout` (null) to wait until completion instead of polling.
+                MindRoom wakes you on a newer user message or a new blocker from that job. Use 0 to check immediately.
 
         Returns:
             Scoped job summaries, the original result, or an error message.

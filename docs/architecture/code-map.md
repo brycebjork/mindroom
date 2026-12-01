@@ -136,6 +136,7 @@ Matrix sync callback
 | `reply_turn/enrichment.py` | Request enrichment for one reply turn: Matrix targeting context, silent-schedule guidance, timestamped model context, and the account of an interrupted attempt |
 | `reply_turn/locked_turn.py` | `LockedTurns`: the settlement every locked reply turn shares (its ending, span exit, and lifecycle finalization), its effects and identity, and `ReplyTurnDeps`, which the response runner and the approval runner both settle through |
 | `reply_turn/request.py` | `ResponseRequest`, the values one reply turn runs with, and the helpers every owner of its locked lifecycle shares (correlation, typing, reply authorization) |
+| `reply_turn/workflow.py` | Attends the saved workflow that produces a reply, preserves its no-model conversation record, and uses ordinary final delivery |
 | `response_turn.py` | The streaming response-turn driver behind agent and team turns and the collector blocking callers read it with (attempt loop, model-switch continuation, empty-run retry, the turn record and its interrupted row), `ResponseTurnContext` with a turn's inputs, and the run metadata and request-log context a turn binds around its model requests and stream pulls |
 | `loop_hooks.py` | The hooks every run or resume installs on the agent loop, composed once in the order the turn applies them; `agent_loop_hooks` and `leader_loop_hooks` name what an agent's and a team leader's run differ by, and `HookTurn` holds what every run takes from its turn |
 | `run_storage.py` | Where an agent or team run stores (`RunStorage`, taken from a scope context or bound to a turn), the terminal record it hands over and the error when it hands none, and the persist callback that keeps and stores it |
@@ -179,6 +180,8 @@ Matrix sync callback
 | `approval/continuation_rules.py` | Pure rules for what a paused reply does next: `next_step` over its continuation's state, lease or claim holder, failure kind, claim outcome, and final answer, for each trigger (dispatch, a resume's end, an unavailable owner, a minimal-mode exit) |
 | `approval/continuation_runner.py` | `ApprovalContinuationRunner`: a reply's approval lifecycle that `ResponseRunner` hands paused turns to: pausing for approval, resuming the approved run in its reply, minimal-mode CLI waits, and running the steps `continuation_rules` decides, including failure settlement; it settles through `reply_turn/locked_turn.py` and knows nothing of the response runner |
 | `approval/manager.py` | Matrix-backed tool approval runtime state: card publication, clicks, deadlines, and recovery over typed card reads |
+| `approval/hook_events.py` | `approval:requested` and `approval:decided` emission from the card store's shown and decided signals, one at a time in commit order |
+| `approval/plugin_decisions.py` | `decide_tool_approval`: a plugin's decision for an approval's own requester, through the same path as their answer on the card |
 | `approval/auto_approve_windows.py` | Durable per-conversation `!auto_approve` windows that approve one requester's gated calls without cards |
 | `oauth/credential_binding.py` | Canonical OAuth provider and worker-target bindings for browser workflows |
 | `oauth/credential_lifecycle.py` | Single transaction owner for scoped OAuth load, refresh, callback publication, invalidation, and reset state |
@@ -254,7 +257,7 @@ Matrix sync callback
 | `orchestration/server_state.py` | Each entity's runtime origin, worker computer, and role, published per room as state so MindRoom Chat finds its server and shows what the entity does |
 | `orchestration/services.py` | `RuntimeService`, the sync-and-stop shape of the long-running services that follow the active config |
 | `orchestration/call_transcripts_runtime.py` | The call transcript service in the runtime: the steward it reads each room through and the poster it posts through, the loop that checks calls every 15 seconds (while call transcripts are off, only holding calls to the one-day limit), the service the API routes reach, and the agent call in a room, read through the agent answering calls there |
-| `orchestration/idle_compaction_runtime.py` | Supervised idle-compaction sweep: scope and cursor discovery, foreground guards, and optimistic commit admission |
+| `orchestration/idle_compaction_runtime.py` | In-memory idle-compaction queue fed by finished Matrix turns, warm-frame lookup, foreground guards, and optimistic commit admission |
 | `orchestration/tool_job_runtime.py` | Managed job lifecycle: recovery, revocation, published jobs state, follow-ups, and retention |
 | `orchestration/script_runtime.py` | Background script lifecycle: startup recovery of preserved runs, reload revocation, maintenance passes, the published worker lease, and when script tools are served |
 | `orchestration/workflow_runtime.py` | Builds the workflow store and engine on the script runtime, ties the engine's life to the orchestrator's, and follows each script-runtime pass by settling runs whose attempts ended, resuming interrupted ones with their owner's live context, and pruning runs past the script retention |
@@ -489,8 +492,9 @@ Matrix sync callback
 | `llm/prompt_cache.py` | Decide when a cache is safe to reuse or its prefix safe to change, independently of reported token usage |
 | `history/request_size.py` | The one sizing rule of every model request: the latest answer's reported size when the request extends that answer's request, else the route's estimate; and the frame a reply's requests hold around its history |
 | `history/runtime.py` | Prepares a scope's history before a reply (replay plan and compaction check), runs live manual compaction, and coordinates compaction lifecycle reporting |
-| `history/idle_compaction.py` | Cache-aware quietness, spend and gain checks, and portable compaction of a loaded idle conversation |
+| `history/idle_compaction.py` | Cache-aware quietness, replay threshold and gain checks, and compaction only through a warm fork of the conversation's model |
 | `history/compaction.py` | Scoped compaction persistence, hook emission, and lifecycle orchestration for stored scopes and running turns |
+| `history/native_checkpoint.py` | On-demand provider compaction of a persisted prefix and guarded attachment of the result to its final answer |
 | `history/summarizer.py` | Pure compaction summarization engine: summary model loading, cache-warm fork attempt, lazy native-checkpoint scan, and XML chunking |
 | `token_counting/families.py` | The local token counter of each model: its own tiktoken encoding on routes serving OpenAI's models, else o200k_base scaled by a per-family margin; loads o200k_base in the background |
 | `token_counting/counts.py` | Every token count, from the route's local estimate, with a stand-in while the vocabulary loads, and verified text fitting |
@@ -526,6 +530,9 @@ Matrix sync callback
 | `credentials/policy.py` | Each credential service's placement per worker scope, and whether workers may receive it by grant or lease |
 | `credentials/environment.py` | Credentials the environment declares (provider keys, bootstrap values, seeds), read by the primary under its saved ones |
 | `matrix/` | Matrix protocol integration (client, users, rooms, presence, provisioning, message formatting) |
+| `matrix/room_history_reads.py` | Bounded Matrix history scans for delivery recovery; re-exports the room thread readers |
+| `matrix/room_thread_pages.py` | Wire-preserving Matrix page reads and classification of reply-less roots |
+| `matrix/room_thread_reads.py` | Bounded thread-root enumeration, merged pagination, and recent replies |
 | `matrix/room_thread_mode.py` | The effective room thread-mode state a room's steward publishes for client view selection |
 | `matrix/room_accounts.py` | The room state a room's steward publishes listing the joined MindRoom accounts, so clients recognize agents by any user name |
 | `matrix/state.py` | `matrix_state.yaml` accounts, rooms, space, and server emoji room, changed only through `update_matrix_state` |
@@ -660,7 +667,8 @@ Matrix sync callback
 | `desktop/shell.py` | Runs locally approved desktop shell commands through MindRoom's shell engine |
 | `desktop/login_environment.py` | Captures the account's login-shell environment once for locally approved desktop commands |
 | `desktop/shell_prompt.py` | Local terminal approval for shell commands requested through a terminal-owned Desktop bridge |
-| `desktop/observations.py` | Bounds observation references by requester, agent, session, application, and age |
+| `desktop/observations.py` | Bounds observation references by requester, agent, session, application, and age, and scrubs credentials from AX snapshots |
+| `desktop/os_safety.py` | Hard-blocked macOS security apps, lock-screen detection, IOKit display-sleep guard, credential redaction, passive physical Esc kill-switch, and per-app hints |
 | `desktop/displays.py` | Maps verified logical display bounds to capture pixel scale |
 | `desktop/input.py` | Defines the allowed application-local keyboard and scroll inputs |
 | `desktop/macos_input.py` | Sends bounded Quartz pointer input in global logical coordinates |

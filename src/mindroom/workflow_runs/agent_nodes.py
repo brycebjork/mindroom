@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sqlite3
 import time
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
@@ -12,10 +13,11 @@ from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from mindroom.ai import run_delegated_child_response
-from mindroom.ai_run_metadata import prior_usage_by_run, turn_usage
-from mindroom.budgets.pricing import model_prices, run_cost_usd
-from mindroom.delegation.background import delegation_child
-from mindroom.delegation.cost import SubagentCost, stored_receipts
+from mindroom.ai_run_metadata import merge_usage, prior_usage_by_run, turn_usage
+from mindroom.budgets.pricing import model_prices, price_provider_calls, price_run_usage
+from mindroom.constants import LEGACY_COST_ID
+from mindroom.delegation.background import DELEGATION_VETOED_KEY, delegation_child
+from mindroom.delegation.cost import SubagentCost, received_delegation_ids, stored_direct_runs, stored_receipts
 from mindroom.delegation.execution import delegation_call_job
 from mindroom.delegation.lifecycle import (
     DelegationPendingError,
@@ -29,6 +31,8 @@ from mindroom.delegation.state import (
     RESTART_INTERRUPTION_REASON,
     RUN_SUBAGENT,
     SPENT_RUNS_KEY,
+    DelegationChild,
+    DelegationState,
     SubagentPersona,
 )
 from mindroom.delegation.targets import DelegationTarget, lookup_follow_up_target, resolve_fresh_target
@@ -39,6 +43,7 @@ from mindroom.delegation.workers import (
 )
 from mindroom.llm.messages import is_own_model_message
 from mindroom.llm.runs import RunStatus
+from mindroom.llm.usage import TokenCounts
 from mindroom.logging_config import get_logger
 from mindroom.runtime_resolution import resolve_agent_runtime
 from mindroom.script_runs.broker import ScriptRuntimeUnavailableError
@@ -47,6 +52,7 @@ from mindroom.tool_jobs.runtime import TERMINAL_STATUSES, JobAccessError
 from mindroom.tool_system.output_files import OUTPUT_PATH_ARGUMENT
 from mindroom.tool_system.runtime_context import ToolRuntimeContext, tool_execution_scope
 from mindroom.tool_system.worker_routing import parse_tool_execution_identity_payload
+from mindroom.workflow_runs.graph import redacted_title
 from mindroom.workflow_runs.limits import budget_exceeded
 from mindroom.workflow_runs.models import (
     LIVE_NODE_STATES,
@@ -82,7 +88,8 @@ if TYPE_CHECKING:
 
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
-    from mindroom.delegation.state import DelegationChild
+    from mindroom.delegation.cost import DirectChildRun
+    from mindroom.delegation.recovery import ChildToolEvidence
     from mindroom.llm.runs import RunRecord, ToolExecution
     from mindroom.llm.usage import RunMetrics
     from mindroom.tool_jobs.runtime import BackgroundJob, JobClaim, JobSpec, ToolJobRuntime
@@ -524,9 +531,10 @@ async def await_child(  # noqa: C901
     """Wait for the job of *node* to end; return its outcome, usage, and claim.
 
     The wait is on the saved job ID and starts nothing. *on_waiting* is told when the job starts to wait for a
-    person's approval, and with None when it works again; that time is not the turn's. After the handle's working
-    time runs out the job is cancelled, and the wait goes on until it has ended. Without *on_waiting* nothing is
-    waited for: a job whose outcome is not this reader's to take now raises `ScriptRuntimeUnavailableError`.
+    person's decision or changes what it waits for, and with None when it works again; waiting time is not the turn's.
+    After the handle's working time runs out the job is cancelled, and the wait goes on until it has ended.
+    Without *on_waiting* nothing is waited for: a job whose outcome is not this reader's to take now raises
+    `ScriptRuntimeUnavailableError`.
     """
     assert node.handle is not None
     jobs, job_id = runtime.jobs, node.handle.ref
@@ -536,25 +544,36 @@ async def await_child(  # noqa: C901
         # The one place where a handle without the mark proves something, since here the runtime can be read: a
         # job it never admitted did nothing. One it has since deleted may have done anything.
         if may_have_written(None if node.handle.dispatched else False):
-            return ("indeterminate", "The agent's job record is no longer retained."), [], None
+            return (
+                ("indeterminate", "The agent's job record is no longer retained."),
+                unreadable_turn_usage(node),
+                None,
+            )
         return ("interrupted", _INTERRUPTED), [], None
     # What the turn has left of its working time, as the node's handle says: an earlier wait may have used some.
     handle, loop, timed_out, claim = node.handle, asyncio.get_running_loop(), False, None
-    # Whether the node shows the wait for a person that an earlier wait saw begin, which this one must see end.
-    waiting = node.state is WorkflowNodeState.WAITING
-    left = handle.work_left if waiting or handle.work_until is None else handle.work_until - time.time()
+    # The reason an earlier waiter showed, which this one must see change or end.
+    waiting_reason = (node.waiting_on or "approval") if node.state is WorkflowNodeState.WAITING else None
+    left = handle.work_left
+    if waiting_reason is None and handle.work_until is not None:
+        left = handle.work_until - time.time()
     while True:
         since = loop.time()
+        waiting = waiting_reason is not None
         try:
             waited = (
-                await wait(approval_timeout=None if waiting else 0, work_timeout=0 if waiting else left)
+                await wait(
+                    approval_timeout=None if waiting else 0,
+                    work_timeout=0 if waiting else left,
+                    while_waiting_on=waiting_reason,
+                )
                 if on_waiting is not None
                 else await wait(timeout=0)
             )
         except JobAccessError as exc:
             # A read that is denied says nothing of what the turn did, so its call is not one to run again: the
             # runtime holds the job, which may have started before its handle got the mark that it was handed over.
-            return ("indeterminate", str(exc)), [], None
+            return ("indeterminate", str(exc)), unreadable_turn_usage(node), None
         job, claim = waited.job, waited.claim
         if left is not None and not waiting:
             left -= loop.time() - since
@@ -564,27 +583,80 @@ async def await_child(  # noqa: C901
             break
         if on_waiting is None:
             raise ScriptRuntimeUnavailableError(_NOT_READABLE_YET)
-        if (job.status == "awaiting_approval") != waiting:
-            waiting = not waiting
-            reason = ("user" if job.adapter.get("wait") == "user" else "approval") if waiting else None
+        reason = (
+            jobs.waiting_on(job_id) or ("user" if job.adapter.get("wait") == "user" else "approval")
+            if job.status == "awaiting_approval"
+            else None
+        )
+        if reason != waiting_reason:
+            waiting_reason = reason
             await on_waiting(reason, left)
-        elif left is not None and left <= 0 and job.status not in TERMINAL_STATUSES:
+        elif not waiting and left is not None and left <= 0 and job.status not in TERMINAL_STATUSES:
             # Asked once; the job's end then says what the turn had done.
             timed_out, left = True, None
             await jobs.request_cancel(job_id)
         else:
-            # The job cannot be read while its requester's access resolves.
+            # The job cannot be read yet, or its live wait is not established at startup.
             await asyncio.sleep(RECHECK_SECONDS)
-    try:
-        outcome, usage = await _job_outcome(job, runtime, run, node)
-    except BaseException:
-        # Nothing was read, so nothing is this wait's to save: the outcome is the next reader's.
-        await jobs.release_wait(job_id, claim)
-        raise
+    outcome, usage, claim = await _read_claimed_job(job, claim, runtime, run, node)
     if timed_out and outcome[0] == "cancelled":
         # Only a turn that had started no tool call: one that had is not run again because its time ran out.
         outcome = ("timeout", "The agent did not finish in time and was stopped.")
     return outcome, usage, claim
+
+
+async def _read_claimed_job(
+    job: BackgroundJob,
+    claim: JobClaim,
+    runtime: AgentRuntime,
+    run: WorkflowRun,
+    node: WorkflowNode,
+) -> tuple[_ChildOutcome, _TurnUsage, JobClaim | None]:
+    """Read the claimed outcome, keeping its subtotal but not its claim when storage is unreadable."""
+    try:
+        outcome, usage = await _job_outcome(job, runtime, run, node)
+    except BaseException as exc:
+        # A failed read does not acknowledge the outcome. The authorized job snapshot can still price a lower bound.
+        await runtime.jobs.release_wait(job.job_id, claim)
+        if isinstance(exc, OSError | sqlite3.OperationalError):
+            logger.exception("workflow_agent_outcome_unreadable", run_id=node.run_id, key=node.key)
+            cost = delegation_child(job).cost_usd
+            usage = unreadable_turn_usage(node, cost=cost, attempt=_final_attempt(job, run, node))
+            return ("indeterminate", str(exc)), usage, None
+        raise
+    return outcome, usage, claim
+
+
+def unreadable_turn_usage(
+    node: WorkflowNode,
+    *,
+    cost: float | None = None,
+    attempt: int | None = None,
+) -> _TurnUsage:
+    """Keep an idempotent ledger entry for dispatched work whose outcome cannot be read."""
+    return [
+        (
+            int(node.links.get("turn", 1)),
+            node.attempt if attempt is None else attempt,
+            {"cost_usd": cost, "cost_unknown": True},
+        ),
+    ]
+
+
+async def write_turn_usage(store: WorkflowRunStore, node: WorkflowNode, epoch: int, usage: _TurnUsage) -> None:
+    """Append this node generation's usage, refusing a superseded attempt's writes."""
+    add = partial(store.add_usage, node.run_id, node.key, node.generation, epoch=epoch)
+    for turn, attempt, entry in usage:
+        await asyncio.to_thread(add, turn, attempt, entry)
+
+
+def _job_turns(job: BackgroundJob) -> list[DelegationChild]:
+    child = delegation_child(job)
+    return [*(replace(child, run_id=run_id) for run_id in job.adapter.get(SPENT_RUNS_KEY, ())), child]
+
+
+def _final_attempt(job: BackgroundJob, reading: WorkflowRun, node: WorkflowNode) -> int:
+    return reading.attempt if job.adapter.get(SPENT_RUNS_KEY) else node.attempt
 
 
 async def _job_outcome(
@@ -593,37 +665,51 @@ async def _job_outcome(
     reading: WorkflowRun,
     node: WorkflowNode,
 ) -> tuple[_ChildOutcome, _TurnUsage]:
-    """Return how an ended *job* ended and the ledger entries it adds for *node* as read by *reading*.
-
-    The answer is the run's, whole and as the child wrote it: not the job's text, which adds a receipt. The usage is
-    that of every run of the job: the ones restarts cut short, and the one it ended with. What the subagents the
-    turn itself ran cost is an entry of its own, and no part of the turn's, so no sum holds it twice. A turn that
-    did not complete, whatever ended it, is no answer: it is safe to run again only while none of its runs started
-    a tool call (`may_have_written`).
-    """
-    child = delegation_child(job)
-    spent = [replace(child, run_id=run_id) for run_id in job.adapter.get(SPENT_RUNS_KEY, ())]
-    continued, turn_num = bool(spent), int(node.links.get("turn", 1))
-    *cut_short, record = [await read_child_run(turn, runtime.config, runtime.paths) for turn in (*spent, child)]
+    """Read a job's answer and usage separately from received descendants' costs."""
+    turns = _job_turns(job)
+    child = turns[-1]
+    final_attempt = _final_attempt(job, reading, node)
+    tool_evidence: ChildToolEvidence = {}
+    vetoed = job.adapter.get(DELEGATION_VETOED_KEY) is True
+    records = [
+        None
+        if turn is child and vetoed
+        else await read_child_run(turn, runtime.config, runtime.paths, tool_evidence=tool_evidence)
+        for turn in turns
+    ]
+    record = records[-1]
     text = (
         job.result
         if job.status != "completed" and record is not None and record.status == RunStatus.completed and job.result
         else (record.handover_content if record is not None else None) or job.result or _NO_ANSWER
     )
     usage: _TurnUsage = []
-    records = [rec for rec in (*cut_short, record) if rec is not None]
-    prices = model_prices(runtime.config)
-    for is_final, rec in (*((False, r) for r in cut_short), (True, record)):
+    node_name = redacted_title(node.name or node.key)
+    for turn, rec in zip(turns, records, strict=True):
+        is_final = turn is child
+        # A continued job charges a cut-short turn to the preceding attempt.
+        attempt = final_attempt if is_final else final_attempt - 1
+        key: int | str = int(node.links.get("turn", 1)) if is_final else f"{_EARLIER_TURN}{turn.run_id}"
         if rec is None:
+            if not (is_final and vetoed):
+                # Only the final run is the one the retained child snapshot actually describes.
+                usage.append((key, attempt, {"cost_usd": child.cost_usd if is_final else None, "cost_unknown": True}))
             continue
-        # A turn that no restart continued worked in the attempt that started it, whichever attempt reads it. What
-        # a restart cut short is of the attempt before the one that reads the turn's end, even if it left no row.
-        attempt = (reading.attempt if is_final else reading.attempt - 1) if continued else node.attempt
-        used = turn_usage(tuple(prior_usage_by_run(rec.metadata).values()), rec.metrics)
-        own = run_cost_usd(used, model_provider=rec.model_provider, model_id=rec.model, prices=prices)
-        if (is_final and job.status == "completed") or own is not None or _did_model_work(rec, used):
-            key: int | str = turn_num if is_final else f"{_EARLIER_TURN}{rec.run_id}"
-            usage.append((key, attempt, _spent(rec, used, own)))
+        prior = prior_usage_by_run(rec.metadata)
+        used = turn_usage(tuple(prior.values()), rec.metrics)
+        tools = {run_id: tool_evidence.get(run_id, []) for run_id in (rec.run_id, *prior)}
+        worked = any(tools.values()) or _did_model_work(rec, used)
+        if worked or (is_final and job.status == "completed"):
+            entry = await _spent(
+                rec,
+                used,
+                runtime,
+                reading.run_id,
+                node_name=node_name,
+                evidence=tools,
+                cost_unknown=is_final and child.subagents_cost_unknown,
+            )
+            usage.append((key, attempt, entry))
         theirs = child.subagents_cost_usd if is_final else SubagentCost(stored_receipts(rec.metadata)).usd
         if theirs is not None:
             # An entry of its own: a turn without a price keeps what its subagents are known to have cost.
@@ -632,22 +718,19 @@ async def _job_outcome(
         if is_final and child.subagents_cost_unknown:
             # A subagent turn it received whose cost nobody knows makes the sum a lower bound, as an unpriced turn
             # does. A delegation that was refused ran no turn, and changes nothing.
-            usage.append((f"sub:{child.delegation_id}:unpriced", attempt, {"cost_usd": None}))
+            usage.append((f"sub:{child.delegation_id}:unpriced", attempt, {"cost_usd": None, "cost_unknown": True}))
     stopped = reload_stopped_child_result(child, record) if record is not None else None
     if job.status == "completed" and not stopped:
         # A turn that completed without a record to read its answer from did what nobody can say.
         outcome = ("indeterminate", _NO_ANSWER) if record is None else ("completed", record.handover_content or "")
         return outcome, usage
-    # A run is saved before its first tool call starts, so a turn none of whose runs holds a call made none. A call
-    # that waited for a person's decision when the restart came had not started, and its run says so. A run that
-    # cannot be found may have made some. Only the last run of a turn whose process lived on is none: a run it
-    # never saved never reached a call.
+    # An unread run may have written; a call still waiting for approval has not started.
     made = any(
         not tool.read_only and (tool.confirmed or not _never_started(tool))
-        for rec in records
-        for tool in rec.tools or ()
+        for tools in tool_evidence.values()
+        for tool in tools
     )
-    unread = None in cut_short or (record is None and job.status == "interrupted")
+    unread = None in records[:-1] or (record is None and job.status == "interrupted")
     if may_have_written(None if unread else made):
         if job.status == "interrupted":
             # The delegation's restart advice does not apply once the workflow node is settled.
@@ -657,20 +740,105 @@ async def _job_outcome(
 
 
 def _did_model_work(run: RunRecord, used: RunMetrics | None) -> bool:
-    """Return whether *run* shows any model work: usage, tool activity, content, or an answered/cut-off model message."""
-    if (used is not None and (used.reported or used.details)) or run.tools or run.content:
+    """Return whether the run shows model work beyond its tool evidence."""
+    if (used is not None and (used.reported or used.details)) or run.content or run.provider_calls:
         return True
     return any(is_own_model_message(message) or message.meta.cut_off_text is not None for message in run.messages)
 
 
-def _spent(run: RunRecord, used: RunMetrics | None, cost: float | None) -> dict[str, object]:
-    """Return the ledger entry of one run of an agent's turn: its tokens, its calls, and *cost*."""
+async def _received_runs(
+    run: RunRecord,
+    runtime: AgentRuntime,
+    seen: set[str],
+    tool_evidence: ChildToolEvidence,
+) -> list[RunRecord]:
+    """Read descendants whose results a turn received, not jobs it merely started."""
+    received = received_delegation_ids(run.metadata) | stored_receipts(run.metadata).keys()
+    children: list[DelegationChild | DirectChildRun] = [
+        child for child in DelegationState.from_metadata(run.metadata).children if child.delegation_id in received
+    ]
+    for job in await runtime.jobs.delegation_jobs(tuple(received)):
+        children.extend(_job_turns(job))
+    children.extend(stored_direct_runs(run.metadata).values())
+    records = []
+    for child in children:
+        try:
+            run_id = child.run_id if isinstance(child, DelegationChild) else child["run_id"]
+            if run_id not in seen:
+                seen.add(run_id)
+                record = await read_child_run(child, runtime.config, runtime.paths, tool_evidence=tool_evidence)
+                if record is not None:
+                    records.append(record)
+                    records.extend(await _received_runs(record, runtime, seen, tool_evidence))
+        except Exception:
+            # Missing descendant telemetry must not prevent the node from settling.
+            logger.exception("workflow_child_evidence_unavailable", parent_run_id=run.run_id)
+    return records
+
+
+async def _spent(
+    run: RunRecord,
+    used: RunMetrics | None,
+    runtime: AgentRuntime,
+    workflow: str,
+    *,
+    node_name: str | None,
+    evidence: ChildToolEvidence,
+    cost_unknown: bool = False,
+) -> dict[str, object]:
+    """Keep content-free evidence separately from the charges already attributed to the child turns."""
+    own_tokens = tokens = used.tokens if used is not None else TokenCounts()
+    tool_evidence = evidence.copy()
+    # Evidence is keyed by run; each execution in a run counts even if its provider reused the call ID.
+    own_tools = [tool for tools in tool_evidence.values() for tool in tools]
+    children = []
+    try:
+        children = await _received_runs(run, runtime, {run.run_id}, tool_evidence)
+    except Exception:
+        logger.exception("workflow_child_evidence_unavailable", parent_run_id=run.run_id)
+    prior_views = []
+    for child in children:
+        prior = prior_usage_by_run(child.metadata)
+        # Legacy sums have no attempt ID and cannot be matched to another child's usage.
+        if legacy := prior.pop(LEGACY_COST_ID, None):
+            tokens += legacy.tokens
+        prior_views.append(prior)
+    own_views = {child.run_id: child.metrics for child in children if child.metrics is not None}
+    for metrics in merge_usage(*prior_views, own_views).values():
+        tokens += metrics.tokens
+    tools = [tool for tools in tool_evidence.values() for tool in tools]
+    prices = model_prices(runtime.config)
+    cost, own_unknown, own_calls = price_run_usage(
+        used,
+        run.provider_calls,
+        model_provider=run.model_provider,
+        model_id=run.model,
+        prices=prices,
+    )
+    child_calls, children_unknown = price_provider_calls(
+        (call for child in children for call in child.provider_calls),
+        prices,
+    )
+    unknown = (cost is None, cost_unknown, own_unknown, children_unknown)
     return {
-        "input_tokens": used.tokens.input_tokens if used is not None else 0,
-        "output_tokens": used.tokens.output_tokens if used is not None else 0,
-        "tool_calls": len(run.tools or ()),
-        "mutating_tool_calls": sum(not tool.read_only for tool in run.tools or ()),
+        "input_tokens": own_tokens.input_tokens,
+        "output_tokens": own_tokens.output_tokens,
+        "tool_calls": len(own_tools),
+        "mutating_tool_calls": sum(not tool.read_only for tool in own_tools),
         "cost_usd": cost,
+        "cost_unknown": any(unknown) or bool(received_delegation_ids(run.metadata)),
+        "tokens": tokens.to_dict(),
+        "tools": len(tools),
+        "tool_errors": sum(tool.is_error is True for tool in tools),
+        "provider_calls": [
+            replace(
+                call,
+                workflow_run_id=call.workflow_run_id or workflow,
+                node_name=node_name if own else call.node_name,
+            ).to_dict()
+            for own, calls in ((True, own_calls), (False, child_calls))
+            for call in calls
+        ],
     }
 
 
@@ -853,7 +1021,7 @@ async def _settle_turn(
     except Exception as exc:
         logger.exception("workflow_agent_outcome_unreadable", run_id=node.run_id, key=node.key)
         # What the turn did is unknown, so its call is not one to run again without being asked to.
-        (kind, text), usage, claim = ("indeterminate", str(exc)), [], None
+        (kind, text), usage, claim = ("indeterminate", str(exc)), unreadable_turn_usage(node), None
     # A further turn keeps whether an earlier one made a potentially mutating call.
     turn = int(node.links.get("turn", 1))
     made = bool(node.links.get("made")) or any(used.get("mutating_tool_calls") for _, _, used in usage)
@@ -861,9 +1029,7 @@ async def _settle_turn(
     settled = False
     try:
         with suppress(SupersededAttemptError):
-            add = partial(engine.store.add_usage, node.run_id, node.key, node.generation, epoch=epoch)
-            for entry, attempt, used in usage:
-                await asyncio.to_thread(add, entry, attempt, used)
+            await write_turn_usage(engine.store, node, epoch, usage)
             outcome: Outcome | str | WorkflowNode = _turn_outcome(
                 node,
                 kind,

@@ -10,13 +10,14 @@ The module keeps its import surface lean so plugin code importing ``mindroom.plu
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable, Sequence  # noqa: TC003 - Toolkit.__init__ is introspected at runtime.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, overload
 
 from mindroom.tool_system.context_scope import CurrentCall, current_call
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping
 
     from mindroom.tool_system.construction import ToolConstruction
     from mindroom.tool_system.tool_function import ToolFunction
@@ -33,6 +34,8 @@ class ToolMark:
     description: str | None
     # The schema ``passthrough_tool`` gave a function that takes the model's arguments as sent.
     parameters: Mapping[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
+    returns: str | None = None
     offer_background_after: bool | None = None
     offer_output_path: bool | None = None
     read_only: bool = False
@@ -55,6 +58,7 @@ def tool[F](
     *,
     name: str | None = None,
     description: str | None = None,
+    returns: str | None = None,
     offer_background_after: bool | None = None,
     offer_output_path: bool | None = None,
     read_only: bool = False,
@@ -67,6 +71,7 @@ def tool[F](
     *,
     name: str | None = None,
     description: str | None = None,
+    returns: str | None = None,
     offer_background_after: bool | None = None,
     offer_output_path: bool | None = None,
     read_only: bool = False,
@@ -74,6 +79,7 @@ def tool[F](
     """Mark a method as one of its toolkit's functions and return it unchanged, so it stays directly callable.
 
     ``name`` replaces the function's own name for the model, and ``description`` its docstring's summary and body.
+    ``returns`` is a short hint about the return value for discovery, not shown in model tool definitions.
     ``offer_background_after`` and ``offer_output_path`` override the toolkit's defaults for advertising those reserved
     parameters in the schema. ``read_only=True`` promises the function can be replayed after it started.
     A static or class method may be marked before or after it becomes one.
@@ -82,6 +88,7 @@ def tool[F](
         ToolMark(
             name=name,
             description=description,
+            returns=returns,
             offer_background_after=offer_background_after,
             offer_output_path=offer_output_path,
             read_only=read_only,
@@ -95,6 +102,7 @@ def passthrough_tool[F](
     name: str | None = None,
     description: str | None = None,
     parameters: Mapping[str, Any],
+    output_schema: dict[str, Any] | None = None,
     offer_background_after: bool | None = None,
     offer_output_path: bool | None = None,
 ) -> Callable[[F], F]:
@@ -102,6 +110,7 @@ def passthrough_tool[F](
 
     Its arguments are not validated against its annotations, as an MCP server's tools take theirs, so its body checks
     them. ``name`` replaces the function's own name, and ``description`` is what the model reads of it.
+    ``output_schema`` describes the result for discovery only.
     ``offer_background_after`` and ``offer_output_path`` override the toolkit's defaults for advertising those reserved
     parameters in the schema.
     """
@@ -110,6 +119,7 @@ def passthrough_tool[F](
             name=name,
             description=description,
             parameters=parameters,
+            output_schema=output_schema,
             offer_background_after=offer_background_after,
             offer_output_path=offer_output_path,
         ),

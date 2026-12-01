@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from mindroom.llm.usage import MessageMetrics, ProviderCall, RunMetrics
 
 type MediaKind = Literal["audio", "image", "file", "video"]
-type StopReason = Literal["end", "tool_use", "output_limit", "refusal", "content_filter", "incomplete"]
+type StopReason = Literal["end", "tool_use", "output_limit", "refusal", "content_filter", "incomplete", "compaction"]
 type ToolChoice = Literal["none"]
 # How a route enforces an output schema: natively, by a JSON-schema response format, by a forced call of the
 # ``structured_output_tools`` tool, whose arguments are the answer, or only by JSON mode.
@@ -69,6 +69,8 @@ class Capabilities:
     url_media: frozenset[MediaKind] = frozenset()
     native_tool_search: bool = False
     native_compaction: bool = False
+    native_compaction_on_demand: bool = False
+    native_compaction_client_triggered: bool = False
     provider_default_sampling: bool = False
     system_updates: Callable[[ModelRequest], bool] | None = None
     strict_thinking_prefix: Callable[[ModelRequest], bool] | None = None
@@ -149,7 +151,8 @@ class RequestOverrides:
     once exhausted; ``"caller"`` bypasses the pipeline retry stage and defers retryable errors to the caller's own
     retry loop while still failing over immediately on non-retryable availability errors (quota, credentials);
     ``"fallback"`` bypasses the pipeline retry stage and advances the fallback chain immediately on retryable errors
-    too (such as compaction's final attempt). ``prompt_cache=False`` turns the route's configured prompt caching off
+    too (such as compaction's final attempt). ``warm_cache_only`` lets the pipeline send only on the selected model
+    and with the route's expected cache policy. ``prompt_cache=False`` turns the route's configured prompt caching off
     for the request. ``omit_thinking_setting`` sends a Claude request no thinking setting, neither the authored one nor
     the default ``drop_block`` binding, so a model that thinks by default, such as every Claude 5 model, still thinks;
     every other route keeps its authored setting.
@@ -160,6 +163,7 @@ class RequestOverrides:
     prompt_cache: bool = True
     omit_thinking_setting: bool = False
     wait_for_connectivity: bool = False
+    warm_cache_only: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -233,6 +237,7 @@ class ModelRequest:
     deferred_tools: DeferredTools = DeferredTools()
     portable_replay: bool = False
     native_compaction: NativeCompactionReplay | None = None
+    compact_on_demand: bool = False
     strip_encrypted_replay: bool = False
     fallback_model: str | None = None
     # The retry stage's internal budget, typed ``object`` to keep ``providers.pipeline`` out of this module.
@@ -289,9 +294,11 @@ class StreamProgress:
     It shows that the provider is still sending: idle limits count it as activity, and output consumers skip it.
     ``commits`` marks the start of a hosted tool whose rerun would repeat work or cost (``hosted_tool_started``):
     once an attempt yields it, a retry could run the tool twice, so any later failure of the attempt is final.
+    ``produced_work`` marks model output still buffered by the adapter; it can incur spend but does not block retries.
     """
 
     commits: bool = False
+    produced_work: bool = False
 
 
 # Hosted tools whose rerun repeats no work: a tool search only looks up deferred tool definitions, and a compaction
@@ -484,6 +491,11 @@ class ModelProvider(Protocol):
         """The route's JSON-safe, non-secret settings, which the request log records."""
         ...
 
+    @property
+    def cache_route_key(self) -> str:
+        """The v2 fingerprint of the configured cache route, without per-dispatch headers."""
+        ...
+
     def request_tokens(self, request: ModelRequest, *, start: int = 0) -> int:
         """Estimate what ``request`` gives the route's model, rendered as the route sends it, never over the network.
 
@@ -493,11 +505,11 @@ class ModelProvider(Protocol):
         """
         ...
 
-    def context_key(self, request: ModelRequest) -> str:
+    def context_key(self, request: ModelRequest) -> str | None:
         """Identify what ``request`` gives the route's model besides its messages, as the route renders it.
 
         Two requests with one key and the same messages give the model the same context, so a size the provider
-        reported for one describes the other.
+        reported for one describes the other. None means the route cannot fingerprint the context.
         """
         ...
 

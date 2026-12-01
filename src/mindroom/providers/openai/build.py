@@ -8,6 +8,7 @@ usable key, a starter placeholder included, fails at its first request with the 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
@@ -58,10 +59,11 @@ from mindroom.providers.openai.settings import (
 from mindroom.providers.openai.tool_search import openai_native_tool_search_supported
 from mindroom.providers.prompt_cache_key import derive_agent_prompt_cache_key, derive_session_routing_key
 from mindroom.providers.prompt_cache_policy import configured_prompt_cache_policy
+from mindroom.providers.wire_options import merge_headers
 from mindroom.runtime_env_policy import AZURE_OPENAI_ENV_BY_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     import httpx2
     from openai import AsyncOpenAI
@@ -83,9 +85,9 @@ logger = get_logger(__name__)
 # Routes whose public endpoint and model ids support Responses native compaction.
 _NATIVE_COMPACTION_ENDPOINTS = frozenset({OPENAI_BASE_URL_DEFAULT, CODEX_BASE_URL})
 _NATIVE_COMPACTION_MODEL_PREFIXES = ("gpt-5.3-codex", "gpt-5.4", "gpt-6")
-_NATIVE_COMPACTION_AUTHORED_KEYS = ("context_management", "previous_response_id", "background", "store")
+_NATIVE_COMPACTION_AUTHORED_KEYS = frozenset({"context_management", "previous_response_id", "background", "store"})
 # Request fields that let OpenRouter answer with another model than the configured id names.
-_MODEL_REROUTING_KEYS = ("model", "models", "route", "preset")
+_MODEL_REROUTING_KEYS = frozenset({"model", "models", "route", "preset"})
 # Request fields that let OpenRouter answer with another model or upstream provider than the configured id names.
 _REROUTING_KEYS = (*_MODEL_REROUTING_KEYS, "provider")
 # Explicit prompt-cache breakpoints exist on the public API from GPT-5.6.
@@ -110,7 +112,7 @@ class _ChatRoute:
 
 _CHAT_ROUTES: dict[str, _ChatRoute] = {
     "openai": _ChatRoute(
-        accepted=CHAT_FIELDS | {"prompt_cache_retention"},
+        accepted=CHAT_FIELDS | {"prompt_cache_retention", "prompt_cache_options"},
         base_url=OPENAI_BASE_URL_DEFAULT,
         api_key_env=PROVIDER_ENV_KEYS["openai"],
         base_url_variable="OPENAI_BASE_URL",
@@ -233,7 +235,18 @@ def _sdk_client_kwargs(
     """
     authored = {key: value for key, value in (settings.client_params or {}).items() if key != "base_url"}
     configured_values = {key: value for key, value in configured.items() if value is not None}
-    return configured_values | authored | {"http_client": http_client, "max_retries": 0}
+    options = configured_values | authored | {"http_client": http_client, "max_retries": 0}
+    if isinstance(headers := options.get("default_headers"), Mapping):
+        # The SDK overlays these defaults by exact key on its organization and project headers (which can be Omit).
+        options["default_headers"] = merge_headers(headers)
+    return options
+
+
+def _with_effective_headers(client: AsyncOpenAI, options: Mapping[str, Any]) -> AsyncOpenAI:
+    """Make custom defaults win case-insensitively over ambient headers and the SDK's built-in tenant names."""
+    # Let the SDK process ambient authorization (including its mTLS rules) before normalizing its custom defaults.
+    client._custom_headers = merge_headers(client._custom_headers, options.get("default_headers"))
+    return client
 
 
 def _cli_login_error(error: CliLoginError, *, provider: str) -> ProviderError:
@@ -259,7 +272,8 @@ def _openai_client(
 ) -> AsyncOpenAI:
     from mindroom.providers.openai import sdk_client  # noqa: PLC0415 - keep the SDK out of module import time
 
-    return sdk_client.AsyncOpenAI(**_sdk_client_kwargs({"api_key": api_key, **options}, settings, http_client))
+    kwargs = _sdk_client_kwargs({"api_key": api_key, **options}, settings, http_client)
+    return _with_effective_headers(sdk_client.AsyncOpenAI(**kwargs), kwargs)
 
 
 def _route_base_url(
@@ -356,7 +370,8 @@ def _chat_client_factory(
                 "azure_ad_token": settings.azure_ad_token,
                 "azure_ad_token_provider": settings.azure_ad_token_provider,
             }
-            return AsyncAzureOpenAI(**_sdk_client_kwargs(azure, settings, http_client))
+            kwargs = _sdk_client_kwargs(azure, settings, http_client)
+            return _with_effective_headers(AsyncAzureOpenAI(**kwargs), kwargs)
 
         return azure_client
     return _keyed_client_factory(
@@ -402,8 +417,6 @@ def _sends_system_updates(route_key: str, model_id: str, base_url: str, settings
     may send the update as the user's text, and without that cache there is no prefix an update would keep. Whether a
     request caches its system prompt depends on what it authors too (``ChatAdapter.takes_system_update``).
     """
-    request_params = settings.request_params or {}
-    bodies = (request_params, settings.extra_body or {}, request_params.get("extra_body") or {})
     return (
         route_key == "openrouter"
         and model_id in OPENROUTER_SYSTEM_UPDATE_MODELS
@@ -411,7 +424,7 @@ def _sends_system_updates(route_key: str, model_id: str, base_url: str, settings
         and settings.cache_system_prompt
         and settings.extended_cache_time
         and not settings.models
-        and not any(key in body for body in bodies for key in _REROUTING_KEYS)
+        and not settings.has_body_overrides(_REROUTING_KEYS)
     )
 
 
@@ -498,18 +511,12 @@ def _native_compaction_supported(
     OpenRouter's endpoint serves the same models under ``openai/`` IDs unless a field the request sends lets it
     answer with another model; ``request_params.extra_body`` replaces ``extra_body`` there.
     """
-    request_params = settings.request_params or {}
-    bodies = (request_params, settings.extra_body or {}, request_params.get("extra_body") or {})
-    sent = (request_params, request_params.get("extra_body", settings.extra_body) or {})
     return (
         store is not True
         and (model_id.removeprefix("openai/") if openrouter else model_id).startswith(_NATIVE_COMPACTION_MODEL_PREFIXES)
         and (openrouter or endpoint in _NATIVE_COMPACTION_ENDPOINTS)
-        and not any(key in body for body in bodies for key in _NATIVE_COMPACTION_AUTHORED_KEYS)
-        and not (
-            openrouter
-            and ("@preset/" in model_id or any(key in body for body in sent for key in _MODEL_REROUTING_KEYS))
-        )
+        and not settings.has_body_overrides(_NATIVE_COMPACTION_AUTHORED_KEYS)
+        and not (openrouter and ("@preset/" in model_id or settings.has_body_overrides(_MODEL_REROUTING_KEYS)))
     )
 
 
@@ -534,7 +541,7 @@ def _build_responses(
         accepted=_RESPONSES_ACCEPTED[route_key],
     )
     # One storage setting drives both request building and history replay.
-    store = (settings.request_params or {}).get("store", settings.store)
+    store = settings.effective_body_field("store", settings.store)
     if route_key == "codex":
         store = False if store is None else store
         base_url = _authored_base_url(settings.client_params, settings.base_url) or CODEX_BASE_URL
@@ -544,19 +551,27 @@ def _build_responses(
     identity = model_identity(model_config, endpoint=endpoint)
     model_id = identity.id
     # Both keyed providers use the OpenAI Responses wire; only the actual OpenRouter endpoint needs sticky replay.
-    wire_route = "codex" if route_key == "codex" else "openai"
+    wire_route: Literal["openai", "codex"] = "codex" if route_key == "codex" else "openai"
     openrouter = wire_route == "openai" and endpoint == OPENROUTER_BASE_URL_DEFAULT
     if openrouter and store is None:
         # OpenRouter's Responses endpoint stores no response and rejects ``store: true``, which an unset one sends.
         store = False
     # Only OpenRouter binds encrypted replay state to the upstream that created it, so only this route resets it.
     reset_scope = f"{identity.provider}:{model_id}:{endpoint}" if openrouter else None
+    native_compaction = _native_compaction_supported(model_id, endpoint, store, settings, openrouter=openrouter)
+    on_demand = (
+        native_compaction
+        and wire_route == "openai"
+        and endpoint != CODEX_BASE_URL.rstrip("/")
+        and not settings.has_body_overrides(("input",))
+    )
     capabilities = Capabilities(
         structured_output="native",
         omitted_media=frozenset({"audio"}) if openrouter else frozenset({"audio", "video"}),
         url_media=frozenset({"file", "image"}),
         native_tool_search=openai_native_tool_search_supported(wire_route, model_id, base_url=base_url),
-        native_compaction=_native_compaction_supported(model_id, endpoint, store, settings, openrouter=openrouter),
+        native_compaction=native_compaction,
+        native_compaction_on_demand=on_demand,
         provider_default_sampling=_provider_default_sampling(model_id),
         replay_reset_scope=reset_scope,
         prompt_cache=configured_prompt_cache_policy(model_config),
@@ -577,9 +592,7 @@ def _build_responses(
                 token, account_id = borrow_codex_key(codex_home=settings.codex_home)
             except CodexAuthError as error:
                 raise _cli_login_error(error, provider=identity.provider) from error
-            headers = dict(settings.default_headers or {})
-            if account_id:
-                headers["ChatGPT-Account-ID"] = account_id
+            headers = merge_headers(settings.default_headers, {"ChatGPT-Account-ID": account_id} if account_id else {})
             return _openai_client(token, {**options, "default_headers": headers or None}, settings, http_client)
 
         clients = SDKClients(codex_client, per_request=True)

@@ -41,7 +41,12 @@ from mindroom.tool_system.agent_tool_calls import PreparedAgentToolCatalog
 from mindroom.tool_system.runtime_context import tool_runtime_context
 from mindroom.tool_system.toolkits import toolkit_function
 from mindroom.tool_system.worker_routing import agent_workspace_root_path
-from tests.delegation_helpers import ScriptedAgents, _delegate_runtime_context, default_delegation_executor
+from tests.delegation_helpers import (
+    ScriptedAgents,
+    _delegate_runtime_context,
+    default_delegation_executor,
+    direct_failure_text,
+)
 from tests.fakes.scripted_model import Await, ScriptedModel, answer, calls, tool_call
 from tests.identity_helpers import entity_ids
 from tests.minimal_agent_fixtures import (  # noqa: F401 - agent_cli_api is a pytest fixture
@@ -140,7 +145,8 @@ async def _delegate(
     The native call's result is what the leader's next request answers the call with.
     """
     if leader is None:
-        return await toolkit.functions[tool_name](**arguments)
+        result = await toolkit.functions[tool_name](**arguments)
+        return result if isinstance(result, str) else direct_failure_text(result)
     call_id = f"{tool_name}-call-{len(leader.requests)}"
     leader.turns.extend([calls(tool_call(tool_name, call_id, **arguments)), answer("Parent done")])
     result = await ai.ai_response(
@@ -312,15 +318,15 @@ async def test_minimal_subagent_requests_only_bash_and_follow_ups_keep_its_mode(
     entity_ids(config, paths)
     identity = _identity()
     live = _live_context(config, paths)
-    listings: list[str] = []
+    listings: list[set[str]] = []
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ARG001, ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:  # noqa: ARG001
         assert args == "mindroom-agent tools list"
         listing = await shell_cli_owner(live.orchestrator.agent_cli_registry).operation(
             window=cli_window(),
             operation=ToolListOperation(operation="tools.list"),
         )
-        listings.append(str(listing))
+        listings.append({item["function"] for item in listing["items"]})
         return str(listing)
 
     child = ScriptedModel(
@@ -380,7 +386,7 @@ async def test_minimal_subagent_requests_only_bash_and_follow_ups_keep_its_mode(
         assert "mindroom-agent" in system
     assert len(listings) == 2
     # Native callers support approval, but a minimal child must never pause for it.
-    assert all("calculate" in listing and "sleep" not in listing for listing in listings), listings
+    assert all("calculate" in names and "sleep" not in names for names in listings), listings
 
 
 @pytest.mark.asyncio
@@ -409,7 +415,7 @@ async def test_a_minimal_subagent_started_after_a_reload_runs_its_bash(
     live = replace(_live_context(snapshot, paths), config_provider=lambda: config)
     listings: list[str] = []
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ARG001, ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:  # noqa: ARG001
         assert args == "mindroom-agent tools list"
         listing = await shell_cli_owner(live.orchestrator.agent_cli_registry).operation(
             window=cli_window(),
@@ -565,7 +571,7 @@ async def _run_minimal_turn_through_a_reload(
 
     monkeypatch.setattr(PreparedAgentToolCatalog, "bind", bind_through_a_reload)
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ARG001, ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:  # noqa: ARG001
         owner = shell_cli_owner(live.orchestrator.agent_cli_registry)
         ran_under.append(owner.catalog.runtime_context.config)
         reload_once("before_cli_call")
@@ -920,7 +926,7 @@ async def test_minimal_delegation_through_cli_records_parents_and_stops_at_depth
     live = _live_context(config, paths)
     receipts = {}
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ARG001, ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:  # noqa: ARG001
         owner = shell_cli_owner(live.orchestrator.agent_cli_registry)
         name = owner.owner.execution_identity.agent_name
         call_id = uuid4()
@@ -988,14 +994,18 @@ async def test_child_snapshot_without_mode_continues_in_standard_mode(
     )
 
     with tool_runtime_context(_live_context(config, paths)):
-        assert "Answer 0" in await toolkit.run_subagent(task="Report", agent_name="helper")
+        first = await toolkit.run_subagent(task="Report", agent_name="helper")
+        assert isinstance(first, str)
+        assert "Answer 0" in first
         handle = next((paths.storage_root / "subagent_sessions").glob("*.json"))
         payload = json.loads(handle.read_text())
         del payload["child"]["agent_mode"]
         handle.write_text(json.dumps(payload))
         await migrate_subagent_sessions(paths)
         assert json.loads(handle.read_text())["child"]["agent_mode"] == "standard"
-        assert "Answer 1" in await toolkit.continue_subagent(payload["child"]["subagent_id"], "More")
+        follow_up = await toolkit.continue_subagent(payload["child"]["subagent_id"], "More")
+        assert isinstance(follow_up, str)
+        assert "Answer 1" in follow_up
 
     assert "bash" not in offered_tools(child.requests[1])
     assert "run_shell_command" in offered_tools(child.requests[1])
@@ -1049,6 +1059,7 @@ async def test_minimal_child_auto_backgrounds_untimed_bash_and_cleans_up_on_fini
     with tool_runtime_context(_live_context(config, paths)):
         result = await toolkit.run_subagent(task="Run slow work", agent_name="helper", minimal=True)
 
+    assert isinstance(result, str)
     assert "Child done" in result
     pid, rel_log = _extract_background_pid_and_log(child.requests[1].messages)
     assert live_pid == [pid]

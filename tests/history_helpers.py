@@ -30,8 +30,10 @@ from mindroom.constants import (
 from mindroom.history import session_runs
 from mindroom.history.storage import (
     append_compaction_chunk,
+    latest_summary_row_id,
     new_scope_session,
     read_chunk_basis,
+    set_pending_idle_compaction,
     with_force_compaction,
 )
 from mindroom.history.summarizer import Summarizer, SummaryModel
@@ -43,6 +45,7 @@ from mindroom.history.types import (
     CompactionOutcome,
     HistoryPolicy,
     HistoryScope,
+    PendingIdleCompaction,
     ResolvedHistorySettings,
     owner_scope,
 )
@@ -64,7 +67,7 @@ from mindroom.llm.provider import (
     TurnCompleted,
     UsageReported,
 )
-from mindroom.llm.request_identity import cache_routing_digest, request_prefixes
+from mindroom.llm.request_identity import request_prefixes
 from mindroom.llm.runs import RunRecord, RunStatus, TeamRunRecord
 from mindroom.llm.usage import MessageMetrics, TokenCounts
 from mindroom.message_target import MessageTarget
@@ -93,7 +96,7 @@ from tests.fakes.summary_model import summary_model
 from tests.fakes.token_counter import fake_token_counter, quarter_tokens
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     import pytest
 
@@ -176,18 +179,14 @@ def checkpointed_answer(item: dict[str, object], basis: str) -> Message:
 
 
 def stamp_request_identity(answer: Message, model: ModelProvider, request: ModelRequest) -> None:
-    """Record on ``answer`` the identity of ``request`` and any cache-routing digest, as the model loop does.
-
-    A request without an identity, such as one holding media at a URL, leaves ``request_identity`` unstamped.
-    """
-    identity = request_prefixes(model, request)[-1]
-    routing = cache_routing_digest(model.model_params)
-    if identity is not None or routing is not None:
-        answer.meta = replace(
-            answer.meta,
-            request_identity=identity if identity is not None else answer.meta.request_identity,
-            cache_routing=routing if routing is not None else answer.meta.cache_routing,
-        )
+    """Fill missing request and routing stamps, preserving identity recorded at dispatch."""
+    if answer.meta.attempt_rewritten:
+        return
+    answer.meta = replace(
+        answer.meta,
+        request_identity=answer.meta.request_identity or request_prefixes(model, request)[-1],
+        cache_routing=answer.meta.cache_routing or model.cache_route_key,
+    )
 
 
 def record_native_checkpoint(
@@ -249,6 +248,9 @@ class RecordingCompactionLifecycle:
 
     events: list[object] = field(default_factory=list)
     start_event_id: str | None = "$compaction"
+
+    def record_idle(self, pending: PendingIdleCompaction, on_delivered: Callable[[], Awaitable[None]]) -> bool:  # noqa: ARG002
+        return False
 
     async def start(self, event: CompactionLifecycleStart) -> str | None:
         self.events.append(event)
@@ -615,6 +617,16 @@ def seed_summary(storage: ConversationStore, session: ConversationSession, scope
         summary=summary,
         session=session,
     )
+
+
+def seed_pending_idle_compaction(storage: ConversationStore, session: ConversationSession) -> PendingIdleCompaction:
+    """Seed a completed idle compaction on a session's current summary row."""
+    seed_summary(storage, session, owner_scope(session), "Earlier work summarized")
+    row_id = latest_summary_row_id(storage, session)
+    assert row_id is not None
+    pending = PendingIdleCompaction("idle-entry", 123, 45, "default", 1800, 80, 2, 2, summary_row_id=row_id)
+    set_pending_idle_compaction(storage, session=session, pending=pending)
+    return pending
 
 
 def store_fold(

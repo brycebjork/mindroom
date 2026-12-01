@@ -31,7 +31,7 @@ from mindroom.history.request_size import RequestFrame, RequestSize, RequestSize
 from mindroom.history.runtime import compact_scope_now, prepare_scope_history
 from mindroom.history.session_context import ScopeSessionContext
 from mindroom.history.storage import new_scope_session, read_scope_state, set_force_compaction
-from mindroom.history.summarizer import Summarizer, SummaryModel, summarize_runs
+from mindroom.history.summarizer import ChunkState, Summarizer, SummaryModel, summarize_chunk, summarize_runs
 from mindroom.history.summary_call import (
     CompactionForkToolCallError,
     _CompactionSummaryTimeoutError,
@@ -41,6 +41,7 @@ from mindroom.history.summary_fork import (
     SummaryFork,
     build_scope_fork,
     clear_fork_frames,
+    has_fork_frame,
     holds_fold_basis,
     lookup_fork_frame,
     prepare_fork_request,
@@ -57,6 +58,7 @@ from mindroom.llm.errors import (
     ModelSafeguardRefusal,
     ProviderError,
     ProviderUnavailable,
+    WarmCacheUnavailableError,
 )
 from mindroom.llm.events import RunFinished
 from mindroom.llm.media import Image
@@ -79,7 +81,6 @@ from mindroom.llm.provider import (
     UsageReported,
     complete,
 )
-from mindroom.llm.request_identity import cache_routing_digest
 from mindroom.llm.runs import RunRecord
 from mindroom.llm.usage import MessageMetrics, TokenCounts
 from mindroom.media_inputs import MediaInputs
@@ -111,7 +112,7 @@ from tests.history_helpers import (
 from tests.providers.anthropic_family_support import isolated_provider_environment, provider_for, sse_reply
 from tests.providers.gemini_ollama_support import build_adapter as build_gemini_adapter
 from tests.providers.gemini_ollama_support import runtime_paths_for
-from tests.providers.golden_support import httpx2_transport, pipeline_provider, streamed_reply
+from tests.providers.golden_support import httpx2_transport, pipeline_provider, sse_response, streamed_reply
 from tests.providers.openai_family_support import openai_family_adapter, write_cli_logins
 
 if TYPE_CHECKING:
@@ -121,6 +122,7 @@ if TYPE_CHECKING:
     import httpx
 
     from mindroom.llm.provider import ModelProvider
+    from tests.providers.golden_support import SentRequest
 
 _ID = ModelIdentity(id="scripted-model", provider="Synthetic")
 _SYS = (Message(role="system", content="You help."),)
@@ -556,11 +558,19 @@ def test_prepare_fork_request_gates() -> None:
     assert _gate(alice_fork)[1] is None
     bob_against_alice = replace(alice_fork, sizer=RequestSizer(bob_routed, "openai"))
     unbound_against_alice = replace(alice_fork, sizer=RequestSizer(ScriptedModel([]), "openai"))
-    legacy_answer = replace(
+    missing_route = replace(
         alice_fork.request.messages[-1],
         meta=replace(alice_fork.request.messages[-1].meta, cache_routing=None),
     )
-    routed_against_legacy = replace(
+    routed_without_stamp = replace(
+        alice_fork,
+        request=replace(alice_fork.request, messages=(*alice_fork.request.messages[:-1], missing_route)),
+    )
+    legacy_answer = replace(
+        missing_route,
+        meta=replace(missing_route.meta, request_identity="a" * 64, cache_routing="b" * 64),
+    )
+    legacy_fork = replace(
         alice_fork,
         request=replace(alice_fork.request, messages=(*alice_fork.request.messages[:-1], legacy_answer)),
     )
@@ -577,7 +587,8 @@ def test_prepare_fork_request_gates() -> None:
         (replace(fork, request=replace(fork.request, messages=older_msgs)), "prefix_not_anchored"),
         (bob_against_alice, "routing_key_mismatch"),
         (unbound_against_alice, "routing_key_mismatch"),
-        (routed_against_legacy, "routing_key_mismatch"),
+        (routed_without_stamp, "routing_key_mismatch"),
+        (legacy_fork, "prefix_not_anchored"),
         (_warm_fork(reported=95_000, window=100_000)[1], "exceeds_context_window"),
     ]:
         assert _gate(bad_fork) == (None, expected)
@@ -595,6 +606,25 @@ def test_prepare_fork_request_gates() -> None:
     assert _gate(ext_fork, now=_TS + 3300.0) == (None, "cache_cold")
 
 
+@pytest.mark.asyncio
+async def test_warm_only_fork_rechecks_routing_at_send() -> None:
+    model, fork = _warm_fork()
+    request, reason = prepare_fork_request(
+        fork,
+        summary_prompt="Summarize",
+        summary_model_identity=model.identity,
+        now=_TS + 50,
+        clock=lambda: _TS + 50,
+        fork_only=True,
+    )
+    assert request is not None
+    assert reason is None
+    model.model_params = {"prompt_cache_key": "changed after the fork was prepared"}
+
+    with pytest.raises(WarmCacheUnavailableError, match="routing_key_mismatch"):
+        await request.on_send({"model": model.identity.id})
+
+
 def test_summary_fork_can_reuse_warm_cache_even_with_aggregate_usage() -> None:
     model, fork = _warm_fork()
     newest = fork.request.messages[-1]
@@ -604,6 +634,20 @@ def test_summary_fork_can_reuse_warm_cache_even_with_aggregate_usage() -> None:
     # It was a long request: the cache could have been touched more than four minutes ago.
     newest.metrics.duration = 220.0
     assert _gate(fork, identity=model.identity) == (None, "cache_cold")
+
+
+def test_idle_fork_skips_when_provider_explicitly_cached_nothing() -> None:
+    model = ScriptedModel([], capabilities=Capabilities(prompt_cache=FIXED_5M_PROMPT_CACHE))
+    _, fork = _warm_fork(model)
+    fork.request.messages[-1].metrics.context = TokenCounts(input_tokens=500)
+    assert prepare_fork_request(
+        fork,
+        summary_prompt="Summarize",
+        summary_model_identity=model.identity,
+        now=_TS + 50,
+        fork_only=True,
+    ) == (None, "cache_not_populated")
+    assert _gate(fork)[1] is None  # Manual and foreground behavior is unchanged.
 
 
 def test_holds_fold_basis_checks_summary_runs_content_and_digests() -> None:
@@ -654,11 +698,13 @@ def test_fork_frame_lru_isolation_sanitization_and_eviction(tmp_path: Path) -> N
     assert lookup_fork_frame((tmp_path / "b.db", "agent:code", "sess-1")) is None
     assert lookup_fork_frame((tmp_path / "a.db", "agent:other", "sess-1")) is None
 
-    for idx in range(64):
+    for idx in range(255):
         remember_fork_frame((tmp_path / "a.db", "agent:code", f"extra-{idx}"), tpl, _SYS)
-    assert lookup_fork_frame(key_a) is None
+    assert has_fork_frame(key_a)  # A presence check must not promote the oldest frame.
+    remember_fork_frame((tmp_path / "a.db", "agent:code", "extra-255"), tpl, _SYS)
+    assert not has_fork_frame(key_a)
     assert lookup_fork_frame((tmp_path / "a.db", "agent:code", "extra-0")) is not None
-    remember_fork_frame((tmp_path / "a.db", "agent:code", "extra-64"), tpl, _SYS)
+    remember_fork_frame((tmp_path / "a.db", "agent:code", "extra-256"), tpl, _SYS)
     assert lookup_fork_frame((tmp_path / "a.db", "agent:code", "extra-0")) is not None
     assert lookup_fork_frame((tmp_path / "a.db", "agent:code", "extra-1")) is None
 
@@ -745,6 +791,138 @@ async def test_wire_anthropic_direct_fork_preserves_prefix_tools_thinking_and_la
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_id", "request_params", "skip_reason"),
+    [
+        ("openrouter/auto-code", {}, "model_not_pinned"),
+        ("openrouter/free", {}, "model_not_pinned"),
+        ("@preset/fast", {}, "model_not_pinned"),
+        ("openai/gpt-6.2-sol", {"extra_body": {"route": "fallback"}}, "model_not_pinned"),
+        ("openai/gpt-6.2-sol", {"preset": "@preset/fast"}, "model_not_pinned"),
+        (
+            "anthropic/claude-opus-5.5",
+            {"tools": [{"type": "function", "function": {"name": "search"}, "cache_control": {"type": "ephemeral"}}]},
+            "authored_cache_markers",
+        ),
+        ("anthropic/claude-opus-5.5", {}, "cache_cold"),
+    ],
+)
+async def test_wire_idle_fork_skips_when_model_or_cache_at_dispatch_is_unproven(
+    tmp_path: Path,
+    model_id: str,
+    request_params: dict[str, object],
+    skip_reason: str,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: SentRequest) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        choice = {"index": 0, "message": {"role": "assistant", "content": "Summary"}, "finish_reason": "stop"}
+        return streamed_reply({"id": "reply", "created": 1, "model": model_id, "choices": [choice]})
+
+    cfg = {
+        "provider": "openrouter",
+        "id": model_id,
+        "extra_kwargs": {"api_key": "test-key", "request_params": request_params},
+    }
+    model = pipeline_provider(openai_family_adapter(cfg, tmp_path, respond))
+    request = ModelRequest(messages=(*_SYS, _msg("user", "Hi")), tools=(_TOOL,))
+    answer = _answered(model, request)
+    run = _completed_run("run", messages=[request.messages[-1], answer])
+    fork = SummaryFork(
+        RequestSizer(model, "openrouter"),
+        replace(request, messages=(*request.messages, answer)),
+        100_000,
+        4_096,
+        False,
+    )
+    # The route advertises a one-hour cache even when the authored five-minute marker replaced its ladder.
+    now: float = _TS + (360 if skip_reason == "authored_cache_markers" else 50)
+    summarizer = replace(_summarizer(model), clock=lambda: now)
+
+    def expire_cache() -> None:
+        nonlocal now
+        now = _TS + EXTENDED_PROMPT_CACHE.warm_ttl_seconds
+
+    idle = replace(summarizer, before_request=expire_cache) if skip_reason == "cache_cold" else summarizer
+    with capture_logs() as logs:
+        assert (
+            await summarize_chunk(idle, None, [run], state=ChunkState(idle.model, None, fork=fork, fork_only=True))
+            is None
+        )
+    assert not sent
+    assert any(
+        log.get("compaction_strategy") == "skipped" and log.get("fork_skip_reason") == skip_reason for log in logs
+    )
+
+    # The same candidate can still be sent by the manual path while its configured policy says it is warm.
+    now = _TS + 50 if skip_reason == "cache_cold" else now
+    chunk = await summarize_chunk(summarizer, None, [run], state=ChunkState(summarizer.model, None, fork=fork))
+    assert chunk is not None
+    assert chunk.summary == "Summary"
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model_id", "cache_details", "idle_sends"),
+    [
+        ("~anthropic/claude-opus-5.5", {"cached_tokens": 0, "cache_write_tokens": 0}, 0),
+        ("anthropic/claude-opus-5.5", {"cached_tokens": 0}, 1),
+        ("anthropic/claude-opus-5.5", {"cached_tokens": 0, "cache_write_tokens": 400}, 1),
+        ("openai/gpt-6.2-sol", {"cached_tokens": 0}, 1),
+        ("openai/gpt-6.2-sol", {"cached_tokens": 0, "cache_write_tokens": 0}, 1),
+    ],
+    ids=["claude-cold", "claude-write-omitted", "claude-warm", "implicit-write-omitted", "implicit-zero"],
+)
+async def test_wire_idle_fork_checks_openrouter_breakpoint_cache_usage(
+    tmp_path: Path,
+    model_id: str,
+    cache_details: dict[str, int],
+    idle_sends: int,
+) -> None:
+    sent = 0
+
+    def respond(_request: SentRequest) -> httpx.Response:
+        nonlocal sent
+        sent += 1
+        base = {"id": "reply", "object": "chat.completion.chunk", "created": 1, "model": model_id}
+        usage = {"prompt_tokens": 500, "completion_tokens": 20, "total_tokens": 520}
+        choice = {"index": 0, "delta": {"content": "Summary"}, "finish_reason": "stop"}
+        chunks = [
+            {**base, "choices": [choice], "usage": {**usage, "prompt_tokens_details": cache_details}},
+            {**base, "choices": [], "usage": {"prompt_tokens": 0, "completion_tokens": 5, "total_tokens": 5}},
+        ]
+        return sse_response([*chunks, "[DONE]"])
+
+    cfg = {"provider": "openrouter", "id": model_id, "extra_kwargs": {"api_key": "test-key"}}
+    model = pipeline_provider(openai_family_adapter(cfg, tmp_path, respond))
+    request = ModelRequest(messages=(*_SYS, _msg("user", "Hi")), tools=(_TOOL,))
+    answer = (await complete(model, request)).message
+    answer.created_at = _TS
+    stamp_request_identity(answer, model, request)
+    answer = Message.from_dict(answer.to_dict())
+    run = _completed_run("run", messages=[request.messages[-1], answer])
+    live = replace(request, messages=(*request.messages, answer))
+    fork = SummaryFork(RequestSizer(model, "openrouter"), live, 100_000, 4_096, False)
+    summarizer = replace(_summarizer(model), clock=lambda: _TS + 50)
+    state = ChunkState(summarizer.model, None, fork=fork, fork_only=True)
+
+    assert answer.metrics.tokens.total_tokens == 525
+    assert answer.metrics.context == (None if idle_sends else TokenCounts(input_tokens=500))
+    assert sent == 1
+    with capture_logs() as logs:
+        chunk = await summarize_chunk(summarizer, None, [run], state=state)
+    assert sent - 1 == idle_sends
+    if idle_sends:
+        assert chunk is not None
+        assert chunk.summary == "Summary"
+    else:
+        assert chunk is None
+        assert any(log.get("fork_skip_reason") == "cache_not_populated" for log in logs)
+
+
+@pytest.mark.asyncio
 async def test_wire_openrouter_claude_prompt_hold_fork_is_read_only(tmp_path: Path) -> None:
     bodies: list[dict[str, Any]] = []
     model_id = "anthropic/claude-opus-5.5"
@@ -771,6 +949,8 @@ async def test_wire_openrouter_claude_prompt_hold_fork_is_read_only(tmp_path: Pa
     )
     m2 = (_msg("system", "System v2."), u1, t1.message, u2)
     t2 = await complete(model, ModelRequest(messages=m2, tools=(_TOOL,), prompt_hold=hold_path))
+    # The model loop, not the wire adapter, stamps cache routing on the completed answer.
+    t2.message.meta = replace(t2.message.meta, cache_routing=model.cache_route_key)
     assert hold_path.exists()
     os.utime(hold_path, (time.time() - 10.0, time.time() - 10.0))
     before = (hold_path.read_bytes(), hold_path.stat().st_mtime_ns)
@@ -793,7 +973,11 @@ async def test_wire_openrouter_claude_prompt_hold_fork_is_read_only(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_wire_codex_fork_preserves_prompt_cache_key_and_session_id(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cache_reload", [None, "request_params", "extra_body"])
+async def test_wire_codex_fork_preserves_prompt_cache_key_and_session_id(
+    tmp_path: Path,
+    cache_reload: str | None,
+) -> None:
     placeholders, paths = write_cli_logins(tmp_path), runtime_paths_for(tmp_path)
     recorded: list[tuple[dict[str, str], dict[str, Any]]] = []
     unbound_bodies: list[dict[str, Any]] = []
@@ -809,6 +993,7 @@ async def test_wire_codex_fork_preserves_prompt_cache_key_and_session_id(tmp_pat
     def make_codex(
         exec_id: ToolExecutionIdentity | None,
         handler: Callable[[httpx.Request], httpx.Response],
+        config: ModelConfig = model_cfg,
     ) -> ModelProvider:
         rt = ProviderRuntime(
             runtime_paths=paths,
@@ -816,7 +1001,7 @@ async def test_wire_codex_fork_preserves_prompt_cache_key_and_session_id(tmp_pat
             codex_default_instructions=CODEX_DEFAULT_INSTRUCTIONS,
             http_client=httpx2.AsyncClient(transport=httpx2_transport(handler)),
         )
-        return pipeline_provider(build_provider(model_cfg, rt))
+        return pipeline_provider(build_provider(config, rt))
 
     exec_id = ToolExecutionIdentity(
         "matrix",
@@ -828,11 +1013,35 @@ async def test_wire_codex_fork_preserves_prompt_cache_key_and_session_id(tmp_pat
         "!room:example.org:$t",
     )
     active = make_codex(exec_id, respond)
-    unbound = make_codex(None, lambda req: (unbound_bodies.append(json.loads(req.content)), respond(req))[1])
+
+    def respond_unbound(request: httpx.Request) -> httpx.Response:
+        unbound_bodies.append(json.loads(request.content))
+        return respond(request)
+
+    unbound = make_codex(None, respond_unbound)
     live = ModelRequest(messages=(*_SYS, _msg("user", "Explain caching.")))
     turn = await complete(active, live)
     stamp_request_identity(turn.message, active, live)
-    assert turn.message.meta.cache_routing == cache_routing_digest(active.model_params)
+    assert turn.message.meta.cache_routing == active.cache_route_key
+
+    if cache_reload is not None:
+        overrides = {"prompt_cache_key": "reloaded-key"}
+        params = overrides if cache_reload == "request_params" else {"extra_body": overrides}
+        config = model_cfg.model_copy(
+            update={"extra_kwargs": {**(model_cfg.extra_kwargs or {}), "request_params": params}},
+        )
+        reloaded = make_codex(exec_id, respond, config)
+        assert active.cache_route_key != reloaded.cache_route_key
+        live_prefix = replace(live, messages=(*live.messages, turn.message))
+        runs = [_completed_run("r1", messages=[live.messages[1], turn.message])]
+        queued = SummaryFork(RequestSizer(reloaded, "codex"), live_prefix, 200_000, 8_192, False)
+        summarizer = _summarizer(reloaded, sid="sess-codex")
+        state = ChunkState(summarizer.model, None, fork=queued, fork_only=True)
+        with capture_logs() as logs:
+            assert await summarize_chunk(summarizer, None, runs, state=state) is None
+        assert len(recorded) == 1
+        assert any(log.get("fork_skip_reason") == "routing_key_mismatch" for log in logs)
+        return
 
     fork = SummaryFork(
         RequestSizer(active, "codex"),
@@ -1075,7 +1284,8 @@ async def test_pre_reply_auto_compaction_skips_fork_for_different_requester_rout
         system_messages=_SYS,
         toolkits=(AdaptedToolkit(name="search_kit", functions=(search_tool,), instructions=None),),
     )
-    turn = TurnMessages(prompt=_msg("user", "Alice prompt"))
+    # Bob cannot reuse Alice's usage anchor, so the replay estimate must itself reach the threshold.
+    turn = TurnMessages(prompt=_msg("user", "Alice prompt " * 4_000))
     req = build_request(summary=None, history=[], turn=turn, media=MediaInputs())
     events = run_agent(
         alice_spec,
@@ -1088,7 +1298,7 @@ async def test_pre_reply_auto_compaction_skips_fork_for_different_requester_rout
     assert isinstance(finished, RunFinished)
     assert isinstance(finished.record, RunRecord)
     alice_answer = finished.record.messages[-1]
-    assert alice_answer.meta.cache_routing == cache_routing_digest(alice_model.model_params)
+    assert alice_answer.meta.cache_routing == alice_model.cache_route_key
 
     stored_run = _completed_run("r-alice", messages=[turn.prompt, alice_answer])
     xml_calls = SummaryCalls(summary="xml-for-bob-pre-reply")

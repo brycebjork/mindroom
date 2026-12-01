@@ -268,6 +268,10 @@ class EventJournalStore:
         """Return whether this runtime's claim on the journal still holds and the journal can still be used."""
         return await self.backend.still_usable()
 
+    async def reply_delivery_open(self, entity_name: str, reply_id: str, delivery_id: str) -> bool:
+        """Check whether this reply can still reclaim the named delivery."""
+        return await self.backend.read(lambda t: replies.has_open_delivery(t, entity_name, reply_id, delivery_id))
+
     async def end_entity_replies(self, ends: Callable[[str], bool], *, now_ns: int) -> int:
         """End the open replies of the entities ``ends`` names, settling their runtime sources; return how many ended."""
         return await self.backend.write(
@@ -380,9 +384,28 @@ class ToolJobStore:
         """Return non-inline saved jobs whose ID starts with *prefix*."""
         return await self._backend.read(partial(tool_jobs.load_by_prefix, prefix=prefix))
 
-    async def load_listable(self, *, recipient: str, room_id: str | None) -> tuple[SavedToolJob, ...]:
-        """Return non-inline saved jobs belonging to *(recipient, room_id)*."""
-        return await self._backend.read(partial(tool_jobs.load_listable, recipient=recipient, room_id=room_id))
+    async def load_listable(
+        self,
+        *,
+        recipient: str,
+        room_id: str | None,
+        session_id: str,
+        limit: int | None = None,
+        after_updated_at_us: int | None = None,
+        after_job_id: str | None = None,
+    ) -> tuple[tool_jobs.ListableToolJob, ...]:
+        """Return cold non-inline jobs for one session in list order, optionally after a page cursor."""
+        return await self._backend.read(
+            partial(
+                tool_jobs.load_listable,
+                recipient=recipient,
+                room_id=room_id,
+                session_id=session_id,
+                limit=limit,
+                after_updated_at_us=after_updated_at_us,
+                after_job_id=after_job_id,
+            ),
+        )
 
     async def load_expirable(self, *, inline_before: datetime, ended_before: datetime) -> tuple[SavedToolJob, ...]:
         """Return terminal saved jobs older than the inline or non-inline retention cutoff."""

@@ -20,6 +20,7 @@ Use these tools to inspect and edit files, run shell commands or Python, manage 
 - [`shared_directories`] - Directories an agent creates and invites other agents to read.
 - [`docker`] - Docker container, image, volume, and network management.
 - [`calculator`] - Exact arithmetic without code execution.
+- [`code_mode`] - Compose an agent's tools in sandboxed Python without shell access.
 - [`python_sandbox`] - Sandboxed Python for in-memory calculations, data parsing, dates, and text processing.
 - [`reasoning`] - `think` and `analyze` scratchpad steps.
 - [`file_generation`] - JSON, CSV, PDF, DOCX, HTML, text, and source-code file exports.
@@ -30,7 +31,7 @@ Use these tools to inspect and edit files, run shell commands or Python, manage 
 
 None of these tools needs credentials or dashboard setup; `docker` needs Docker daemon access in the runtime that runs it.
 `docker`, `file_generation`, and `visualization` depend on the `docker`, `reportlab` and `python-docx`, and `matplotlib` packages, which install on first use unless [automatic dependency installation](index.md#automatic-dependency-installation) is disabled.
-`python_sandbox` needs `pydantic-monty`, available through the `mindroom[python_sandbox]` extra.
+`code_mode` and `python_sandbox` need `pydantic-monty`. Install the corresponding extra: `mindroom[code_mode]` or `mindroom[python_sandbox]`.
 
 ### Where these tools run
 
@@ -51,6 +52,7 @@ It is the working directory (`base_dir`) of `filesystem` and `shell`, and genera
 Supported tools also take an optional `mindroom_output_path` argument.
 Set it to a workspace-relative file path to save the tool's full output to that file and return a short receipt to the model instead.
 The path must name a file inside the workspace; absolute paths, `..`, paths that start with `~` or contain `$` or `%`, symlinks, and paths inside a `.git` directory are refused.
+Failures reported as tool errors stay inline unless oversized, in which case they auto-save without writing to `mindroom_output_path`; a shell command that exits nonzero still saves its output to the requested path.
 Without `mindroom_output_path`, outputs larger than `defaults.tool_output_auto_save_threshold_bytes` (integer, at least 1, default `51200`, which is 50 KiB) are saved under `mindroom_tool_outputs/` in the workspace, and the model receives the path, size, format, a preview, and a note to read the file in parts, because reading it whole would only save it again.
 Later auto-saves sweep generated files in `mindroom_tool_outputs/` older than 24 hours and normally retain at most 128; use `mindroom_output_path` for files you need to keep.
 `MINDROOM_TOOL_OUTPUT_REDIRECT_MAX_BYTES` sets the largest output either kind of save writes (default 64 MiB).
@@ -145,6 +147,7 @@ delete_file("scratch/todo.txt")
 
 `shell` provides `run_shell_command()`, which accepts a shell command string or a list of argv strings.
 It runs commands only in a worker unless [`defaults.allow_shell_without_worker: true`](../configuration/agents.md#defaults) lets them run in the MindRoom process; otherwise each call there is refused.
+Eligible agents can run `mindroom-agent python` inside `shell` to batch tool calls in [Code Mode](code-mode.md).
 Command strings run through non-login `bash -c`; pass `["bash", "-lc", "command"]` when login-shell startup files are needed, and use a multi-item argv list when exact argument boundaries matter.
 The tool returns stdout, then any stderr under `Stderr:`.
 Without `tail`, foreground output above 50 KiB (the default byte threshold) or 2,000 lines combined is saved to `mindroom_tool_outputs/` when a writable workspace is available.
@@ -155,19 +158,23 @@ Shell buffers at most 256 KiB per stream for inline output.
 Stdout and stderr share the saved-output byte limit, and the receipt reports if only the first part was saved.
 When `tail` or the cap leaves lines out of a successful result, it starts with a notice for each stream that lost lines, such as `[Showing the last 100 of 230 lines. Pass a larger tail, or narrow the command.]` or `[Showing the last 100 of 230 stderr lines. ...]`.
 Blank lines count as lines in a notice and in the tail; output shown whole loses only its trailing newlines, and stderr of only blank lines still gets its `Stderr:` heading.
-A result that leads with a status line keeps it first and puts the notice at the start of the stream it describes: `Exit code <code>` on a failure, `Stopped after <timeout>s.` at the timeout, and `Status: FINISHED` or `Status: RUNNING` when a background command is checked.
+A result that leads with a status line keeps it first and puts the notice at the start of the stream it describes: `Exit code <code>` on a failure, `Stopped after <N>s.` at the timeout, and `Status: FINISHED` or `Status: RUNNING` when a background command is checked.
 By default, the command starts in the agent's workspace or its configured workdir.
 Pass `workdir` to start a single call in a different existing directory: relative paths start from the default directory, absolute paths may be outside the workspace, and `~` or `~/...` uses the command's `HOME`.
-With `mindroom_output_path`, the complete output is saved to that file instead, and the receipt includes `exit_code` whenever the command exits non-zero or is killed, such as by the OOM killer, even when no file is saved; a command stopped at its `timeout` reports the stop instead.
+With `mindroom_output_path`, the complete output is saved to that file instead, and the receipt includes `exit_code` whenever the command exits non-zero or is killed, such as by the OOM killer, even when no file is saved; a command stopped at its `kill_after` limit reports the stop instead.
 A successful command saves its stdout alone, and when it also printed to stderr, the receipt gives its size as `stderr_bytes`; add `2>&1` to the command to save that text too.
 
-By default a shell call waits at most 120 seconds in the foreground.
-A command with `timeout` <= 120 that is still running after `timeout` seconds is stopped together with the processes it started, and the tool returns its output so far after `Stopped after <timeout>s.`.
-When `timeout` is omitted or > 120 and the command is still running after 120 seconds, a call that runs as a [background job](agent-orchestration.md#background-jobs) (with `background_after` unset) returns a job handle while the command continues until completion, its `timeout`, or job cancellation; any other turn-scoped call (including subagent calls, minimal-mode turns, and turns with background jobs off) moves the command to the background, streams ongoing stdout and stderr into a bounded live log file under `.mindroom/shell/` ending with the exit status, returns its PID, log path, and wait/stop commands, and stops the process group automatically when `timeout` (if set) expires or when the turn ends.
-A managed top-level job still saves `mindroom_output_path` when it completes; a command stopped at its timeout or backgrounded in the current turn does not save an explicit redirect.
+`kill_after` stops the command and its process group after N seconds and returns output so far after `Stopped after <N>s.`.
+For managed jobs or for turn-scoped calls outside the [local sandbox](#workers-vs-local-os-sandbox), omit `kill_after` unless the command may hang.
+A [managed job](agent-orchestration.md#background-jobs) that is still running when `background_after` elapses (120 seconds by default) returns a job handle and continues until completion, `kill_after`, or cancellation.
+Outside a managed job or local sandbox, a turn-scoped shell call still running at 120 seconds moves to the background if `kill_after` is omitted or above 120 seconds.
+The handoff returns the PID and a path to the bounded live log of both streams, normally under `.mindroom/shell/`; the command stops when `kill_after` expires or the turn ends.
+The returned `Wait:` command waits up to 110 seconds for the background process, then prints the last 200 lines of its log, even from a different `workdir`.
+With neither a turn scope nor an enclosing managed job, there is no handoff and omitting `kill_after` stops the command at 120 seconds; set `kill_after` above 120 seconds for longer commands.
+A managed top-level job still saves `mindroom_output_path` when it completes; a command stopped at its `kill_after` limit or backgrounded in the current turn does not save an explicit redirect.
 An inline timeout can still auto-save large output captured before the stop.
 While a job's command runs, `job(action="list")` shows the last lines of its output, and cancelling the job stops the command.
-A command that exits non-zero or stops at its timeout returns an error result, so its job ends `failed`; its summary in `job(action="list")`, the first 500 characters of that result, includes the `Exit code <code>` or `Stopped after <timeout>s.` line (or an output-file receipt), and `job(action="wait")` / `job(action="collect")` still deliver that full output.
+A command that exits non-zero or stops at its `kill_after` limit returns an error result, so its job ends `failed`; its summary in `job(action="list")`, the first 500 characters of that result, includes the `Exit code <code>` or `Stopped after <N>s.` line (or an output-file receipt), and `job(action="wait")` / `job(action="collect")` still deliver that full output.
 A process started with `nohup cmd > out.log 2>&1 &` keeps running after its command ends on its own, but not after a stop; without `MINDROOM_SHELL_SYSTEMD_SLICE`, only a process started in its own session, such as with `setsid`, survives a stop (with `MINDROOM_SHELL_SYSTEMD_SLICE`, stopping kills the command's entire systemd scope, including `setsid` children).
 For how stopping a response and worker restarts affect running commands, see [Stopping and background commands](../deployment/sandbox-proxy.md#stopping-and-background-commands).
 
@@ -196,7 +203,8 @@ Sandboxed commands do not inherit the agent CLI grant, plugin environment change
 On Linux, `full` shares the host network namespace.
 On macOS there is no kernel PID namespace, so detached children can outlive the command but remain inside Seatbelt.
 On macOS, write scratch files under the private `$TMPDIR`; literal `/tmp` is not remapped.
-Local sandboxed commands stay in the foreground of their tool call; set `timeout` for long commands rather than detaching them.
+Local sandboxed commands stay in the foreground of their tool call and should not be detached.
+Without a managed job, or inside a delegated subagent, they stop at `kill_after` or after 120 seconds if it is omitted, so set `kill_after` above 120 seconds when a command needs longer.
 A Git worktree whose `.git` file points outside the sandbox's readable paths cannot use that external gitdir.
 Host files in read-only system paths such as `/etc` may still be readable if they are outside MindRoom's config and storage and are not referenced by its file-backed credential settings.
 If a sandbox root is refused because it contains a configured credential file, move the credential outside the workspace, thread workdir, and shared directories.
@@ -229,7 +237,7 @@ agents:
 ```python
 run_shell_command("git status --short", tail=50, workdir="projects/site")
 run_shell_command(["git", "status", "--short"], tail=50)
-run_shell_command(["bash", "-lc", "make test"], timeout=900)
+run_shell_command(["bash", "-lc", "make test"])
 run_shell_command("nohup npm run dev > dev.log 2>&1 &")
 ```
 
@@ -308,8 +316,8 @@ agents:
 ```
 
 ```python
-run_shell_command("bash e2e/shard.sh 0 2", worker="e2e-0", resource_profile="large", timeout=3600, background_after=0)
-run_shell_command("bash e2e/shard.sh 1 2", worker="e2e-1", resource_profile="large", timeout=3600, background_after=0)
+run_shell_command("bash e2e/shard.sh 0 2", worker="e2e-0", resource_profile="large", background_after=0)
+run_shell_command("bash e2e/shard.sh 1 2", worker="e2e-1", resource_profile="large", background_after=0)
 ```
 
 - `worker` is a name of 1 to 32 lowercase letters, digits, or hyphens that starts with a letter or digit.
@@ -569,10 +577,33 @@ calculate("factorial", 6)
 calculate("is_prime", 97)
 ```
 
+## [`code_mode`]
+
+Add `code_mode` to an agent's `tools` to call its other authorized tools from one Python snippet. No `shell` toolkit is needed.
+Each `code_mode(code, timeout=None)` call runs in a fresh Monty worker with no direct filesystem, network, environment, or subprocess access.
+Discover callable tools with `list_tools()`, `search_tools(query)`, or `describe_tool(toolkit, function)`.
+Approval-gated tools, jobs, run controls, delegation, and recursive Code Mode calls are not available inside the script.
+The guest catalog excludes shell and filesystem tools, sandbox execution tools (but not inspection tools), and tools that wait for human input.
+
+```python
+import json
+
+first = json.loads(tool("calculator", "calculate", action="multiply", a=6, b=7))
+second = json.loads(tool("calculator.calculate", action="add", a=first["result"], b=1))
+second["result"]  # 43
+```
+
+`batch([(toolkit, function, kwargs), ...], max_concurrent=8)` runs independent calls concurrently and returns one result or error per item, in input order.
+A failed `tool()` call raises `RuntimeError` in the script. The tool returns bounded printed output, the final expression's value if not `None`, and a call summary.
+Intermediate results and derived tool arguments stay out of the model context, reply recovery records, and `tool_calls.jsonl` unless the script prints them, returns them, or raises an uncaught exception containing them. Individual tools may still write to their own application logs.
+The timeout defaults to 30 seconds and can be raised to 120. After the deadline, no more guest calls start; cleanup waits for any synchronous host tool already running to finish safely.
+Each script has a maximum of 64 tool calls, subject to the remaining turn budget.
+
 ## [`python_sandbox`]
 
 Add `python_sandbox` to an agent's `tools` to run `python_sandbox(code, timeout=None)` for in-memory tasks such as parsing JSON, summing data, or computing dates.
 Each call runs a fresh Monty sandbox supporting a subset of Python 3.14 and its standard library.
+Unlike [tool-calling Python modes](code-mode.md#choose-the-right-python-mode), `python_sandbox` cannot call MindRoom tools.
 It cannot access the filesystem, network, or environment variables, start subprocesses, or import third-party packages such as NumPy or pandas.
 The tool returns printed text and the last expression's value, if any.
 The optional `timeout` is in seconds and can shorten, but not raise, the configured timeout.

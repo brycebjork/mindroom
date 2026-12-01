@@ -25,15 +25,13 @@ from mindroom.tool_jobs.runtime import (
     get_background_runtime,
     workflow_job_standing,
 )
-from mindroom.tool_jobs.settings import background_tool_jobs_enabled, toolkit_is_background_excluded
 from mindroom.tool_system.authoring import Toolkit, tool
 from mindroom.tool_system.invocation import current_tool_call
 from mindroom.tool_system.runtime_context import ToolRuntimeContext, get_tool_runtime_context, tool_runtime_context
-from mindroom.tool_system.tool_hooks import dispatch_external_tool_hooks
 from mindroom.tools.native_helpers import validate_action_params
 from mindroom.workers.models import ScriptResourceProfileName  # noqa: TC001 - the tool schema reads it at runtime.
 from mindroom.workflow_runs.answers import handle_workflow_answer
-from mindroom.workflow_runs.limits import WorkflowLimits, ceiling, limit_reached, run_usage
+from mindroom.workflow_runs.limits import WorkflowLimits, ceiling, limit_reached, run_usage, validate_max_cost_usd
 from mindroom.workflow_runs.models import (
     LIVE_NODE_STATES,
     TERMINAL_RUN_STATES,
@@ -46,7 +44,13 @@ from mindroom.workflow_runs.nodes import resolve_source
 from mindroom.workflow_runs.peers import all_messages, all_state
 from mindroom.workflow_runs.replay import calling_node, nested_key, result_digest
 from mindroom.workflow_runs.saved import list_saved, save_source
-from mindroom.workflow_runs.start import preflight_source, reserve_workflow, validate_max_cost_usd, workflow_limits
+from mindroom.workflow_runs.start import (
+    preflight_source,
+    reserve_workflow,
+    start_workflow_hooks,
+    workflow_jobs_enabled,
+    workflow_limits,
+)
 from mindroom.workflow_runs.store import WorkflowRunNotFoundError, WorkflowRunStoreError, owned_run
 
 if TYPE_CHECKING:
@@ -85,7 +89,7 @@ Use 3-6 word titles and saved names of 1-64 characters matching `[a-z0-9][a-z0-9
                                    run, send, inbox, state, now, random, PartialFailure)
     def main(args):
         phase("Research")
-        try: notes = foreach(args["topics"], lambda t: agent(f"Research {t}. Cite sources."))
+        try: notes = foreach(args["topics"], lambda t: agent(f"Research {t}. Cite sources."), name="Research topics")
         except PartialFailure as e: notes = e.ok  # or leave uncaught to fail run
         draft = agent("Write report:\\n\\n" + "\\n\\n".join(notes))
         for _ in range(3):
@@ -95,16 +99,17 @@ Use 3-6 word titles and saved names of 1-64 characters matching `[a-z0-9][a-z0-9
             draft = agent(f"Fix: {chk['problems']}\\n\\n{draft}")
         return draft
     # Multi-turn loop: dev, rev = spawn("dev"), spawn("rev", system="Review diffs. Reply APPROVE or list issues.")
-    #   tests, r = shell(cmd), rev.ask("Review `git diff main`."); dev.ask(f"Fix:\\n{tests.output}\\n{r}")
+    #   tests, r = shell(cmd, name="Run tests"), rev.ask("Review `git diff main`."); dev.ask(f"Fix:\\n{tests.output}\\n{r}")
     # Peers: parallel([lambda: agent("Propose API to 'fe' via send_peer_message; poll read_peer_messages(20) x4; set_shared_state('contract', d); send DONE.", name="be"),
-    #                  lambda: agent("Poll read_peer_messages(20) x4; reply via send_peer_message; stop on DONE.", name="fe")]); return state.get("contract")
+    #                  lambda: agent("Poll read_peer_messages(20) x4; reply via send_peer_message; stop on DONE.", name="fe")], name="Design API"); return state.get("contract")
 
 SDK:
 - agent(prompt, *, schema=None, name=None, agent=None, model=None, system=None, tools=None, skills=None, knowledge=None, profile=None, minimal=False, timeout=None, output_path=None, dedicated_worker=None, resource_profile=None, sandbox=None, mount_dir=None, mount_read_only=None): fresh copy of you (all tools, no conversation memory—include full context in prompt); returns text or parsed JSON if schema (JSON Schema dict; retries up to 5 turns, then AgentError kind "schema", or "indeterminate" if a turn used tools; mutually exclusive with output_path). agent="other" runs that configured agent; name is label/peer address only. model: from Models below. system: replaces prompt; tools/skills/knowledge: subset lists (require system). profile: subagents/<profile>.md. minimal=True: cheap single-shell copy. timeout: seconds before cancel. output_path: also writes returned answer to caller workspace file. dedicated_worker=True: isolated container; resource_profile: worker size. sandbox=True (or mount_dir with optional mount_read_only=True on self-copy): isolated K8s sandbox pod with only shell/filesystem (no credentials, memory, skills, knowledge, or peer mail). Failures raise AgentError.
-- foreach(items, fn, *, max_concurrent=None) / parallel([fn1, fn2], *, max_concurrent=None): run in parallel (up to max_concurrent), returning ordered results (use foreach over items, not lambda lists; may nest). On any failure, waits for siblings then raises PartialFailure (.ok, .results, .errors; uncaught fails run).
+- foreach(items, fn, *, max_concurrent=None, name=None, item_label=None) / parallel([fn1, fn2], *, max_concurrent=None, name=None): run in parallel (up to max_concurrent), returning ordered results (use foreach over items, not lambda lists; may nest). On any failure, waits for siblings then raises PartialFailure (.ok, .results, .errors; uncaught fails run). name labels the group in the run view.
+  By default, foreach items are not used as labels. An item_label callback labels branches; return only safe display text because labels are visible in the room.
 - s = spawn(name, **agent_opts): stateful session; s.ask(message, *, schema=None, timeout=None) continues it (concurrent asks on one session fail; run two sessions via parallel).
 - ask_user(question, options=None): asks user in thread (option buttons or free text); only this branch waits while parallel branches continue.
-- shell(command, *, timeout=3600, tail=2000, cached=True, worker=None, resource_profile=None, sandbox=None, mount_dir=None, mount_read_only=None, workdir=None) -> .ok, .exit_code, .output (last 50 KiB max; redirect to file for more; worker= reuses a run-scoped K8s pod, sandbox=True/mount_dir= without worker= runs an ephemeral sandbox pod). workdir changes only this command's starting directory. tool(toolkit, function, /, *, cached=True, **arguments) calls any other tool of yours.
+- shell(command, *, timeout=3600, tail=2000, cached=True, worker=None, resource_profile=None, sandbox=None, mount_dir=None, mount_read_only=None, workdir=None, name=None) -> .ok, .exit_code, .output (last 50 KiB max; redirect to file for more; worker= reuses a run-scoped K8s pod, sandbox=True/mount_dir= without worker= runs an ephemeral sandbox pod). workdir changes only this command's starting directory. name labels the command in the run view. tool(toolkit, function, /, *, cached=True, **arguments) calls any other tool of yours.
 - phase(title) groups calls (or use with phase(title):); log(text) emits progress; run(name, args=None) runs a saved workflow inline. now() and random() return a UTC datetime and a float in [0, 1), respectively, both remembered across resume.
 - Peers & shared state: every unsandboxed workflow agent automatically has send_peer_message(to, text), read_peer_messages(wait_seconds=0), list_peers(), get_shared_state(key=None), set_shared_state(key, value), ask_user(question, options=None). Address by name, "*" (all unfinished agents), or "script"; tell agents in prompts whom to message. Unread-only cursor: read_peer_messages/inbox return {messages: [{from, text, sent_at}], note?}; waiting frees slot until mail or timeout ("No message arrived within <N> s.")—prefer short bounded loops (10-30s x N rounds); mail to unstarted peers is queued. Script uses send(to, text), inbox(wait_seconds=0), state.get(key, default=None) (returns value directly), state.set(key, value). set_shared_state/state.set accept raw JSON values (don't json.dumps), last-write-wins (one writer/key); get_shared_state(key) returns {key, found, value} (or full dict if omitted).
 
@@ -481,19 +486,7 @@ class WorkflowTools(Toolkit, ManagedJobToolkit):
                 {k: v for k, v in arguments.items() if k != "action"},
             )
             engine, context = _runtime()
-            # The plugins' hooks of a call, which the job's own task does not run for it: a decline reserves nothing.
-            hooks = partial(
-                dispatch_external_tool_hooks,
-                execution_identity=context.execution_identity,
-                config=context.config,
-                runtime_paths=context.runtime_paths,
-                tool_name=function_name,
-                arguments=arguments,
-            )
-            if (declined := await hooks(before=True, registered_toolkit="workflow")) is not None:
-                await hooks(before=False, result=declined, blocked=True)
-                return declined
-            after = partial(hooks, before=False)
+            after = await start_workflow_hooks(context, arguments)
             if action == "resume":
                 return await _resume_job(engine, context, arguments, self.limits, job_id, runtime, after=after)
             run = await reserve_workflow(self.limits, engine, context, job_id, arguments, job_id=job_id)
@@ -819,7 +812,7 @@ def _runtime() -> tuple[WorkflowEngine, ToolRuntimeContext]:
 def _waiting_runtime() -> tuple[WorkflowEngine, ToolRuntimeContext]:
     """Return the runtime of a call that waits for its run itself, which only a call inside another agent's turn may."""
     engine, context = _runtime()
-    if running_child_id() is None and not _jobs_enabled(context):
+    if running_child_id() is None and not workflow_jobs_enabled(context.config, context.runtime_paths):
         # A top-level call is a job or nothing.
         raise WorkflowRunStoreError(_NEEDS_JOBS)
     return engine, context
@@ -827,11 +820,6 @@ def _waiting_runtime() -> tuple[WorkflowEngine, ToolRuntimeContext]:
 
 def _owned(engine: WorkflowEngine, context: ToolRuntimeContext, run_id: str) -> WorkflowRun:
     return owned_run(engine.store, run_id, agent_name=context.agent_name, requester_id=context.requester_id)
-
-
-def _jobs_enabled(context: ToolRuntimeContext) -> bool:
-    config, paths = context.config, context.runtime_paths
-    return background_tool_jobs_enabled(config, paths) and not toolkit_is_background_excluded("workflow", config, paths)
 
 
 def _outer_call() -> tuple[str, str, int] | None:

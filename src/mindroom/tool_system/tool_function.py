@@ -13,6 +13,7 @@ from mindroom.llm.provider import ToolSpec
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 
+    from mindroom.agent_loop.tools import NestedToolHost
     from mindroom.llm.media import Audio, Image, Video
     from mindroom.llm.provider import MediaKind
     from mindroom.llm.runs import ToolExecution
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
 type ToolkitClose = Callable[[], Awaitable[None]]
 type ToolkitConnect = Callable[[], Awaitable[ToolkitClose | None]]
+type ToolRunBind = Callable[[NestedToolHost], BoundToolRun]
 
 OUTPUT_PATH_ARGUMENT = "mindroom_output_path"
 
@@ -51,6 +53,14 @@ CONFIRMATION_GATES = frozenset({ToolGate.CONFIRM, ToolGate.POLICY})
 POLICY_CONFIRMATION_APPROVAL_TYPE = "mindroom_policy"
 
 
+@dataclass(frozen=True, slots=True)
+class BoundToolRun:
+    """A tool's innermost middleware for one native run and its optional cleanup."""
+
+    middleware: ToolMiddleware
+    close: ToolkitClose | None = None
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolFunction:
     """One callable tool with its model-facing definition and the flags the loop reads.
@@ -62,6 +72,8 @@ class ToolFunction:
     compactness or capability gating, so scheduled-call validation still accepts and type-checks them against the
     entrypoint without reopening parameters hidden because an action was disabled.
     ``description`` and ``strict`` are None when the tool never set them, which the wire omits.
+    ``output_schema`` and ``returns`` are discovery metadata only, not part of the provider tool definition.
+    ``managed_description``, if set, replaces the description when ``background_after`` is projected.
     ``gate`` says why a call waits before it runs, None for a function whose calls run at once.
     ``stop_after_call`` stops the run after every call of the function, and ``may_stop_run`` marks a function whose
     call stops it only when the call's outcome says so (``ToolOutcome.stop_after_call``), as a model switch for the
@@ -70,8 +82,8 @@ class ToolFunction:
     ``background_after`` and ``mindroom_output_path`` parameters; runtime job execution and large-result auto-save stay
     active even when a function opts out of advertising them. ``allow_output_files`` controls whether the framework
     may write a result to the workspace at all, including CLI result projection.
-    ``middleware`` is the function's own policy, which every call of it runs innermost, inside whatever policy the
-    caller runs, such as the computer announcement of the browser that gives an agent its worker computer.
+    ``middleware`` is the function's own policy, which every call of it runs inside whatever policy the caller runs.
+    ``bind_run``, if set, adds innermost middleware for the duration of a native run.
     ``toolkit`` is the authored toolkit an agent is offered the function from, which approvals, scheduled calls, and
     tool jobs name it by; for an implied or preset tool that is the tool that brings it in.
     ``registered_toolkit`` is the registered tool the function comes from, which the agent CLI reaches it under,
@@ -87,6 +99,9 @@ class ToolFunction:
     registered_toolkit: str | None = None
     description: str | None
     parameters: Mapping[str, Any]
+    output_schema: dict[str, Any] | None = None
+    returns: str | None = None
+    managed_description: str | None = None
     nullable_optional_parameters: frozenset[str] = frozenset()
     compat_parameters: frozenset[str] = frozenset()
     strict: bool | None = None
@@ -101,6 +116,12 @@ class ToolFunction:
     read_only: bool = False
     entrypoint: Callable[..., Any]
     middleware: tuple[ToolMiddleware, ...] = ()
+    bind_run: ToolRunBind | None = None
+
+    @property
+    def requires_native_run(self) -> bool:
+        """Whether this function needs the agent loop to bind it to its run."""
+        return self.bind_run is not None
 
     @property
     def controls_run(self) -> bool:
@@ -181,9 +202,10 @@ async def close_toolkits(closes: list[ToolkitClose]) -> None:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolValue:
-    """A finished tool value: the text the model reads and the media the tool produced."""
+    """Presentation text, optional explicit JSON data for programmatic callers, and any media."""
 
     content: str
+    structured_content: object | None = None
     images: tuple[Image, ...] = ()
     audios: tuple[Audio, ...] = ()
     videos: tuple[Video, ...] = ()
@@ -218,6 +240,29 @@ class ToolOutcome(ToolValue):
     counts_as_tool_failure: bool = True
     refused_by: Literal["plugin_hook", "approval"] | None = None
     saved_output: dict[str, object] | None = None
+
+
+def tool_outcome(
+    value: ToolValue,
+    *,
+    stop_after_call: bool = False,
+    is_error: bool,
+    counts_as_tool_failure: bool = True,
+    saved_output: dict[str, object] | None = None,
+) -> ToolOutcome:
+    """Carry the tool value into an outcome, which stops the run or fails as given."""
+    return ToolOutcome(
+        content=value.content,
+        structured_content=value.structured_content,
+        images=value.images,
+        audios=value.audios,
+        videos=value.videos,
+        files=value.files,
+        stop_after_call=stop_after_call,
+        is_error=is_error,
+        counts_as_tool_failure=counts_as_tool_failure,
+        saved_output=saved_output,
+    )
 
 
 def _normalize_file(file: File) -> File:

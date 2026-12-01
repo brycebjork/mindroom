@@ -4,61 +4,53 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, replace
-from functools import partial
-from itertools import takewhile
+import time
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
-from mindroom.constants import AI_RUN_METADATA_KEY, PROMPT_CACHE_IDLE_SECONDS
+from mindroom.constants import AI_RUN_METADATA_KEY
 from mindroom.history.compaction import compact_scope_history, scope_usage_recorder
-from mindroom.history.native import configure_native_history, native_history_route, with_native_history
-from mindroom.history.replay import estimate_summary_tokens, prompt_visible_history, scope_visible_runs
-from mindroom.history.request_messages import request_layout
-from mindroom.history.runtime import extract_last_static_tokens, scope_fork_from_warm_frame, summary_cap_for_runs
-from mindroom.history.storage import read_scope_state
-from mindroom.history.summarizer import load_summarizer
-from mindroom.history.tool_pruning import (
-    PRUNED_TOOL_OUTPUT_VERSION,
-    can_prune_tool_outputs,
-    select_cold_turn_prune_ids,
-    tier1_min_headroom,
+from mindroom.history.native_checkpoint import (
+    compact_native_scope,
+    native_prefix_overhead,
+    pending_idle_compaction_is_current,
 )
-from mindroom.history.types import owner_scope
-from mindroom.llm.prompt_cache import assess_idle_prompt_cache, prompt_activity_window
-from mindroom.llm.provider import ModelRequest, answering_identity
+from mindroom.history.replay import estimate_prompt_visible_history_tokens, estimate_summary_tokens, scope_visible_runs
+from mindroom.history.runtime import history_budget_for_runs, scope_fork_from_warm_frame
+from mindroom.history.storage import read_scope_state, set_pending_idle_compaction
+from mindroom.history.summarizer import Summarizer, SummaryModel
+from mindroom.history.tool_pruning import tier1_min_headroom
+from mindroom.history.types import PendingIdleCompaction, owner_scope
+from mindroom.llm.prompt_cache import prompt_activity_window
+from mindroom.llm.provider import answering_identity
 from mindroom.llm.runs import RunStatus
+from mindroom.logging_config import get_logger
 from mindroom.model_usage import message_context_tokens
-from mindroom.native_compaction import native_checkpoint_id, native_replay
+from mindroom.native_compaction import native_checkpoint_id
 from mindroom.providers.identity import model_identity
 from mindroom.providers.prompt_cache_policy import configured_prompt_cache_policy
+from mindroom.session_storage.lanes import run_session_storage_operation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from mindroom.config.main import Config
     from mindroom.config.models import IdleCompactionConfig, ModelConfig
-    from mindroom.constants import RuntimePaths
     from mindroom.history.compaction import CompactionCommitGuard
     from mindroom.history.session_context import ScopeSessionContext
+    from mindroom.history.summary_fork import SummaryFork
     from mindroom.history.types import CompactionOutcome, HistoryPreparationInputs, ResolvedHistoryExecutionPlan
     from mindroom.llm.messages import Message
-    from mindroom.llm.prompt_cache import PromptCachePolicy, PromptCacheState
+    from mindroom.llm.prompt_cache import PromptCachePolicy
     from mindroom.llm.provider import ModelIdentity, ModelProvider
     from mindroom.llm.runs import AnyRunRecord
+    from mindroom.llm.usage import MessageMetrics, ProviderCall
+    from mindroom.session_storage.store import ConversationStore
     from mindroom.session_storage.types import ConversationSession
 
 
+logger = get_logger(__name__)
 _PLAIN_ANSWER_WRAPPER_BYTES = 128  # Heuristic allowance for the serialized reply envelope.
-
-
-@dataclass(frozen=True, slots=True)
-class _IdleCandidateDecision:
-    """Whether a loaded conversation warrants a provider summary call, and the budgets used to decide."""
-
-    idle_threshold_tokens: int
-    history_tokens: int
-    max_summary_tokens: int
-    cache_is_warm: bool
 
 
 def idle_session_blocked(session: ConversationSession) -> bool:
@@ -89,31 +81,64 @@ def resolve_idle_prompt_cache_policy(config: Config, model_name: str) -> PromptC
     return configured_prompt_cache_policy(model_config) if model_config is not None else None
 
 
-def _latest_assistant_touch(visible_runs: Sequence[AnyRunRecord]) -> float | None:
-    """Return the newest possible cache touch from an assistant response."""
-    return max(
+def _latest_answer_window(visible_runs: Sequence[AnyRunRecord]) -> tuple[float, float] | None:
+    answer = next(
         (
-            window[1]
-            for run in visible_runs
-            for message in run.messages
-            if message.role == "assistant" and not message.from_history and (window := prompt_activity_window(message))
+            message
+            for run in reversed(visible_runs)
+            for message in reversed(run.messages)
+            if message.role == "assistant" and not message.from_history
         ),
-        default=None,
+        None,
     )
+    return prompt_activity_window(answer) if answer is not None else None
 
 
-def assess_conversation_quietness(
-    updated_at: int,
+def _idle_timing(
+    updated_at: float,
+    visible_runs: Sequence[AnyRunRecord],
+    now: float,
+) -> tuple[float | None, float | None]:
+    if (window := _latest_answer_window(visible_runs)) is None:
+        return None, None
+    earliest, latest = window
+    return round(max(0.0, now - max(float(updated_at), latest)), 1), round(max(0.0, now - earliest), 1)
+
+
+def idle_policy_eligible(policy: PromptCachePolicy | None, idle_seconds_override: int | None) -> bool:
+    """Allow automatic idle timing only for fixed TTLs, or an explicit opt-in for elastic caches."""
+    return policy is not None and (policy.fixed_ttl or idle_seconds_override is not None)
+
+
+def idle_compaction_window(
+    updated_at: float,
     visible_runs: Sequence[AnyRunRecord],
     *,
     policy: PromptCachePolicy | None,
     idle_seconds_override: int | None,
     now: float,
-) -> tuple[float, PromptCacheState]:
-    """Return the exact idle deadline and the route's current cache state."""
-    touched = max(float(updated_at), _latest_assistant_touch(visible_runs) or 0.0)
-    ttl = policy.cold_ttl_seconds if policy is not None else PROMPT_CACHE_IDLE_SECONDS
-    return touched + (idle_seconds_override or ttl), assess_idle_prompt_cache(policy, last_touched_at=touched, now=now)
+) -> tuple[float, float] | None:
+    """Return the planned fire time and conservative cache expiry, if there is room for a warm attempt."""
+    if not idle_policy_eligible(policy, idle_seconds_override):
+        return None
+    assert policy is not None
+    if (window := _latest_answer_window(visible_runs)) is None:
+        return None
+    earliest, latest = window
+    ttl = policy.warm_ttl_seconds
+    quiet_since = max(float(updated_at), latest)
+    expires = earliest + ttl
+    lead = min(300, ttl * 0.15)
+    min_quiet = min(30, ttl * 0.2)
+    headroom = min(15, ttl * 0.1)
+    fire_at = (
+        quiet_since + idle_seconds_override
+        if idle_seconds_override is not None
+        else max(quiet_since + min_quiet, expires - lead)
+    )
+    if fire_at >= expires - headroom or now >= expires:
+        return None
+    return fire_at, expires
 
 
 def _latest_usage_anchor(
@@ -179,141 +204,224 @@ def fast_below_idle_threshold(
     return reported + tail_bound < idle_threshold
 
 
-def _estimated_context_from_usage(
-    run: AnyRunRecord,
-    model: ModelProvider,
-    configured_provider: str | None,
-    request: ModelRequest,
-    history_tokens: int,
-) -> int | None:
-    if (anchor := _latest_usage_anchor(run, model.identity, configured_provider)) is None:
+def _idle_replay_budget(
+    fork: SummaryFork,
+    session: ConversationSession,
+    runs: Sequence[AnyRunRecord],
+    inputs: HistoryPreparationInputs,
+    threshold: int,
+    *,
+    now: float,
+    timing: tuple[float | None, float | None],
+) -> tuple[int, int, int, int, int | None] | None:
+    size = fork.sizer.size(fork.request, now=now)
+    if size.tokens < threshold:
         return None
-    answer, reported = anchor
-    route = request.native_compaction.route if request.native_compaction is not None else None
-    boundary = native_replay(request.messages, route, reset_scope=model.capabilities.replay_reset_scope).boundary
-    for index in range(len(request.messages) - 1, boundary, -1):
-        if request.messages[index].id == answer.id:
-            # As in RequestSizer, usage measures the input, not the answer and any later replayed messages.
-            tail = model.request_tokens(request, start=index) if index else history_tokens
-            return reported + tail
+    model = fork.sizer.model
+    if not size.cache.is_warm:
+        reason = "cache_not_warm"
+    elif (
+        fork.request.native_compaction is not None
+        and model.capabilities.native_compaction_on_demand
+        and (fork.context_window <= 0 or size.tokens > fork.input_limit_tokens)
+    ):
+        reason = "exceeds_context_window"
+    else:
+        before = estimate_prompt_visible_history_tokens(
+            session=session,
+            history_settings=inputs.history_settings,
+            model=model,
+        )
+        if fork.request.native_compaction is not None:
+            static_tokens, overhead = native_prefix_overhead(model, fork.request)
+            before = min(before, max(0, size.tokens - static_tokens))
+            summary_tokens = overhead - static_tokens
+        else:
+            static_tokens = 0
+            summary_tokens = estimate_summary_tokens(session, model)
+        if before - summary_tokens >= tier1_min_headroom(threshold):
+            limit = inputs.execution_plan.limit_tokens
+            if limit is None:
+                return before, before - 1, size.tokens, static_tokens, None
+            budget = history_budget_for_runs(runs, limit, model.identity)
+            cap = min(before - 1, limit // 2, budget)
+            return before, cap, size.tokens, static_tokens, budget if limit > 0 else None
+        reason = "insufficient_headroom"
+    idle_elapsed_s, cache_age_s = timing
+    logger.info(
+        "Idle compaction skipped",
+        kind="idle",
+        reason=reason,
+        scope=owner_scope(session).key,
+        session_id=session.session_id,
+        request_tokens=size.tokens,
+        threshold_tokens=threshold,
+        cache_reason=size.cache.reason,
+        idle_elapsed_s=idle_elapsed_s,
+        cache_age_s=cache_age_s,
+    )
     return None
 
 
-def _static_overhead(run: AnyRunRecord, model: ModelProvider, empty_tokens: int) -> int:
-    # The preflight count's non-history part includes the turn it answered. That turn is now part of history.
-    static = extract_last_static_tokens((run,), model.identity)
-    if not static:
-        return 0
-    prefix = takewhile(lambda message: message.role in {"system", "user"}, run.messages)
-    inputs = tuple(message for message in prefix if message.role == "user" and not message.from_history)
-    return max(0, static - (model.request_tokens(ModelRequest(messages=inputs)) - empty_tokens))
-
-
-def evaluate_idle_candidate(
-    *,
-    session: ConversationSession,
-    visible_runs: Sequence[AnyRunRecord],
-    inputs: HistoryPreparationInputs,
-    model: ModelProvider,
-    model_config: ModelConfig | None,
-    idle_threshold: int,
-    cache_state: PromptCacheState,
-) -> _IdleCandidateDecision | None:
-    """Size a nonempty snapshot and return its compaction budget only if it qualifies."""
-    runs, threshold = visible_runs, idle_threshold
-    configured_provider = model_config.provider if model_config is not None else None
-    settings, plan = inputs.history_settings, inputs.execution_plan
-    limit, identity = plan.limit_tokens, model.identity
-    replay = partial(prompt_visible_history, session, settings)
-    layout = partial(request_layout, summary=session.summary)
-    empty_tokens = model.request_tokens(ModelRequest(messages=()))
-    static_tokens = _static_overhead(runs[-1], model, empty_tokens)
-    native = configure_native_history(
-        model,
-        plan=plan,
-        history_settings=settings,
-        session=session,
-        allowed=True,
-        runs=runs,
-        static_tokens=static_tokens,
-    )
-    request = with_native_history(ModelRequest(messages=layout(history=replay())), native)
-    history = model.request_tokens(request) - empty_tokens
-    uncompacted = max(0, history - estimate_summary_tokens(session, model))
-    effective = _estimated_context_from_usage(runs[-1], model, configured_provider, request, history)
-    if effective is None:
-        # A saved pre-flight estimate may predate the entire tool loop; reuse only its non-history share.
-        effective = static_tokens + history
-    min_gain = tier1_min_headroom(threshold)
-    has_cache = model.capabilities.prompt_cache is not None
-    if effective < threshold or uncompacted < min_gain:
-        return None
-    if has_cache and cache_state.is_cold and can_prune_tool_outputs(model, request, session.runs, allowed=True):
-        pruned = read_scope_state(session).pruned_tool_output_map()
-        if native_history_route(native) is None and (ids := select_cold_turn_prune_ids(runs, already_pruned=pruned)):
-            marks = {**dict.fromkeys(ids, PRUNED_TOOL_OUTPUT_VERSION), **pruned}
-            projected = replace(request, messages=layout(history=replay(pruned_tool_outputs=marks)))
-            savings = max(0, history + empty_tokens - model.request_tokens(projected))
-            if max(0, effective - savings) < threshold or max(0, uncompacted - savings) < min_gain:
-                return None
-    cap = history - 1
-    if limit is not None:
-        cap = min(cap, summary_cap_for_runs(runs, limit, identity))
-    return _IdleCandidateDecision(threshold, history, cap, has_cache and cache_state.is_warm)
-
-
-async def _identity_complete(outcome: CompactionOutcome) -> CompactionOutcome:
-    return outcome
-
-
-async def compact_idle_scope(
-    *,
+async def compact_idle_scope(  # noqa: C901 - share completion for native checkpoints and text summaries
     context: ScopeSessionContext,
     inputs: HistoryPreparationInputs,
     model: ModelProvider,
     config: Config,
-    runtime_paths: RuntimePaths,
-    decision: _IdleCandidateDecision,
+    *,
+    idle_threshold: int,
     guard_commit: CompactionCommitGuard,
     before_request: Callable[[], None] | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> CompactionOutcome | None:
-    """Compact the sized snapshot, letting ``before_request`` veto each fork or XML summary attempt by raising."""
+    """Compact one eligible snapshot through the warm conversation model, never an XML summary provider."""
     storage, session, plan = context.storage, context.session, inputs.execution_plan
-    if session is None:
+    if session is None or idle_session_blocked(session) or not (runs := scope_visible_runs(session)):
         return None
-    summarizer = await asyncio.to_thread(
-        load_summarizer,
-        plan,
-        inputs.history_settings,
-        config=config,
-        runtime_paths=runtime_paths,
-        session_id=session.session_id,
-        scope=owner_scope(session),
-        on_usage=scope_usage_recorder(storage, session.session_id),
+    started_wall, started_mono = clock(), time.monotonic()
+    timing = _idle_timing(session.updated_at, runs, started_wall)
+    idle_elapsed_s, cache_age_s = timing
+    fork = await scope_fork_from_warm_frame(context, inputs, model=model, config=config, runs=runs, fork_only=True)
+    if fork is None:
+        return None
+    budget = await asyncio.to_thread(
+        _idle_replay_budget,
+        fork,
+        session,
+        runs,
+        inputs,
+        idle_threshold,
+        now=clock(),
+        timing=timing,
     )
-    fork = None
-    if decision.cache_is_warm:
-        fork = await scope_fork_from_warm_frame(
+    if budget is None:
+        return None
+    before, cap, request_tokens, static_tokens, history_budget = budget
+    record_usage = scope_usage_recorder(storage, session.session_id)
+    last_usage: MessageMetrics | None = None
+
+    async def on_usage(
+        identity: ModelIdentity,
+        usage: MessageMetrics,
+        /,
+        *,
+        provider_calls: tuple[ProviderCall, ...] = (),
+    ) -> None:
+        nonlocal last_usage
+        if usage.reported:
+            last_usage = usage
+        await record_usage(identity, usage, provider_calls=provider_calls)
+
+    async def persist_pending_marker(outcome: CompactionOutcome) -> CompactionOutcome:
+        checkpoint = outcome.native_checkpoint_anchor
+        if checkpoint is not None:
+            row_id = checkpoint.summary_row_id
+        elif (summary := session.summary) is not None and summary.row_id is not None:
+            row_id = summary.row_id
+        else:
+            logger.warning("Idle compaction summary row not loaded", session_id=session.session_id)
+            return outcome
+        duration_ms = max(0, int((time.monotonic() - started_mono) * 1000))
+        pending = PendingIdleCompaction(
+            id=uuid4().hex,
+            started_at=int(started_wall * 1000),
+            duration_ms=duration_ms,
+            summary_model=outcome.summary_model,
+            before_tokens=outcome.before_tokens,
+            after_tokens=outcome.after_tokens,
+            runs_before=outcome.runs_before,
+            compacted_run_count=outcome.compacted_run_count,
+            history_budget_tokens=outcome.history_budget_tokens,
+            summary_row_id=row_id,
+            checkpoint_message_id=checkpoint.message_id if checkpoint is not None else None,
+            checkpoint_route=checkpoint.route if checkpoint is not None else None,
+        )
+
+        def persist(opened: ConversationStore) -> None:
+            if pending_idle_compaction_is_current(opened, session, pending):
+                set_pending_idle_compaction(opened, session=session, pending=pending)
+
+        try:
+            await run_session_storage_operation(lambda: storage, persist)
+        except Exception:
+            logger.exception("Could not persist idle compaction reply entry", session_id=session.session_id)
+        tok = last_usage.tokens if last_usage is not None else None
+        logger.info(
+            "Idle compaction completed",
+            kind="idle",
+            scope=outcome.scope,
+            session_id=outcome.session_id,
+            model_name=outcome.summary_model,
+            before_tokens=outcome.before_tokens,
+            after_tokens=outcome.after_tokens,
+            mode="native" if checkpoint is not None else "text",
+            runs_compacted=None if checkpoint is not None else outcome.compacted_run_count,
+            input_tokens=tok.input_tokens if tok is not None else None,
+            cache_read_tokens=tok.cache_read_tokens if tok is not None else None,
+            idle_elapsed_s=idle_elapsed_s,
+            cache_age_s=cache_age_s,
+            duration_ms=duration_ms,
+        )
+        return outcome
+
+    native = fork.request.native_compaction is not None and model.capabilities.native_compaction_on_demand
+    if native:
+        outcome = await compact_native_scope(
             context,
             plan,
-            model=model,
-            config=config,
-            runs=scope_visible_runs(session),
+            fork,
+            runs,
+            before_tokens=request_tokens,
+            threshold_tokens=idle_threshold,
+            warm_clock=clock,
+            guard_commit=guard_commit,
+            before_request=before_request,
+            on_usage=on_usage,
+            complete=persist_pending_marker,
+            max_after_tokens=static_tokens + cap,
         )
+        if outcome is None:
+            logger.info(
+                "Idle compaction skipped",
+                kind="idle",
+                mode="native",
+                reason="native_checkpoint_unavailable",
+                scope=owner_scope(session).key,
+                session_id=session.session_id,
+                request_tokens=request_tokens,
+                threshold_tokens=idle_threshold,
+                idle_elapsed_s=idle_elapsed_s,
+                cache_age_s=cache_age_s,
+            )
+        return outcome
+
+    summarizer = Summarizer(
+        model=SummaryModel(fork.sizer.model, plan.active_model_name, fork.input_limit_tokens),
+        fallback=None,
+        prompt=config.get_prompt("COMPACTION_SUMMARY_PROMPT"),
+        timeout_seconds=plan.compaction_timeout_seconds,
+        history_settings=inputs.history_settings,
+        session_id=session.session_id,
+        scope=owner_scope(session),
+        on_usage=on_usage,
+        before_request=before_request,
+        clock=clock,
+    )
+
     return await compact_scope_history(
         storage=storage,
         session=session,
         mode="auto",
         kind="idle",
-        summarizer=replace(summarizer, before_request=before_request),
-        available_history_budget=decision.max_summary_tokens,
-        max_summary_tokens=decision.max_summary_tokens,
-        before_tokens=decision.history_tokens,
+        summarizer=summarizer,
+        available_history_budget=history_budget,
+        max_summary_tokens=cap,
+        before_tokens=before,
         replay_window_tokens=plan.replay_window_tokens,
-        threshold_tokens=decision.idle_threshold_tokens,
+        threshold_tokens=idle_threshold,
         progress=None,
-        complete=_identity_complete,
-        model=model,
+        complete=persist_pending_marker,
+        model=fork.sizer.model,
         fork=fork,
         require_unmodified_tail=True,
         guard_commit=guard_commit,

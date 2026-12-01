@@ -6,7 +6,7 @@ import json
 import random
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
@@ -52,6 +52,10 @@ _LOW_VALUE_NAME_PATTERN = re.compile(r"(?:^|[-_])(nav|navbar|menu|search|modal|h
 _FAILED_CRAWL_CONTENT = "Failed to extract any content"
 _FAILED_STARTING_URL = "Failed to crawl starting URL"
 _MAX_PAGE_BYTES = 2 * 1024 * 1024
+
+
+class _EmptyCrawlContentError(httpx.RequestError):
+    """The crawl completed without extracting any page content."""
 
 
 def _normalize_text(text: str) -> str:
@@ -168,10 +172,6 @@ class _PageChunk:
     meta_data: dict[str, Any]
     content: str
 
-    def to_dict(self) -> dict[str, Any]:
-        """Return the JSON-serializable dictionary representation of this page chunk."""
-        return {"name": self.name, "meta_data": self.meta_data, "content": self.content}
-
 
 def _chunk_page_content(content: str, *, chunk_size: int = _PAGE_CHUNK_SIZE) -> list[str]:
     """Split extracted page text into fixed-size chunks aligned to whitespace when possible."""
@@ -209,8 +209,8 @@ class _MindRoomWebsiteReader:
                 continue
 
             href_str = str(link["href"])
-            full_url = urljoin(current_url, href_str)
             try:
+                full_url = urljoin(current_url, href_str)
                 parsed_url = urlparse(full_url)
             except ValueError:
                 continue
@@ -260,13 +260,19 @@ class _MindRoomWebsiteReader:
                 crawler_result=crawler_result,
             )
         except PublicFetchError as e:
-            logger.warning(f"Failed to fetch {safe_current_url} while crawling: {e}")
             if current_url == starting_url and not crawler_result:
                 raise
+            logger.warning(
+                "Failed to crawl website",
+                url=safe_current_url,
+                code=e.code,
+                status_code=e.status_code,
+                error=str(e),
+            )
         except Exception as e:
-            logger.warning(f"Failed to crawl {safe_current_url}: {e.__class__.__name__}")
             if current_url == starting_url and not crawler_result:
                 raise httpx.RequestError(_FAILED_STARTING_URL, request=None) from e
+            logger.exception("Error crawling website", url=safe_current_url)
 
         return 0
 
@@ -330,17 +336,24 @@ class _MindRoomWebsiteReader:
             )
 
         if not crawler_result:
-            raise httpx.RequestError(_FAILED_CRAWL_CONTENT, request=None)
+            raise _EmptyCrawlContentError(_FAILED_CRAWL_CONTENT, request=None)
 
         return crawler_result
 
     def read(self, url: str) -> list[_PageChunk]:
         """Read a website while logging only sanitized URL forms."""
-        logger.debug(f"Reading: {_safe_url_for_log(url)}")
+        safe_url = _safe_url_for_log(url)
+        logger.debug(f"Reading: {safe_url}")
         try:
             return self._documents_from_crawl(self.crawl(url), url=url)
-        except (PublicFetchError, httpx.RequestError) as e:
-            logger.error(f"Error reading website {_safe_url_for_log(url)}: {e.__class__.__name__}")  # noqa: TRY400
+        except PublicFetchError as e:
+            logger.warning("Failed to read website", url=safe_url, code=e.code, status_code=e.status_code, error=str(e))
+            raise
+        except _EmptyCrawlContentError as e:
+            logger.warning("Failed to read website", url=safe_url, error=str(e))
+            raise
+        except Exception:
+            logger.exception("Error reading website", url=safe_url)
             raise
 
     def _extract_main_content(self, soup: BeautifulSoup) -> str:
@@ -369,11 +382,14 @@ class WebsiteTools(Toolkit):
     def __init__(self) -> None:
         super().__init__(name="website_tools")
 
-    @tool(read_only=True)
+    @tool(
+        read_only=True,
+        returns="JSON string: list of {name, meta_data: {url, chunk, chunk_size}, content}.",
+    )
     def website_read_url(self, url: str) -> str:
         """Read a URL and return relevant documents from the website."""
         website = _MindRoomWebsiteReader()
 
         logger.debug(f"Reading website: {_safe_url_for_log(url)}")
         relevant_docs: list[_PageChunk] = website.read(url=url)
-        return json.dumps([doc.to_dict() for doc in relevant_docs])
+        return json.dumps([asdict(doc) for doc in relevant_docs])

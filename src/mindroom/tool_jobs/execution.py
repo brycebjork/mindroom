@@ -63,6 +63,7 @@ from mindroom.tool_jobs.settings import toolkit_is_background_excluded
 from mindroom.tool_system.agent_tool_calls import cli_dispatch_active
 from mindroom.tool_system.call_record import record_call
 from mindroom.tool_system.dedicated_threads import JOB_CALL_EXECUTOR
+from mindroom.tool_system.dynamic_toolkits import search_definition_projection
 from mindroom.tool_system.invocation import run_tool_call
 from mindroom.tool_system.runtime_context import get_tool_runtime_context
 from mindroom.tool_system.tool_function import ToolGate, ToolOutcome, ToolValue
@@ -78,6 +79,7 @@ if TYPE_CHECKING:
     from mindroom.tool_jobs.resources import ExecutionResourceReference, ExecutionResources
     from mindroom.tool_jobs.runtime import ToolJobRuntime
     from mindroom.tool_system.authoring import Toolkit
+    from mindroom.tool_system.dynamic_toolkits import DefinitionProjector
     from mindroom.tool_system.invocation import CallResult, ToolCall, ToolMiddleware, ToolNext
     from mindroom.tool_system.runtime_context import ToolRuntimeContext
     from mindroom.tool_system.tool_function import ToolFunction
@@ -139,6 +141,7 @@ def approval_can_run_as_job(function: ToolFunction, toolkit: Toolkit) -> bool:
         isinstance(toolkit, JobTools | SubagentParentTools | WorkflowPeerTools | ManagedJobToolkit)
         or function.controls_run
         or function.require_explicit_approval
+        or function.requires_native_run
         # Collected jobs can save their results, so file-free functions need inline approvals too.
         or not function.allow_output_files
         # Mid-turn compaction acts on the enclosing model loop, never from a detached job.
@@ -172,6 +175,7 @@ def wait_mode(
     """
     if (
         isinstance(tool.toolkit, JobTools | SubagentParentTools | WorkflowPeerTools)
+        or tool.function.requires_native_run
         or tool.function.registered_toolkit == "compact_context"
         or (tool.function.registered_toolkit == "delegate" and tool.function.name == STEER_SUBAGENT)
         or not tool.function.allow_output_files  # Collecting a job can save its result to the workspace.
@@ -215,22 +219,26 @@ def _job_scope() -> _JobScope | None:
 def project_definitions(
     definitions: Sequence[ToolSpec],
     managed: Mapping[str, float | None],
+    *,
+    managed_descriptions: Mapping[str, str] | None = None,
 ) -> tuple[ToolSpec, ...]:
     """Add the optional ``background_after`` parameter to the definition of each function named in ``managed``.
 
     ``managed`` maps each such function to how long a call of it that sets no budget waits, None for no limit.
     A function that declares its own ``background_after`` keeps its authored schema; the collision fails only that
     call's execution. A strict definition requires the parameter, since a strict schema requires every property.
+    An alternate description applies only when the parameter is projected.
     """
+    descriptions = managed_descriptions or {}
     return tuple(
-        _with_background_after(definition, managed[definition.name])
+        _with_background_after(definition, managed[definition.name], descriptions.get(definition.name))
         if definition.name in managed and not _declares_background_after(definition.parameters)
         else definition
         for definition in definitions
     )
 
 
-def _with_background_after(definition: ToolSpec, default_wait: float | None) -> ToolSpec:
+def _with_background_after(definition: ToolSpec, default_wait: float | None, description: str | None) -> ToolSpec:
     parameters = deepcopy(dict(definition.parameters))
     parameters["properties"] = {
         **parameters.get("properties", {}),
@@ -241,7 +249,11 @@ def _with_background_after(definition: ToolSpec, default_wait: float | None) -> 
         if BACKGROUND_AFTER not in required:
             required.append(BACKGROUND_AFTER)
         parameters["required"] = required
-    return replace(definition, parameters=parameters)
+    return replace(
+        definition,
+        parameters=parameters,
+        description=definition.description if description is None else description,
+    )
 
 
 def job_definitions_hook(actor: JobActor) -> BeforeRequestHook:
@@ -259,16 +271,26 @@ def offered_definitions(actor: JobActor, definitions: Sequence[ToolSpec]) -> tup
 
     Each request projects them, and preparation sizes the reply's first request with them.
     """
+    return _definition_projector(actor)(definitions)
+
+
+def _definition_projector(actor: JobActor) -> DefinitionProjector:
+    """Capture the caller's policy now, before a tool runs in a job of its own."""
     scope = _job_scope()
     if scope is None or actor.inline_only:
-        return tuple(definitions)
+        return tuple
     managed = {
         name: _default_wait(tool.function)
         for name, tool in actor.tools.items()
         if wait_mode(tool, depth=actor.depth, context=scope.context, inline_only=actor.inline_only) == "managed"
         and tool.function.offer_background_after
     }
-    return project_definitions(definitions, managed)
+    descriptions = {
+        name: description
+        for name in managed
+        if (description := actor.tools[name].function.managed_description) is not None
+    }
+    return partial(project_definitions, managed=managed, managed_descriptions=descriptions)
 
 
 def _default_wait(function: ToolFunction, *, job_kind: str | None = None) -> float | None:
@@ -295,6 +317,10 @@ def with_job_admission(actor: JobActor | None, inner: Sequence[ToolMiddleware]) 
     async def admit(call: ToolCall, call_next: ToolNext) -> object:
         # Every call of a reply passes here, so the reply knows when it does nothing but wait on jobs.
         with counted_tool_call():
+            if (call.function.registered_toolkit, call.function.name) == ("dynamic_tools", "tool_search"):
+                # Search can itself run as a job, but it describes what its caller can do.
+                with search_definition_projection(_definition_projector(actor)):
+                    return await _admit(actor, rest, call, call_next)
             return await _admit(actor, rest, call, call_next)
 
     return (admit, *rest)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
@@ -63,10 +62,9 @@ from mindroom.hooks import (
 )
 from mindroom.knowledge.utils import resolve_agent_knowledge_access_async
 from mindroom.llm.events import ReasoningDelta, RunFinished, TextDelta, ToolCompleted, ToolProgress, ToolStarted
-from mindroom.llm.messages import Message, stable_serialize
+from mindroom.llm.messages import Message
 from mindroom.llm.prompt_cache import PromptCachePolicy
 from mindroom.llm.request_context import RequestAttribution, bind_llm_request_log_context
-from mindroom.llm.request_identity import cache_routing_digest
 from mindroom.llm.runs import RunRecord, RunStatus
 from mindroom.logging_config import get_logger
 from mindroom.loop_hooks import HookTurn, agent_loop_hooks, offered_tool_output_version
@@ -117,6 +115,7 @@ from mindroom.run_storage import (
 from mindroom.timing import DispatchPipelineTiming, emit_timing_event, timed, timed_block, timing_scope
 from mindroom.tool_jobs.notices import append_turn_start_job_note
 from mindroom.tool_jobs.settings import background_tool_jobs_enabled
+from mindroom.tool_system.agent_tool_calls import cli_dispatch_scope
 from mindroom.tool_system.context_bound_streams import closing_async_stream
 from mindroom.tool_system.events import (
     CollectedStreamPresentation,
@@ -802,12 +801,11 @@ def _memory_conversation(
         return None
     session = scope_context.session
     compaction = compaction_marker(session) if session is not None else (None, None)
-    route = (identity.id, identity.provider, identity.endpoint, cache_routing_digest(provider.model_params))
     return ConversationRef(
         compaction,
         entrypoint_snapshot_path(scope_context.storage.path, scope_context.session_id),
         cache_policy=policy,
-        route_key=hashlib.sha256(stable_serialize(route).encode()).hexdigest(),
+        route_key=provider.cache_route_key,
     )
 
 
@@ -1265,6 +1263,8 @@ async def run_delegated_child_response(
         tool_function_filter=context.tool_function_filter if context is not None else None,
         delegation_depth=child.depth,
         workflow_run_id=child.workflow_run_id,
+        # Workflow children can inherit a team grant, which does not authorize direct CLI calls.
+        agent_cli_in_shell=child.workflow_run_id is None,
         supports_native_tool_approval=(
             supports_native_tool_approval and child.agent_mode == "standard" and identity.channel != "headless"
         ),
@@ -1281,8 +1281,11 @@ async def run_delegated_child_response(
         # The child's settlement adds what its subagents cost to its own.
         subagent_cost=None if observation is None else observation.subagent_cost,
     )
-    # The child's tools run as the child, whichever adapter runs it; its caller's identity stays with the caller.
-    with tool_runtime_context(child_context) if child_context is not None else detached_tool_scope(identity):
+    # A child owns its own response and shell windows, even when called through the parent's CLI dispatch.
+    with (
+        cli_dispatch_scope(active=False),
+        tool_runtime_context(child_context) if child_context is not None else detached_tool_scope(identity),
+    ):
         result = await ai_response(
             turn,
             runtime_paths,

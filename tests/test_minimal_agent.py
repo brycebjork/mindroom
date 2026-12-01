@@ -179,7 +179,7 @@ def test_explicit_mode_keeps_standard_factory_default(tmp_path: Path) -> None:
 
 
 def test_minimal_mode_with_background_jobs_keeps_its_shell_command(tmp_path: Path) -> None:
-    """Background jobs leave minimal Bash its shell's run function, timeout included."""
+    """Background jobs leave minimal Bash its shell's run function, including its kill_after argument."""
     config = Config(
         models={"default": ModelConfig(provider="openai", id="test-model")},
         agents={"helper": AgentConfig(display_name="Helper", tools=["shell"])},
@@ -200,7 +200,7 @@ def test_minimal_mode_with_background_jobs_keeps_its_shell_command(tmp_path: Pat
 
     functions = {function.name: function for toolkit in minimal.spec.toolkits for function in toolkit.functions}
     assert "run_shell_command" in functions
-    assert "timeout" in functions["run_shell_command"].parameters["properties"]
+    assert "kill_after" in functions["run_shell_command"].parameters["properties"]
 
 
 @pytest.mark.parametrize("delegation_depth", [0, 1])
@@ -407,12 +407,12 @@ async def test_the_bash_facade_hands_its_own_provider_call_to_the_owner() -> Non
     [bash] = minimal_bash_toolkit(execute=execute).functions
     outcome = await execute_tool_call(
         bash,
-        {"command": "true", "timeout": 5},
+        {"command": "true", "kill_after": 5},
         ToolCallContext(run_id="run", session_id="session", call_id="outer", user_id=None),
         middleware=(),
     )
     assert outcome.content == "canonical owner"
-    assert seen == [(ToolKey("shell", "run_shell_command"), {"args": "true", "timeout": 5}, "outer")]
+    assert seen == [(ToolKey("shell", "run_shell_command"), {"args": "true", "kill_after": 5}, "outer")]
     refused = await execute_tool_call(
         bash,
         {"command": "true"},
@@ -648,15 +648,22 @@ async def test_prepared_minimal_prompt_moves_optional_enrichment_to_context(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("defer_code_mode", [False, True], ids=["code-mode-eager", "code-mode-deferred"])
 async def test_deferred_catalog_uses_normal_builder_without_opening_unrelated_tools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    defer_code_mode: bool,
 ) -> None:
-
     runtime = _runtime_context(tmp_path)
     runtime.config.agents["helper"] = AgentConfig(
         display_name="Helper",
-        tools=["shell", {"calculator": {"defer": True}}, {"duckduckgo": {"defer": True}}],
+        tools=[
+            "shell",
+            {"calculator": {"defer": True}},
+            {"duckduckgo": {"defer": True}},
+            {"code_mode": {"defer": defer_code_mode}},
+        ],
     )
     original = toolkit_builder.build_agent_toolkit
 
@@ -691,6 +698,7 @@ async def test_deferred_catalog_uses_normal_builder_without_opening_unrelated_to
         )
         try:
             metadata = catalog.metadata()
+            assert all(item["toolkit"] != "code_mode" for item in metadata)
             assert any(item["toolkit"] == "calculator" and item.get("deferred") for item in metadata)
             binding = await catalog.bind(ToolKey("calculator", "calculate"))
             assert binding.catalog.runtime_context.agent_name == "helper"
@@ -713,7 +721,7 @@ async def test_real_response_requests_only_bash_after_deferred_call_and_history(
     runtime.config.agents["helper"] = AgentConfig(
         display_name="Helper",
         role="optional long role " * 500,
-        tools=["shell", "thread_model", {"calculator": {"defer": True}}],
+        tools=["shell", "thread_model", {"calculator": {"defer": True}}, {"code_mode": {"defer": True}}],
         memory_backend="file",
     )
     registry = TurnToolRegistry()
@@ -723,7 +731,7 @@ async def test_real_response_requests_only_bash_after_deferred_call_and_history(
     runtime.config.models["other"] = runtime.config.models["default"].model_copy(update={"id": "other-model"})
     owners = []
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:
         assert args == "discover"
         owner = shell_cli_owner(registry)
         owners.append(owner)
@@ -783,6 +791,11 @@ async def test_real_response_requests_only_bash_after_deferred_call_and_history(
     with tool_runtime_context(runtime):
         result = await respond()
     assert "done" in result.text
+    first_prompt = system_text(models["default"].requests[0].messages)
+    assert "code_mode" not in first_prompt
+    prefix = "Toolkits callable through mindroom-agent: "
+    roster = next(line.removeprefix(prefix) for line in first_prompt.splitlines() if line.startswith(prefix))
+    assert {"shell", "calculator", "thread_model"} <= set(roster.split(", "))
     minimal_requests = models["default"].requests + models["other"].requests
     assert len(minimal_requests) == 2
     assert len(models["other"].requests) == (1 if switch_model else 0)
@@ -845,7 +858,7 @@ async def test_every_cli_toolkit_answers_to_its_own_tool_name(
     persist_entity_accounts(runtime.config, runtime.runtime_paths)
     offered: set[str] = set()
 
-    async def run_shell_command(args: str, timeout: int = 120, tail: int = 100) -> str:  # noqa: ASYNC109
+    async def run_shell_command(args: str, kill_after: int = 120, tail: int = 100) -> str:
         owner = shell_cli_owner(registry)
         offered.update(str(item["toolkit"]) for item in owner.catalog.metadata())
         call_id = uuid4()

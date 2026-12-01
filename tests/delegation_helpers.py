@@ -28,8 +28,8 @@ from mindroom.approval.resume import ResumeRunner
 from mindroom.config.main import Config
 from mindroom.constants import CONTINUED_RUNS_METADATA_KEY, resolve_runtime_paths
 from mindroom.delegation.cost import (
-    carried_receipts,
-    receipts_metadata,
+    SubagentCost,
+    carried_subagent_cost,
     receive_subagent_cost,
     received_subagent_cost_usd,
 )
@@ -60,6 +60,7 @@ from mindroom.tool_system.authoring import Toolkit
 from mindroom.tool_system.invocation import current_tool_call
 from mindroom.tool_system.plugins import config_plugins
 from mindroom.tool_system.runtime_context import tool_runtime_context
+from mindroom.tool_system.tool_function import ToolOutcome
 from tests.agent_tool_helpers import UnansweredCallTools
 from tests.ai_user_id_helpers import team_orchestrator
 from tests.approval_continuation_helpers import approval_continuation, decided_calls
@@ -99,6 +100,14 @@ def default_delegation_executor() -> DelegationExecutor:
     )
 
 
+def direct_failure_text(result: object) -> str:
+    """Assert a direct call marked its result as a tool failure and return the model-facing error text."""
+    assert isinstance(result, ToolOutcome)
+    assert result.is_error
+    assert result.counts_as_tool_failure
+    return result.content
+
+
 def _runtime_paths(storage_path: Path) -> RuntimePaths:
     """Create explicit runtime paths for delegate-tool agent creation tests."""
     return resolve_runtime_paths(
@@ -115,7 +124,8 @@ def replay_run_metadata(turn: InterruptedTurn, jobs: Mapping[str, str | None]) -
     """
     if not turn.attempts:
         return {}
-    received = receipts_metadata(carried_receipts(turn.ran, jobs))
+    cost = SubagentCost.from_metadata(*turn.ran.values())
+    received = carried_subagent_cost(turn.ran, jobs, cost).to_metadata()
     return with_prior_usage({CONTINUED_RUNS_METADATA_KEY: turn.attempts, **received}, turn.usage) or {}
 
 

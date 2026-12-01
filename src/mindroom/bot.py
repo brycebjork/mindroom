@@ -235,6 +235,8 @@ def create_bot_for_entity(
     entity_name: str,
     agent_user: AgentMatrixUser,
     orchestrator: OrchestratorRuntime,
+    *,
+    on_response_finished: Callable[[MessageTarget, str | None], None] | None = None,
 ) -> AgentBot:
     """Create the bot for one configured entity, the owner account, a team, or an agent, in its configured rooms.
 
@@ -247,7 +249,7 @@ def create_bot_for_entity(
         msg = f"Entity '{entity_name}' not found in configuration."
         raise ValueError(msg)
     rooms = resolve_room_aliases(get_rooms_for_entity(entity_name, config), orchestrator.runtime_paths)
-    return AgentBot(agent_user, rooms=rooms, orchestrator=orchestrator)
+    return AgentBot(agent_user, rooms=rooms, orchestrator=orchestrator, on_response_finished=on_response_finished)
 
 
 class AgentBot:
@@ -314,6 +316,7 @@ class AgentBot:
         *,
         rooms: list[str],
         orchestrator: OrchestratorRuntime,
+        on_response_finished: Callable[[MessageTarget, str | None], None] | None = None,
     ) -> None:
         """Build one bot generation, which reads the config, gate, membership index, and journal its runtime owns."""
         self._approval_runtime_generation = uuid4().hex
@@ -406,7 +409,7 @@ class AgentBot:
                 get_agent_bot=lambda name: self.orchestrator.agent_bots.get(name),
             ),
         )
-        self._init_runtime_components()
+        self._init_runtime_components(on_response_finished=on_response_finished)
 
     def journal_principal(self) -> PrincipalStore:
         """Return this bot's principal-bound projection view, once the journal is open."""
@@ -427,7 +430,11 @@ class AgentBot:
         target = MessageTarget.resolve(room_id, None, None, room_mode=True)
         return await self._turn_store.redacted_history_events(target, event_ids)
 
-    def _init_runtime_components(self) -> None:
+    def _init_runtime_components(
+        self,
+        *,
+        on_response_finished: Callable[[MessageTarget, str | None], None] | None = None,
+    ) -> None:
         """Initialize runtime-only helpers that depend on bound instance methods."""
         if not self.agent_user.user_id:
             msg = f"Missing Matrix ID for {self.agent_name!r} during runtime initialization"
@@ -669,7 +676,7 @@ class AgentBot:
             redacted_history_events=self._turn_store.redacted_history_events,
             replies=self._reply_runtime,
         )
-        self._build_reply_turn_owners(reply_turn_deps)
+        self._build_reply_turn_owners(reply_turn_deps, on_response_finished=on_response_finished)
         self._decryption_diagnostics = DecryptionDiagnostics(
             agent_name=self.agent_name,
             runtime=self._runtime_view,
@@ -1217,14 +1224,19 @@ class AgentBot:
         self._journal_dispatcher.wake()
         return True
 
-    def _build_reply_turn_owners(self, deps: ReplyTurnDeps) -> None:
+    def _build_reply_turn_owners(
+        self,
+        deps: ReplyTurnDeps,
+        *,
+        on_response_finished: Callable[[MessageTarget, str | None], None] | None = None,
+    ) -> None:
         """Build one reply turn's owners so the dependency between them runs one way.
 
         The response runner hands paused turns to the approval runner, and both settle through the locked turns, which
         know neither.
         """
         self._cli_waiters = CliWaiters()
-        lifecycle_coordinator = ResponseLifecycleCoordinator()
+        lifecycle_coordinator = ResponseLifecycleCoordinator(on_response_finished=on_response_finished)
         inbox = InboxResponses(
             logger=self.logger,
             replies=deps.replies,
@@ -1352,7 +1364,7 @@ class AgentBot:
         except Exception:
             self.logger.exception("thread_snooze_observe_failed", room_id=room.room_id)
         try:
-            self.orchestrator.reactive_triggers.observe_state_event(room.room_id, event.source)
+            await self.orchestrator.reactive_triggers.observe_state_event(room.room_id, event.source)
         except Exception:
             self.logger.exception("reactive_triggers_observe_failed", room_id=room.room_id)
 
@@ -1511,10 +1523,23 @@ class AgentBot:
             return None
         return time.monotonic() - self._last_sync_monotonic
 
+    @property
+    def matrix_session_poisoned(self) -> bool:
+        """Return whether this bot's owned durable Matrix session has been poisoned."""
+        session = self._ingestion_session
+        return session is not None and getattr(session, "poisoned", False) is True
+
     def durable_ingestion_progress_generation(self) -> int | None:
         """Return nio's commit-gated progress generation for the owned session."""
         session = self._ingestion_session
-        return session.progress_generation if session is not None else None
+        if (
+            session is None
+            or getattr(session, "closing", False) is True
+            or getattr(session, "closed", False) is True
+            or self.matrix_session_poisoned
+        ):
+            return None
+        return session.progress_generation
 
     def _mark_sync_progress(self) -> None:
         """Advance watchdog and health freshness from one sync progress event."""
@@ -1872,12 +1897,15 @@ class AgentBot:
 
     async def start(self) -> None:
         """Log in with the account the runtime prepared and start this bot's services, without joining rooms yet."""
-        client = await self._open_owned_matrix_client()
-        # Captured the moment it becomes true. A restart that logs in as a new
-        # device must not resend under the old device's transaction IDs
-        # believing they still deduplicate.
-        self._sending_device_id = client.device_id or None
         try:
+            client = await self._open_owned_matrix_client()
+            if self.matrix_session_poisoned:
+                msg = f"Matrix durable sync session for {self.agent_name} was poisoned during startup"
+                raise RuntimeError(msg)  # noqa: TRY301 - release the poisoned session with the other startup failures.
+            # Captured the moment it becomes true. A restart that logs in as a new
+            # device must not resend under the old device's transaction IDs
+            # believing they still deduplicate.
+            self._sending_device_id = client.device_id or None
             self.orchestrator.validate_managed_entity_identities()
             self._active_runs.reopen()
             self._runtime_view.mark_runtime_started()
@@ -2364,6 +2392,8 @@ class AgentBot:
                 if task in done:
                     task.result()
         finally:
+            # A poisoned session can exit before the pump acknowledges a batch.
+            self._ingestion_admission_progress.set()
             for task in tasks:
                 if not task.done():
                     task.cancel()

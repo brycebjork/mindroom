@@ -23,6 +23,7 @@ from mindroom.llm.provider import (
     STRUCTURED_OUTPUT_TOOL,
     ReasoningDelta,
     StopReason,
+    StreamProgress,
     StructuredOutput,
     TextDelta,
     UsageReported,
@@ -36,6 +37,7 @@ from mindroom.providers.openai.media import chat_audio_part, chat_file_part, cha
 from mindroom.providers.openai.schema import strict_response_schema
 from mindroom.providers.openai.tool_ids import chat_call_id, reformat_tool_call_ids
 from mindroom.providers.tool_policy import disable_tool_selection, disables_tools
+from mindroom.providers.wire_options import merge_body_layers, merge_headers
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -142,6 +144,7 @@ def chat_turn_error(parts: ChatTurnParts, *, provider: str) -> ProviderError | N
             f"Provider ended stream with finish_reason=error{detail}",
             provider=provider,
             provider_code=parts.native_finish_reason or "error",
+            explicit_rejection=True,
         )
     return None
 
@@ -210,11 +213,7 @@ def wraps_openrouter_gemini_tool_results(wire: ChatWire, params: Mapping[str, An
     """
     if wire.route != "openrouter":
         return False
-    extra_body = params.get("extra_body")
-    if isinstance(extra_body, Mapping) and "model" in extra_body:
-        effective_model = extra_body["model"]
-    else:
-        effective_model = params.get("model", model_id)
+    effective_model = merge_body_layers(params, params.get("extra_body")).get("model", model_id)
     return isinstance(effective_model, str) and is_openrouter_gemini_model(effective_model)
 
 
@@ -401,9 +400,7 @@ def deepseek_request_thinks(settings: ChatSettings) -> bool:
     It thinks as an authored ``extra_body.thinking`` says, else as ``use_thinking`` does. The authored ``extra_body``,
     from ``request_params`` when it sets one, merges over the switch the route sends.
     """
-    request_params = settings.request_params or {}
-    authored = request_params.get("extra_body", settings.extra_body)
-    thinking = authored.get("thinking") if isinstance(authored, Mapping) else None
+    thinking = settings.effective_extra_body().get("thinking")
     if isinstance(thinking, Mapping) and thinking.get("type") in {"enabled", "disabled"}:
         return thinking["type"] == "enabled"
     return settings.use_thinking
@@ -513,6 +510,8 @@ def sdk_call_kwargs(params: Mapping[str, Any], endpoint: _SDKEndpoint) -> dict[s
     unnamed = {key: value for key, value in params.items() if key not in kwargs}
     if body := {**unnamed, **(kwargs.pop("extra_body", None) or {})}:
         kwargs["extra_body"] = body
+    if isinstance(headers := kwargs.get("extra_headers"), Mapping):
+        kwargs["extra_headers"] = merge_headers(headers)
     return kwargs
 
 
@@ -605,21 +604,21 @@ def _extra(model: BaseModel | None) -> dict[str, Any]:
     return dict(model.model_extra or {}) if model is not None else {}
 
 
-def _detail(usage: Mapping[str, Any], section: str, name: str) -> int:
+def _detail(usage: Mapping[str, Any], section: str, name: str) -> int | None:
     details = usage.get(section)
     value = details.get(name) if isinstance(details, Mapping) else None
-    return value if isinstance(value, int) else 0
+    return value if isinstance(value, int) else None
 
 
 def _usage_metrics(usage: Mapping[str, Any]) -> MessageMetrics:
     counts = TokenCounts(
         input_tokens=usage.get("prompt_tokens") or 0,
         output_tokens=usage.get("completion_tokens") or 0,
-        cache_read_tokens=_detail(usage, "prompt_tokens_details", "cached_tokens"),
-        cache_write_tokens=_detail(usage, "prompt_tokens_details", "cache_write_tokens"),
-        reasoning_tokens=_detail(usage, "completion_tokens_details", "reasoning_tokens"),
-        audio_input_tokens=_detail(usage, "prompt_tokens_details", "audio_tokens"),
-        audio_output_tokens=_detail(usage, "completion_tokens_details", "audio_tokens"),
+        cache_read_tokens=_detail(usage, "prompt_tokens_details", "cached_tokens") or 0,
+        cache_write_tokens=_detail(usage, "prompt_tokens_details", "cache_write_tokens") or 0,
+        reasoning_tokens=_detail(usage, "completion_tokens_details", "reasoning_tokens") or 0,
+        audio_input_tokens=_detail(usage, "prompt_tokens_details", "audio_tokens") or 0,
+        audio_output_tokens=_detail(usage, "completion_tokens_details", "audio_tokens") or 0,
     ).with_totals()
     # ``with_totals`` derives the audio total; the token total is the one the provider reports.
     return MessageMetrics(tokens=replace(counts, total_tokens=usage.get("total_tokens") or 0))
@@ -679,7 +678,10 @@ class ChatStream:
     """
 
     wire: ChatWire
+    breakpoint_cache: bool = field(default=False, kw_only=True)
     parts: ChatTurnParts = field(default_factory=ChatTurnParts)
+    _cache_read_reported: bool = False
+    _cache_write_reported: bool = False
     _content: list[str] = field(default_factory=list)
     _reasoning: list[str] = field(default_factory=list)
     _calls: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -705,6 +707,8 @@ class ChatStream:
                 events.extend(self._add_content(chunk, delta.content))
                 for position, call in enumerate(delta.tool_calls or ()):
                     self._add_call_delta(call, position)
+                if delta.tool_calls:
+                    events.append(StreamProgress(produced_work=True))
                 events.extend(self._add_reasoning(_extra(delta)))
         return events
 
@@ -718,7 +722,8 @@ class ChatStream:
         if content:
             # OpenRouter's reasoning chunks carry an empty content, which is no output.
             self._output_at = time.monotonic()
-        return self._add_text(self._think.add(content))
+        events = self._add_text(self._think.add(content))
+        return events or ([StreamProgress(produced_work=True)] if content else [])
 
     def _add_content_part(self, part: object) -> list[StreamEvent]:
         """Fold one typed content part: a ``text`` part is reply text, a ``thinking`` part is reasoning."""
@@ -767,8 +772,21 @@ class ChatStream:
         if (usage := _chunk_usage(chunk, self.wire)) is None:
             return []
         metrics = _usage_metrics(usage)
-        self.parts.usage = metrics if self.parts.usage is None else self.parts.usage + metrics
-        return [UsageReported(self.parts.usage, final=False)]
+        if self.parts.usage is not None:
+            metrics = self.parts.usage + metrics
+        if self.breakpoint_cache:
+            # Within one request, later usage chunks can omit counters that an earlier chunk reported.
+            self._cache_read_reported |= _detail(usage, "prompt_tokens_details", "cached_tokens") is not None
+            self._cache_write_reported |= _detail(usage, "prompt_tokens_details", "cache_write_tokens") is not None
+            # Billed counters already preserve positive cache usage; only explicit zeros need context.
+            if (
+                self._cache_read_reported
+                and self._cache_write_reported
+                and metrics.tokens.cache_read_tokens == metrics.tokens.cache_write_tokens == 0
+            ):
+                metrics.context = TokenCounts(input_tokens=metrics.tokens.input_tokens)
+        self.parts.usage = metrics
+        return [UsageReported(metrics, final=False)]
 
     def finish(self) -> list[StreamEvent]:
         """End the consumed stream and return the text it held back; ``parts`` then holds the finished turn."""

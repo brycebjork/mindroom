@@ -91,6 +91,7 @@ _IMAGE_MEDIA_TYPES = {
 }
 _STOP_REASONS: dict[str, StopReason] = {
     "end_turn": "end",
+    "compaction": "compaction",
     "stop_sequence": "end",
     "tool_use": "tool_use",
     "max_tokens": "output_limit",
@@ -388,8 +389,12 @@ def claude_body_parts(
         parts.text(block.get("text"))
     replayed: set[str] = set()
     for turn in body.get("messages") or ():
-        for block in turn["content"]:
-            _block_parts(block, parts, replayed)
+        content = turn["content"]
+        if isinstance(content, str):
+            parts.text(content)
+        else:
+            for block in content:
+                _block_parts(block, parts, replayed)
     for message in messages:
         if message.role == "assistant":
             _thinking_parts(message, parts, replayed)

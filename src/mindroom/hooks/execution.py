@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import count
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from mindroom.background_tasks import create_background_task
@@ -19,11 +19,15 @@ from mindroom.entity_resolution import owner_matrix_id
 from mindroom.judgment.observation import bind_judgment_observer
 from mindroom.logging_config import get_logger
 from mindroom.matrix.guarded_rooms import detached_room_guard_context
+from mindroom.script_runs.launch_contract import MAX_SCRIPT_TOOL_REQUEST_BYTES
 from mindroom.timing import elapsed_ms_since
 from mindroom.tool_system.tool_environment import ToolEnvironment
+from mindroom.workflow_runs.limits import validate_max_cost_usd
 
 from .context import (
     AgentLifecycleContext,
+    ApprovalDecidedContext,
+    ApprovalRequestedContext,
     BeforeResponseContext,
     CallHookContext,
     CompactionHookContext,
@@ -60,6 +64,7 @@ from .types import (
     EnrichmentItem,
     RegisteredHook,
     TurnPlan,
+    WorkflowPlan,
     default_timeout_ms_for_event,
 )
 
@@ -95,26 +100,32 @@ class _HookInvocationResult:
     value: object | None = None
 
 
+_ApprovalContext = ApprovalRequestedContext | ApprovalDecidedContext
+
+
 def _scope_agent_name(context: HookContext) -> str | None:
-    agent_name: str | None = None
-    if isinstance(context, CallHookContext | JudgmentCompletedContext | ReactionReceivedContext):
-        agent_name = context.agent_name
-    else:
-        envelope = message_envelope_for_hook_context(context)
-        if envelope is not None:
-            agent_name = envelope.agent_name
-        elif isinstance(context, AgentLifecycleContext):
-            agent_name = context.entity_name
-        elif isinstance(
-            context,
-            CompactionHookContext | SessionHookContext | RoomMemberJoinedContext | RoomMemberLeftContext,
-        ):
-            agent_name = context.agent_name
-    return agent_name
+    if isinstance(
+        context,
+        CallHookContext
+        | JudgmentCompletedContext
+        | ReactionReceivedContext
+        | _ApprovalContext
+        | CompactionHookContext
+        | SessionHookContext
+        | RoomMemberJoinedContext
+        | RoomMemberLeftContext,
+    ):
+        return context.agent_name
+    envelope = message_envelope_for_hook_context(context)
+    if envelope is not None:
+        return envelope.agent_name
+    if isinstance(context, AgentLifecycleContext):
+        return context.entity_name
+    return None
 
 
 def _scope_room_ids(context: HookContext) -> tuple[str, ...]:
-    if isinstance(context, CallHookContext | JudgmentCompletedContext):
+    if isinstance(context, CallHookContext | JudgmentCompletedContext | _ApprovalContext):
         return (context.room_id,) if context.room_id else ()
     envelope = message_envelope_for_hook_context(context)
     if envelope is not None:
@@ -324,6 +335,7 @@ async def emit(
     *,
     continue_on_cancelled: bool = False,
     service: bool = False,
+    should_continue: Callable[[], bool] | None = None,
 ) -> None:
     """Run observer hooks serially for one event; ``service`` marks the runtime's own once-per-process ``bot:ready``."""
     depth = _EMIT_DEPTH.get()
@@ -339,6 +351,8 @@ async def emit(
     token = _EMIT_DEPTH.set(depth + 1)
     try:
         for hook in await _eligible_hooks(registry, event_name, context, service=service):
+            if should_continue is not None and not should_continue():
+                break
             hook_context = _bind_hook_context(registry, hook, context)
             try:
                 await _invoke_hook(hook, hook_context)
@@ -353,6 +367,31 @@ async def emit(
             _merge_observer_context_changes(context, hook_context)
     finally:
         _EMIT_DEPTH.reset(token)
+
+
+def _json_snapshot(value: object, max_bytes: int) -> dict[str, Any]:
+    if isinstance(value, dict):
+        encoded = json.dumps(value, allow_nan=False, separators=(",", ":"))
+        if len(encoded) <= max_bytes and (snapshot := json.loads(encoded)) == value:
+            return snapshot
+    msg = "Turn plan data must round-trip within its JSON size limit"
+    raise ValueError(msg)
+
+
+def _snapshot_workflow(plan: TurnPlan, context: TurnPlanContext) -> WorkflowPlan | None:
+    if (workflow := plan.workflow) is None:
+        return None
+    if (
+        plan.model_name is not None
+        or plan.agent_mode is not None
+        or not isinstance(workflow, WorkflowPlan)
+        or not isinstance(workflow.name, str)
+        or workflow.name not in context.available_workflows
+    ):
+        msg = "Invalid workflow proposal"
+        raise ValueError(msg)
+    args = _json_snapshot(workflow.args, MAX_SCRIPT_TOOL_REQUEST_BYTES)
+    return replace(workflow, args=args, max_cost_usd=validate_max_cost_usd(workflow.max_cost_usd))
 
 
 async def emit_turn_plan(registry: HookRegistry, context: TurnPlanContext) -> tuple[TurnPlan, str] | None:
@@ -370,7 +409,6 @@ async def emit_turn_plan(registry: HookRegistry, context: TurnPlanContext) -> tu
                 continue
             if (
                 isinstance(proposal, TurnPlan)
-                and isinstance(proposal.routing_metadata, dict)
                 and (
                     proposal.model_name is None
                     or (isinstance(proposal.model_name, str) and proposal.model_name in context.config.models)
@@ -378,13 +416,11 @@ async def emit_turn_plan(registry: HookRegistry, context: TurnPlanContext) -> tu
                 and proposal.agent_mode in (None, "standard", "minimal")
             ):
                 try:
-                    encoded = json.dumps(proposal.routing_metadata, allow_nan=False, separators=(",", ":"))
-                    if len(encoded) <= _MAX_ROUTING_METADATA_BYTES:
-                        snapshot = json.loads(encoded)
-                        if snapshot == proposal.routing_metadata:
-                            return replace(proposal, routing_metadata=snapshot), hook.plugin_name
-                except (TypeError, ValueError, RecursionError):
-                    pass
+                    snapshot = _json_snapshot(proposal.routing_metadata, _MAX_ROUTING_METADATA_BYTES)
+                    workflow = _snapshot_workflow(proposal, context)
+                    return replace(proposal, routing_metadata=snapshot, workflow=workflow), hook.plugin_name
+                except Exception:
+                    hook_context.logger.debug("Turn plan snapshot failed", exc_info=True)
             hook_context.logger.warning("Ignoring invalid turn plan", correlation_id=context.correlation_id)
     finally:
         _EMIT_DEPTH.reset(token)
@@ -577,8 +613,8 @@ async def emit_tool_result_transform(
     context: ToolResultTransformContext,
     *,
     rewritable: bool = True,
-) -> str | None:
-    """Run tool:result_transform hooks serially in priority order and return the text they leave, failing closed.
+) -> tuple[str | None, bool]:
+    """Return the checked text (or None if withheld) and whether a result-transform hook ran.
 
     Each hook returns a ``str`` to replace the text the hook before it left, or ``None`` to keep it. One that fails,
     times out, or returns anything else, or a run nested too deeply, stops the chain and withholds the result: None.
@@ -587,12 +623,12 @@ async def emit_tool_result_transform(
     """
     hooks = await _eligible_hooks(registry, EVENT_TOOL_RESULT_TRANSFORM, context)
     if not hooks:
-        return context.result
+        return context.result, False
     log_kwargs = {"tool_name": context.tool_name, "agent_name": context.agent_name}
     depth = _EMIT_DEPTH.get()
     if depth >= _MAX_EMIT_DEPTH:
         logger.warning("Withheld tool result", **log_kwargs, reason="hooks nested too deeply")
-        return None
+        return None, False
     token = _EMIT_DEPTH.set(depth + 1)
     task = asyncio.current_task()
     try:
@@ -613,12 +649,12 @@ async def emit_tool_result_transform(
                     plugin_name=hook.plugin_name,
                     hook_name=hook.hook_name,
                 )
-                return None
+                return None, True
             if value not in (None, text) and not rewritable:
                 logger.info("Kept a control tool result a hook rewrote", **log_kwargs, hook_name=hook.hook_name)
             elif value is not None:
                 text = value
-        return text
+        return text, True
     finally:
         _EMIT_DEPTH.reset(token)
 
