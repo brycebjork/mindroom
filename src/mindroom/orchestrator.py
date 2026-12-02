@@ -6,7 +6,7 @@ import asyncio
 import signal
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, ExitStack, suppress
+from contextlib import AbstractAsyncContextManager, ExitStack, contextmanager, suppress
 from contextvars import Context
 from dataclasses import dataclass, field
 from functools import partial
@@ -19,6 +19,7 @@ from mindroom.agent_cli.session import TurnToolRegistry
 from mindroom.agent_reply_membership import AgentReplyMembershipIndex, RefreshOutcome
 from mindroom.agent_reply_membership_sync import AgentReplyMembershipSync
 from mindroom.agents import ensure_default_agent_workspaces
+from mindroom.api.api_socket_holder import borrow_listening_sockets
 from mindroom.api.app_state import EmbeddedRuntime
 from mindroom.api.startup_probes import serve_startup_probes
 from mindroom.approval.hook_events import ApprovalHookEvents
@@ -164,7 +165,7 @@ from .thread_export.workspace_sync import WorkspaceThreadExportDeps, WorkspaceTh
 
 if TYPE_CHECKING:
     import socket
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
     from pathlib import Path
     from types import FrameType
 
@@ -253,12 +254,8 @@ class _SignalAwareUvicornServer(uvicorn.Server):
             return
         listeners = self.servers[0].sockets
         assert listeners is not None
-        bound_address = cast(
-            "tuple[str, int] | tuple[str, int, int, int]",
-            listeners[0].getsockname(),
-        )
-        bound_host = bound_address[0]
-        bound_port = bound_address[1]
+        bound_address = cast("tuple[str, int] | tuple[str, int, int, int]", listeners[0].getsockname())
+        bound_host, bound_port = bound_address[:2]
         set_api_server_address(bound_host, bound_port)
         if self._on_started is not None:
             await self._on_started(bound_host, bound_port)
@@ -281,6 +278,15 @@ class _SignalAwareUvicornServer(uvicorn.Server):
         Uvicorn skips its shutdown, and so the app's, when `should_exit` is already set as startup ends.
         """
         return self._shutdown_requested.is_set() or await super().on_tick(counter)
+
+    async def watch_api_socket_holder(self, lease: socket.socket) -> None:
+        """Stop serving and release the listening sockets if their holder disappears."""
+        with suppress(OSError):
+            lease.setblocking(False)
+            await asyncio.get_running_loop().sock_recv(lease, 1)
+        if not self._shutdown_requested.is_set():
+            logger.warning("api_socket_holder_disconnected", host=self.config.host, port=self.config.port)
+            self.should_exit = True
 
 
 @dataclass
@@ -315,6 +321,7 @@ class _MultiAgentOrchestrator:
     _tool_job_runtime: ToolJobRuntimeCoordinator = field(init=False, repr=False)
     _thread_export_runner: WorkspaceThreadExportRunner = field(init=False, repr=False)
     config_reload: ConfigReloadLifecycle = field(init=False)
+    _incoming_reload_config: Config | None = field(default=None, init=False, repr=False)
     _mcp_manager: MCPServerManager | None = field(default=None, init=False)
     _config_update_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     turn_recovery: TurnJournalRecovery = field(init=False, repr=False)
@@ -394,6 +401,8 @@ class _MultiAgentOrchestrator:
             hook_bindings=self.service_hook_bindings,
         )
         self._knowledge_refresh_scheduler = runtime_refresh_scheduler(self.runtime_paths)
+        self._knowledge_refresh_scheduler.config_provider = lambda: self.config
+        self._knowledge_refresh_scheduler.policy_config_provider = self.effective_policy_config
         self._knowledge_source_watcher = KnowledgeSourceWatcher(self._knowledge_refresh_scheduler, self.runtime_paths)
         self.agent_reply_membership_sync = AgentReplyMembershipSync(
             self.agent_reply_memberships,
@@ -1033,6 +1042,20 @@ class _MultiAgentOrchestrator:
             finally:
                 await self._script_runtime.finish_reload()
 
+    @contextmanager
+    def _use_incoming_reload_config(self, config: Config) -> Iterator[None]:
+        """Expose incoming policy during reload teardown before publication."""
+        # The config update lock serializes reloads, so this scope never nests.
+        self._incoming_reload_config = config
+        try:
+            yield
+        finally:
+            self._incoming_reload_config = None
+
+    def effective_policy_config(self) -> Config:
+        """Return the incoming config during reload teardown, otherwise the published config."""
+        return self._incoming_reload_config or self.config
+
     def _publish_config(self, plan: ConfigUpdatePlan, staged: _StagedPlugins | None) -> None:
         """Make the new config, its plugins, and its hook registry live in one step, with what running bots derive."""
         new_config = plan.new_config
@@ -1261,15 +1284,15 @@ class _MultiAgentOrchestrator:
                 ):
                     return
 
-            create_background_task(
-                check_embedder_health(config, self.runtime_paths, reason="startup"),
-                name="embedder_startup_health_check",
-            )
             # The wait above holds no apply lock; a replacement that began during it finishes before this, and
             # none begins until startup acknowledged, reopened admission and captured the service's ready hooks.
             async with apply_lock:
                 if runtime_shutdown_event.is_set():
                     return
+                create_background_task(
+                    check_embedder_health(self.config, self.runtime_paths, reason="startup"),
+                    name="embedder_startup_health_check",
+                )
                 self.config_reload.startup_published(config)
                 if not self._stopping:
                     bind_tool_approval_decisions(self)
@@ -1456,11 +1479,10 @@ class _MultiAgentOrchestrator:
 
     async def _apply_config_update_plan(self, current_config: Config, plan: ConfigUpdatePlan) -> bool:
         """Apply one computed config update plan: stop what changes, publish the new config, then start."""
-        new_config = plan.new_config
         # Accounts are ready, and their names checked, before anything stops or the config publishes.
         if plan.start or plan.restart or plan.mindroom_user_changed:
             await prepare_managed_accounts(
-                new_config,
+                plan.new_config,
                 self.runtime_paths,
                 sorted(plan.start | plan.restart),
                 include_internal_user=plan.mindroom_user_changed,
@@ -1471,10 +1493,10 @@ class _MultiAgentOrchestrator:
             async with self._paused_startup_maintenance() as will_replay_startup_maintenance:
                 staged = self._stage_plugins(plan)
                 try:
-                    # Removal first, while the removed entities' bots still edit their approval cards
-                    # and before the owner account's orphan cleanup could kick the removed accounts.
-                    unsettled_removals = await self.fleet.remove(plan.remove)
-                    await self.fleet.stop(plan.restart | plan.stop, intent=CONFIG_RELOAD_SHUTDOWN)
+                    with self._use_incoming_reload_config(plan.new_config):
+                        # Remove first, while these bots can still edit approval cards and before the owner can kick them.
+                        unsettled_removals = await self.fleet.remove(plan.remove)
+                        await self.fleet.stop(plan.restart | plan.stop, intent=CONFIG_RELOAD_SHUTDOWN)
                 except BaseException:
                     if staged is not None:
                         dispose_plugins(staged.generation)
@@ -1484,12 +1506,15 @@ class _MultiAgentOrchestrator:
                 # Now that the removal is published, recovery can judge the removed owners as gone.
                 await self._approval_recovery.reconcile_unavailable_entities(unsettled_removals)
                 await self._script_runtime.reopen_script_calls()
-                catalog_changed = await self._sync_mcp_manager(new_config)
+                catalog_changed = await self._sync_mcp_manager(plan.new_config)
                 logger.info(
                     "updating_config_authorization",
-                    platform_administrator_ids=new_config.administrators,
+                    platform_administrator_ids=plan.new_config.administrators,
                 )
-                warn_about_config_risks(new_config, self.runtime_paths)
+                try:
+                    warn_about_config_risks(plan.new_config, self.runtime_paths)
+                except Exception:
+                    logger.warning("config_risk_warning_failed", exc_info=True)
                 self._computer_runtime.unbind()
                 catalog_restarts, deferred_catalog_servers = catalog_refresh_restarts(
                     plan,
@@ -1508,7 +1533,7 @@ class _MultiAgentOrchestrator:
                 if not will_replay_startup_maintenance and any(
                     bot.agent_name == ROUTER_AGENT_NAME for bot in start_results.started_bots
                 ):
-                    await self._cleanup_orphaned_bots(new_config)
+                    await self._cleanup_orphaned_bots(plan.new_config)
                 try:
                     await self._reconcile_post_update_rooms(plan, changed_entities)
                 except Exception:
@@ -1738,12 +1763,14 @@ async def _watch_skills_task(orchestrator: _MultiAgentOrchestrator) -> None:
             logger.info("Skills changed; cache cleared")
 
 
-async def _run_api_server(
+async def _run_api_server(  # noqa: PLR0915
     host: str,
     port: int,
     log_level: str,
     orchestrator: _MultiAgentOrchestrator,
     shutdown_requested: asyncio.Event,
+    *,
+    api_socket_holder: Path | None = None,
 ) -> None:
     """Serve the bundled dashboard/API, lending it the runtime's shared state for exactly as long as it serves."""
     from mindroom.api import main as api_main  # noqa: PLC0415
@@ -1768,12 +1795,31 @@ async def _run_api_server(
     )
 
     async def on_started(bound_host: str, bound_port: int) -> None:
+        nonlocal holder_watcher
         gateway_url = await optional_script_gateway_url(runtime_paths, host=bound_host, port=bound_port)
         script_runtime.bind_api(gateway_url)
+        if borrowed is not None:
+            # Start after binding; Uvicorn skips its shutdown if should_exit is set during startup.
+            holder_watcher = asyncio.create_task(
+                server.watch_api_socket_holder(borrowed.lease),
+                name="api_socket_holder_watch",
+            )
 
     server = _SignalAwareUvicornServer(config, shutdown_requested, on_started=on_started)
     logger.info("embedded_api_server_starting", **api_server.log_context())
+    borrowed = None
+    holder_watcher = None
+    stack = ExitStack()
     try:
+        if api_socket_holder is not None:
+            try:
+                borrowed = stack.enter_context(borrow_listening_sockets(api_socket_holder))
+            except OSError as exc:
+                _raise_embedded_api_server_exit(
+                    api_server,
+                    reason=f"cannot borrow listeners from {api_socket_holder}",
+                    cause=exc,
+                )
         try:
             async with (
                 # The broker reads the API's committed config, so service edits apply without a restart.
@@ -1806,10 +1852,19 @@ async def _run_api_server(
                     log_level=log_level,
                 ),
             ):
-                await server.serve()
+                if borrowed is not None:
+                    await server.serve(sockets=borrowed.sockets)
+                else:
+                    await server.serve()
         except SystemExit as exc:
             _raise_embedded_api_server_exit(api_server, reason="server.serve() raised SystemExit", cause=exc)
     finally:
+        try:
+            if holder_watcher is not None:
+                holder_watcher.cancel()
+                await asyncio.gather(holder_watcher, return_exceptions=True)
+        finally:
+            stack.close()
         # The script gateway's address first, so no script call reaches a broker the API no longer exposes.
         await script_runtime.unbind_api()
         unbind_room_members(api_main.app)
@@ -2107,6 +2162,7 @@ async def main(
     api: bool = True,
     api_port: int = 8765,
     api_host: str = "0.0.0.0",  # noqa: S104
+    api_socket_holder: Path | None = None,
 ) -> None:
     """Main entry point for the multi-agent bot system; one runtime per storage root.
 
@@ -2118,7 +2174,14 @@ async def main(
         msg = f"Another MindRoom is already running with the storage at {runtime_paths.storage_root}"
         raise PermanentStartupError(msg)
     try:
-        await _run_runtime(log_level, runtime_paths, api=api, api_port=api_port, api_host=api_host)
+        await _run_runtime(
+            log_level,
+            runtime_paths,
+            api=api,
+            api_port=api_port,
+            api_host=api_host,
+            api_socket_holder=api_socket_holder,
+        )
     finally:
         release_file_lock(runtime_lock)
 
@@ -2130,6 +2193,7 @@ async def _run_runtime(  # noqa: C901, PLR0915
     api: bool,
     api_port: int,
     api_host: str,
+    api_socket_holder: Path | None = None,
 ) -> None:
     """Run the multi-agent bot system until it stops."""
     orchestrator: _MultiAgentOrchestrator | None = None
@@ -2174,7 +2238,12 @@ async def _run_runtime(  # noqa: C901, PLR0915
                 before_conversion=(
                     partial(
                         probes.enter_context,
-                        serve_startup_probes(api_host, api_port, detail="Converting conversation storage"),
+                        serve_startup_probes(
+                            api_host,
+                            api_port,
+                            detail="Converting conversation storage",
+                            socket_holder=api_socket_holder,
+                        ),
                     )
                     if api
                     else None
@@ -2207,7 +2276,14 @@ async def _run_runtime(  # noqa: C901, PLR0915
 
         if api:
             api_task = asyncio.create_task(
-                _run_api_server(api_host, api_port, log_level, orchestrator, shutdown_requested),
+                _run_api_server(
+                    api_host,
+                    api_port,
+                    log_level,
+                    orchestrator,
+                    shutdown_requested,
+                    api_socket_holder=api_socket_holder,
+                ),
                 name="api_server",
             )
         elif egress_broker_enabled(runtime_paths):

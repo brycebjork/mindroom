@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from mindroom.config.agent import AgentConfig, TeamConfig
     from mindroom.config.main import Config
     from mindroom.config.memory import MemoryBackend, MemorySearchConfig
-    from mindroom.config.models import FileAccess, IdleCompactionConfig
+    from mindroom.config.models import FileAccess, IdleCompactionConfig, ToolDeferMode
     from mindroom.config.room_activity import RoomActivityConfig
 
 # A deployment's approved-egress switch gives every agent that takes the default tools this tool.
@@ -168,6 +168,12 @@ def memory_backend(config: Config, name: str | None) -> MemoryBackend:
     return config.memory.backend
 
 
+def team_memory_backend(config: Config, members: Iterable[str]) -> MemoryBackend:
+    """Return the backend of a team of known agents: use Mem0 when members disagree."""
+    backends = {memory_backend(config, name) for name in members}
+    return backends.pop() if len(backends) == 1 else "mem0"
+
+
 def entity_timezone(config: Config, name: str | None) -> str:
     """Return an agent's own timezone; every other scope, and a name no agent has, uses the global one."""
     agent = config.agents.get(name) if name is not None else None
@@ -293,7 +299,7 @@ def authored_tool_entries(config: Config, agent_name: str) -> tuple[EffectiveToo
     agent = config.get_agent(agent_name)
     defaults = {entry.name: entry for entry in config.defaults.tools} if agent.include_default_tools else {}
     named = {entry.name for entry in agent.tools}
-    entries: list[tuple[str, dict[str, object], bool, bool]] = [
+    entries: list[tuple[str, dict[str, object], ToolDeferMode, bool]] = [
         (
             entry.name,
             apply_authored_overrides(

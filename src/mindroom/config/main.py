@@ -34,6 +34,7 @@ from mindroom.agent_policy import (
 )
 from mindroom.config.access import OwnerPlaceholderUserIds, RoomDefaultsConfig
 from mindroom.config.agent import AgentConfig, RoomConfig, TeamConfig  # noqa: TC001
+from mindroom.config.ai_policy import AIPolicyConfig  # noqa: TC001 - Pydantic needs the runtime model
 from mindroom.config.approval import ToolApprovalConfig
 from mindroom.config.auth import AuthorizationConfig
 from mindroom.config.budgets import BudgetsConfig  # noqa: TC001
@@ -48,7 +49,6 @@ from mindroom.config.legacy_access import AccessMigrationError, migrate_access_c
 from mindroom.config.legacy_fields import (
     RETIRED_PROMPT_NAMES,
     drop_retired_fields,
-    dynamic_workflow_deprecation_warning,
     rename_legacy_external_trigger_policy,
     rename_legacy_knowledge_reranker,
 )
@@ -395,6 +395,7 @@ class Config(BaseModel):
         default_factory=dict,
         description="Knowledge base configurations keyed by base ID",
     )
+    ai_policy: AIPolicyConfig | None = Field(default=None, description="Allowed destinations for outbound AI requests")
     reranker: RerankerConfig | None = Field(
         default=None,
         description=(
@@ -699,25 +700,6 @@ class Config(BaseModel):
                     reject_unmergeable_spellings(entry, default, scope=f"agents.{agent_name}.tools and defaults.tools")
         return self
 
-    def dynamic_workflow_alias_usage(self) -> tuple[bool, bool]:
-        """Return ``(used_alias, ignored_allowed_tools)`` across default and agent tool lists."""
-        entries = (
-            *self.defaults.tools,
-            *(entry for agent in self.agents.values() for entry in agent.tools),
-        )
-        aliased = [entry for entry in entries if entry.aliased_from_dynamic_workflow]
-        return bool(aliased), any(entry.ignored_legacy_allowed_tools for entry in aliased)
-
-    @model_validator(mode="after")
-    def warn_deprecated_dynamic_workflow_alias(self, info: ValidationInfo) -> Config:
-        """Log one concise warning when a config still names the retired `dynamic_workflow` tool."""
-        if isinstance(info.context, dict) and info.context.get("suppress_deprecation_warnings"):
-            return self
-        used_alias, ignored_allowed_tools = self.dynamic_workflow_alias_usage()
-        if used_alias:
-            logger.warning(dynamic_workflow_deprecation_warning(ignored_allowed_tools=ignored_allowed_tools))
-        return self
-
     @model_validator(mode="after")
     def validate_egress_service_agents(self) -> Config:
         """Ensure each egress service's `agents` list names configured agents."""
@@ -859,6 +841,21 @@ class Config(BaseModel):
             )
             raise ValueError(msg)
 
+        return self
+
+    @model_validator(mode="after")
+    def validate_contact_matrix_message(self) -> Config:
+        """Keep matrix_message available outside Code Mode, including for expanded personal agents."""
+        for agent_name, agent in self.agents.items():
+            if agent.contacts is not None and any(
+                entry.name == "matrix_message" and entry.defer == "code_mode"
+                for entry in authored_tool_entries(self, agent_name)
+            ):
+                msg = (
+                    f"agents.{agent_name}.tools: contact turns require direct matrix_message access; "
+                    "override matrix_message to defer: false or defer: true on that agent."
+                )
+                raise ValueError(msg)
         return self
 
     @model_validator(mode="after")
@@ -1736,9 +1733,3 @@ def dashboard_config_schema() -> dict[str, Any]:
 def redact_authored_config(payload: dict[str, Any]) -> dict[str, Any]:
     """Redact one authored config payload for display, letting the config schema decide for typed fields."""
     return cast("dict[str, Any]", redact_config_for_display(payload, dashboard_config_schema()))
-
-
-def failed_config_source_fingerprint(exc: BaseException) -> str | None:
-    """Read optional source metadata attached by the config loader after parsing succeeds."""
-    fingerprint = getattr(exc, "config_source_fingerprint", None)
-    return fingerprint if isinstance(fingerprint, str) else None

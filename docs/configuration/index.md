@@ -5,7 +5,7 @@ icon: lucide/settings
 # Configuration
 
 MindRoom is configured through one `config.yaml` file, optionally split across included files, plus environment variables.
-This page covers where the file lives, a minimal working configuration, which page owns each top-level section, splitting the file, built-in prompt overrides, and the environment variable reference.
+This page covers where the file lives, a minimal working configuration, which page owns each top-level section, AI policy, splitting the file, built-in prompt overrides, and the environment variable reference.
 
 ## Configuration File
 
@@ -60,6 +60,7 @@ Keep `models.default` configured, because room topic generation and automatic th
 | --- | --- | --- |
 | `agents` | Individual AI agents | [Agents](agents.md) |
 | `models` | Model providers and IDs | [Models](models.md) |
+| `ai_policy` | Allow AI destinations by trust tag and purpose | [AI Policy & Trust Zones](../ai-policy.md) |
 | `teams` | Multi-agent collaboration | [Teams](teams.md) |
 | `router` | Message routing | [Router](router.md) |
 | `judgments` | Named decision backends shared by routing, agent features, contact checks, and trigger triage | [Judgments & Decisions](judgments.md) |
@@ -96,6 +97,14 @@ Keep `models.default` configured, because room topic generation and automatic th
 | `mindroom_user` | Internal MindRoom user account | [Internal User](../matrix.md#internal-user) |
 
 Tools that stay out of the model's context until the agent searches for them are configured as described in [Dynamic Tools](../tools/dynamic-tools.md), and skills in [Skills](../skills.md).
+
+## AI Policy (`ai_policy`)
+
+Use [`ai_policy`](../ai-policy.md#instance-policy-ai_policy) to limit which configured AI destinations MindRoom can use by purpose and trust tag.
+
+### Agent trust zones (`allow_ai_tags`)
+
+Use [`allow_ai_tags`](../ai-policy.md#agent-trust-zones-allow_ai_tags) to restrict AI destinations for one agent, even when no instance-wide policy is configured.
 
 ## Splitting the Configuration Into Multiple Files
 

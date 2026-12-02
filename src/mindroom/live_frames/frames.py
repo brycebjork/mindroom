@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 
+from mindroom.matrix.utf16 import utf16_length
 from mindroom.redaction import REDACTION_FAILED, redact_sensitive_data
 
 LIVE_EVENT_TYPE = "io.mindroom.live"
@@ -26,6 +27,7 @@ class LiveDocs:
 
     ``segments`` says where each reasoning segment begins in ``reasoning`` and how many tool calls preceded it.
     ``compactions`` holds the reply's automatic compaction entries, in start order.
+    ``pending_mid_turn`` holds queued and steering messages in admission order.
     """
 
     md: str
@@ -35,10 +37,11 @@ class LiveDocs:
     activity: str
     segments: tuple[dict[str, int], ...] = ()
     compactions: tuple[dict[str, object], ...] = ()
+    pending_mid_turn: tuple[dict[str, str], ...] = ()
 
     def to_json(self) -> dict[str, object]:
         """Return the snapshot form of these documents."""
-        return {
+        snapshot: dict[str, object] = {
             "md": self.md,
             "reasoning": self.reasoning,
             "tools": list(self.tools),
@@ -47,6 +50,9 @@ class LiveDocs:
             "segments": [dict(segment) for segment in self.segments],
             "compactions": [dict(entry) for entry in self.compactions],
         }
+        if self.pending_mid_turn:
+            snapshot["pending_mid_turn"] = [dict(entry) for entry in self.pending_mid_turn]
+        return snapshot
 
 
 def new_publisher_id() -> str:
@@ -193,11 +199,6 @@ def _clipped(text: str) -> str:
     return f"{text[: _FRAME_PREVIEW_CHARACTERS - 1]}…"
 
 
-def utf16_length(text: str) -> int:
-    """Return the length of ``text`` in UTF-16 code units, as clients count it."""
-    return len(text.encode("utf-16-le")) // 2
-
-
 def _utf16_splice(before: str, after: str) -> dict[str, object] | None:
     """Return the one splice turning ``before`` into ``after``, in UTF-16 code units, or None when they are equal.
 
@@ -243,6 +244,8 @@ def live_delta(before: LiveDocs, after: LiveDocs) -> dict[str, object]:
         delta["segments"] = [dict(segment) for segment in after.segments]
     if before.compactions != after.compactions:
         delta["compactions"] = [dict(entry) for entry in after.compactions]
+    if before.pending_mid_turn != after.pending_mid_turn:
+        delta["pending_mid_turn"] = [dict(entry) for entry in after.pending_mid_turn]
     return delta
 
 

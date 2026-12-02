@@ -9,7 +9,6 @@ These built-in tools let an agent hand tasks to other agents, publish reports th
 ## Tools On This Page
 
 - [`delegate`](#delegate) - Run a configured agent as a fresh subagent and wait for its answer.
-- [`dynamic_workflow`](#dynamic_workflow) - Deprecated alias for [`workflow`](workflows.md#moving-from-dynamic-workflows).
 - [`report_publishing`](#report_publishing) - Publish workflow reports or workspace static sites through revocable public links.
 - [`config_manager`](#config_manager) - Inspect and patch the full configuration, and create, update, or validate agents and teams.
 - [`self_config`](#self_config) - Let an agent read and update only its own configuration.
@@ -26,6 +25,10 @@ Related tools documented elsewhere:
 - [`matrix_message`](matrix-message.md#agent-conversations) - Start and continue visible Matrix conversations with other agents; messages return immediately instead of waiting for an answer.
 
 ## [`delegate`]
+
+<video controls playsinline preload="metadata" aria-label="One agent hands two checks to two other agents, they run in parallel with live usage, and one brief comes back" style="width: 100%" poster="https://github.com/user-attachments/assets/661c0954-4dad-469f-a74b-0f1f05c30bfc">
+  <source src="https://github.com/user-attachments/assets/c7205856-98ff-4b11-a8ff-7dee91b04dc1" type="video/mp4">
+</video>
 
 `delegate` gives an agent `run_subagent` and `continue_subagent`, which run another configured agent in a fresh session and return its answer inside the same tool call.
 Use it when the caller needs a specialist's result before continuing; use [`matrix_message`](matrix-message.md#agent-conversations) for a conversation that should be visible in Matrix.
@@ -366,6 +369,7 @@ Enabling background jobs reserves the function name `job`; custom and plugin too
 | `collect` | Return and acknowledge every ended job of the conversation that the caller may see. |
 
 Omit `wait_timeout` to wait until completion instead of polling: MindRoom automatically wakes the caller on a newer user message or blocker.
+`job(action="wait")` and the default job handle withhold output and mark `"access": "pending"` while MindRoom is still verifying access.
 
 Each summary contains at most 500 characters; `summary_truncated` reports whether text was clipped, while `wait` retrieves the complete stored result.
 A running job's `progress` is the last 2,000 characters a tool reported, such as the last lines of a shell command's output or what a subagent is saying and which tools it calls, each as a line such as `Calling run_shell_command (started 14:03:27 UTC)`, so you can tell how long a call has been running.
@@ -417,10 +421,7 @@ The configured large-output policy can save long text to a file before that limi
 
 ## [`dynamic_workflow`]
 
-`dynamic_workflow` is a deprecated alias for [`workflow`](workflows.md#moving-from-dynamic-workflows).
-The old Dynamic Workflows YAML engine has been removed; existing configs that still list `dynamic_workflow` automatically load `workflow` and log a one-line deprecation warning.
-Any legacy `allowed_tools` setting under `dynamic_workflow` is ignored because a `workflow` run inherits its caller's tools.
-Rename `dynamic_workflow` to `workflow` in `config.yaml` and write Python workflows under `workflows/<name>.py`.
+`dynamic_workflow` was removed, and configs that still list it fail to load with [migration guidance](workflows.md#moving-from-dynamic-workflows).
 
 ## [`report_publishing`]
 

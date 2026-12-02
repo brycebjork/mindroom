@@ -929,12 +929,10 @@ async def test_only_the_requesters_denial_skips_the_send(
 async def test_approval_maintenance_prunes_old_bindings_after_their_receipts_retire(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Retention runs with periodic approval maintenance and outlives no delivery it still explains."""
     journal = journal_database()
     manager = _manager(journal, tmp_path, [])
-    monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
     cards = journal.principal("router@shared")
 
     try:
@@ -1007,13 +1005,11 @@ async def test_receipt_names_the_account_that_approved_the_card(
 async def test_receipt_that_will_never_be_sent_does_not_block_pruning(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     abandon: str,
 ) -> None:
     """A receipt abandoned before Matrix accepted it, such as after the router left, needs no binding."""
     journal = journal_database()
     manager = _manager(journal, tmp_path, [])
-    monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
     try:
         await _armed(manager)
         assert isinstance(await _claim(manager), ScheduledCallClaim)
@@ -1043,12 +1039,10 @@ async def test_receipt_that_will_never_be_sent_does_not_block_pruning(
 async def test_withdrawn_bindings_are_pruned_without_waiting_for_their_send_time(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A far-future call cancelled long ago does not keep its binding until the original send time."""
     journal = journal_database()
     manager = _manager(journal, tmp_path, [])
-    monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
     try:
         assert await _schedule(manager, execute_at=datetime.now(UTC) + timedelta(days=3650))
         await manager.withdraw_scheduled_call_approval(_TASK, reason="Schedule cancelled.")
@@ -1286,6 +1280,14 @@ async def test_schedule_tool_call_stores_the_call_and_keeps_its_arguments_out_of
         tool_runtime_context(context),
         _responders(context.config, "general", task_runtime=task_runtime),
     ):
+        with (
+            tool_runtime_context(replace(context, hook_source="event_source:github:gh")),
+            pytest.raises(SchedulingError, match="Ask me in a new message to change or run scheduled tasks"),
+        ):
+            await _schedule_from_tool()
+        request.assert_not_awaited()
+        assert _persisted_workflows(context) == []
+
         result = await _schedule_from_tool()
 
     [record] = _persisted_workflows(context)
@@ -2193,6 +2195,12 @@ async def test_live_function_runs_once_under_the_runs_tool_call_policy(
     agent = _live_agent(runs, middleware=(policy,))
     try:
         await _armed(manager)
+
+        watch_context = replace(_turn_context(_code_config()), hook_source="slack-watch/w1")
+        with pytest.raises(SchedulingError, match="Ask me in a new message to change or run scheduled tasks"):
+            await _run(manager, _live_agent(runs), context=watch_context)
+        assert runs == []
+        assert await _binding_column(journal, "consumed_at_ns") is None
 
         result = await _run(manager, agent)
 

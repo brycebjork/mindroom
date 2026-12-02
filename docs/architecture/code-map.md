@@ -47,6 +47,7 @@ Matrix sync callback
 | `integrations.py` | The built-in integration registry: public routes loaded on first use, binding to the live bots, unbinding for shutdown drain, and final-reply mirroring |
 | `orchestration/` | Extracted orchestrator helpers (config update plans, plugin watch, rooms, runtime) |
 | `orchestration/config_lifecycle.py` | Debounced config-reload lifecycle: the process's one config load (published to the embedded API), queueing, response drain, and update-plan dispatch |
+| `startup_pinned_settings.py` | Shared pending-restart check for the dashboard and runtime reload receipts |
 | `config/load_attempt.py` | The one config-file load attempt that the runtime and the dashboard API share |
 | `config/commit.py` | The one config-file write: validated file content, include and personal-agent name refusals, and the staleness check for changes derived from a loaded config, under the roster lock |
 | `api/config_lifecycle.py` | The dashboard API's published config snapshots: loads, commits published atomically with the file write, and the strict and last-good per-request readers |
@@ -72,7 +73,7 @@ Matrix sync callback
 | `voice/readiness.py` | Voice preparation: transcription and its durable per-bot checkpoint |
 | `steward_duties.py` | What a room's steward does for the room: publish its thread mode and MindRoom accounts, on its own triggers, on a handover and in the startup and reload sweep, and emit room-membership hooks under a per-event claim taken for the steward elected then; `runs_room_hooks` says which bot runs an emission's room-scoped hooks; also the owner account's welcome in configured rooms (orphaned-account cleanup runs in startup maintenance / orchestrator) |
 | `ingress_validation.py` | Ingress boundary validation: classify each event's provenance once against the entity registry, handled-id dedup, reply access at the first gate and again under the admission fence |
-| `turns/facts.py` | One inbound event's classified provenance (`IngressFacts`), the turn origin derived from it, and the one command rule |
+| `turns/facts.py` | Inbound provenance (`IngressFacts`), the command rule, and human-authored source dispositions carried through authenticated handoffs |
 | `inbound_turn_normalizer.py` | Raw input shaping (text, voice, sidecars, media) into canonical turn inputs |
 | `conversation_resolver.py` | A turn's thread decided once at ingress, the context read in that thread, and envelope assembly from classified provenance |
 | `coalescing/ingress_ticket.py` | `IngressTicket`: one ingress item's lane slot, turn claim, and queued notice until gate admission moves them, released by one idempotent `close` |
@@ -80,7 +81,8 @@ Matrix sync callback
 | `coalescing/gate.py` | Live message coalescing gate; ordinary text dispatches immediately, adaptive text waits for its quiet window, and media waits for attachments and a trailing caption |
 | `coalescing/batch.py` | Coalesced dispatch batch construction |
 | `router/relay.py` | Routing as a room's steward: responder selection with its fallback, responder readiness, relay metadata, and the hidden `io.mindroom.route` event |
-| `turn_policy.py` | Pure turn policy: decide ignore, route, or respond for inbound turns; only the room's steward routes |
+| `router/route_event.py` | Builds and validates the hidden route wire payload and defines which context survives normalization |
+| `turn_policy.py` | Turn policy: decide ignore, route, or respond for inbound turns; only the room's steward routes |
 | `participation.py` | Framework-independent participation state: one immutable decision, concurrent checks, and approval-preserving settlement |
 | `participation_hook.py` | The reply's participation check as a pre-request loop hook: the configured judgment backend on a projection with tool calls and files as placeholders, or a decision request on the reply's exact messages, ending the run when it stays silent |
 | `judgment/` | Backend-independent boolean and choice questions, minimized context, shared execution limits, the bounded HTTP client, and LLM, System One, and OpenAI Decisions adapters |
@@ -232,7 +234,7 @@ Matrix sync callback
 | `delegation/background.py` | A subagent call's job: the child it is known by, its saved snapshot, its outcome, and its cleanup inside the generic execution owner |
 | `delegation/steering.py` | Parent-owned in-process mailbox for updates to a running managed subagent turn |
 | `delegation/job_approvals.py` | A child's approval requests, asked through the cards of the job that runs it |
-| `tool_jobs/instances.py` | One per-storage-root instance: startup-pinned setting and published runtime |
+| `tool_jobs/instances.py` | Per-storage-root settings and lookup of the scoped or published runtime |
 | `tool_jobs/settings.py` | Startup-pinned feature and toolkit exclusion settings |
 | `tool_jobs/execution.py` | The loop's job admission middleware, the managed call it runs as a tool's or a subagent's job, and the `background_after` definitions step |
 | `tool_jobs/consumption.py` | Exact durable acknowledgement after the parent run saves a consumed result |
@@ -245,7 +247,9 @@ Matrix sync callback
 | `tool_jobs/background_after.py` | The reserved `background_after` argument of managed calls and its validation |
 | `tool_jobs/results.py` | Non-executable durable tool-value and rich-artifact serialization |
 | `tool_jobs/legacy_results.py` | Job result payloads in the shapes earlier releases saved them |
-| `tool_jobs/conversation.py` | The conversation key a reply finds its jobs by, and how long a reply waits for a job's approval |
+| `tool_jobs/conversation.py` | How a reply finds its jobs, waits for their approval, and carries its turn provenance into a job continuation |
+| `tool_jobs/conversation_key.py` | Requester and conversation identity shared by job discovery and follow-ups |
+| `tool_jobs/legacy_source_turn.py` | Turn provenance inferred from jobs saved without a source-turn payload |
 | `tool_jobs/notices.py` | The notice on a tool result and the turn-start note about jobs that ended |
 | `tool_jobs/publication.py` | Each agent's live jobs, published per room as state for the client jobs bar |
 | `tool_jobs/client_cancel.py` | Client cancel events, `!jobs` and `!cancel_job`, a stopped reply's jobs that await approval, and a left room's jobs |
@@ -271,6 +275,7 @@ Matrix sync callback
 | `script_runs/reasons.py` | The durable reasons a run was cancelled or interrupted |
 | `script_runs/policy.py` | The tool grants a launch captures and the current tool a script call resolves to |
 | `script_runs/broker.py` | Authenticates a script's tool calls by capability and runs each claimed call under the run's current authority |
+| `script_runs/faults.py` | What live tests of workflow runs hold and read: named barriers at which a tool call waits while a crash test holds them, and the frames and cards a run showed, kept as JSON lines |
 | `script_runs/recovery.py` | The recovery signature that lets a restarted primary adopt a still-running worker script |
 | `script_runs/supervised.py` | Launch, status, and signal of one script process through a shell supervisor, shared by unsafe-local runs and worker routes |
 | `script_runs/launch_contract.py` | Script environment names, size limits, and snapshot layout for launchers, the shim, and the SDK, plus the tool-call argument digest the SDK and the broker share |
@@ -285,7 +290,6 @@ Matrix sync callback
 | `workflow_runs/interactions.py` | Human questions and peer waits on the engine: posting and closing question cards, child agent `ask_user` waits and requester answers, and peer message send/wait and script `inbox()` waits |
 | `workflow_runs/agent_nodes.py` | The agents of a workflow run: an `agent()` or session turn call started as a subagent job under the rules of `run_subagent`, the wait for that job with working time and approval waits, schema correction retries, settling the node from the child's own runs, and live node prompts |
 | `workflow_runs/recovery.py` | Which interruptions of an attempt resume its run on its own, and the pass that deletes intents no job holds, records how ended attempts left their runs, and replays the runs that no unfinished job owns |
-| `workflow_runs/faults.py` | What live tests of workflow runs hold and read: named barriers at which a tool call waits while a crash test holds them, and the frames and cards a run showed, kept as JSON lines |
 | `workflow_runs/answers.py` | What a run posts in its thread and how people answer it: signable thread notices measured as edits and sent with retries, question IDs and cards posted idempotently and edited when closed, which answers count and why one does not, the client's answer event with its rejection, and `!answer` |
 | `workflow_runs/structured.py` | Structured agent output: checks a call's JSON Schema, builds the prompt that asks for a matching value, reads the value from an answer, and says what is wrong with it |
 | `workflow_runs/graph.py` | Pure graph model of a run for people: the `meta`, node, group and edge rows, the snapshot fitted to one event by priority, and the delta between two graphs |
@@ -333,6 +337,7 @@ Matrix sync callback
 | `agent_cli/checkpoint.py` | Minimal Bash's provider batch, captured as a `before_dispatch` hook and saved as a run checkpoint before any Bash call takes effect, a failed save refusing the call |
 | `agent_cli/cli_shell_window.py` | Build-time eligibility and shell window for the standard-mode CLI |
 | `agent_cli/cli_shell_agent.py` | Standard agents whose native shell commands call their other tools through `mindroom-agent`, bound per attempt |
+| `nested_callability.py` | Shared eligibility rules for tools called inline through the CLI shell window or code mode |
 | `agent_cli/` | Response-owned CLI grants, call admission, shell access, discovery, and result projection |
 | `agent_modes.py` | Conversation-scoped standard/minimal selection persistence |
 | `agent_cli/minimal_mode_preflight.py` | Minimal-mode eligibility for `!mode` and minimal subagents, reported as one actionable checklist |
@@ -436,6 +441,8 @@ Matrix sync callback
 | `model_selection.py` | Structured model request/result values and frozen acknowledgement metadata |
 | `model_selection_scope.py` | Current joined membership and readable-root eligibility for model selection |
 | `ai_runtime.py` | The queued-message notice a reply's loop appends after a tool batch, its mid-turn judgment, whether the request a model answered told it to pause, and the empty-response notice |
+| `owner_run_options.py` | Resolves invocation-local owner options into native tool offers, volatile instructions, and prose continuation; restores fulfillment from the owner's tool receipts |
+| `goal_mode.py` | The `/goal` owner option's native `complete_goal` tool, instructions, and continuation reminder |
 | `providers/openai/` | OpenAI-family adapters: one Chat Completions adapter for every OpenAI-compatible route, one Responses adapter for OpenAI and Codex, `build_provider`, the SDK client that encodes request bodies off the event loop (`sdk_client.py`), the OpenRouter Claude cache ladder, OpenAI server-side tool search tagging, the Responses explicit cache breakpoint on the stable system message and ordered output replay, and the Responses route's request sizing (`replay_estimate.py`) |
 | `providers/openai/legacy_response_replay.py` | The hosted tool-search items that Responses replies stored without an ordered output kept apart, read for replay |
 | `providers/pipeline/` | Stages composed around a provider's `stream()`: the system prompt a conversation holds while its prompt cache is warm, with later changes sent as system prompt updates, one file per conversation under `prompt_holds/` in the agent's state root (`prompt_hold.py`), portable deferred tool search (`llm/tool_search.py`), media fallback, downloads of the media URLs a route does not send (`remote_media.py`), the malformed tool-call guidance retry, stream retry with the idle limit, the typed safeguard refusal, and request logging; around the whole pipeline, the model fallback chain (`fallback.py`), which reruns a request on the next configured model while a provider cannot serve it and nothing was streamed yet |
@@ -537,6 +544,7 @@ Matrix sync callback
 | `matrix/room_accounts.py` | The room state a room's steward publishes listing the joined MindRoom accounts, so clients recognize agents by any user name |
 | `matrix/state.py` | `matrix_state.yaml` accounts, rooms, space, and server emoji room, changed only through `update_matrix_state` |
 | `matrix/large_messages.py` | Large-message sidecar storage and retrieval for oversized Matrix payloads |
+| `matrix/utf16.py` | UTF-16 code unit counts for message offsets shared by sidecars and live frames |
 | `matrix/server_features.py` | The unstable features a homeserver lists in `/_matrix/client/versions` |
 | `matrix/user_masquerade.py` | HTTP-only client that acts as one person through an application service's token and marks each message event, redaction, and state event it sends as the agent's |
 | `matrix/segmented_messages.py` | Lossless splitting of oversized text responses into ordered rich-text events (`defaults.large_message_strategy: split`) |

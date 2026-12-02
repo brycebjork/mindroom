@@ -2,9 +2,8 @@
 
 Use these tools to inspect and edit files, run shell commands or Python, manage Docker resources, do exact arithmetic, and generate files and charts.
 
-<video controls playsinline preload="metadata" aria-label="An agent writes and runs an analysis script in its own workspace and posts the plot" style="width: 100%" poster="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-light="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-dark="https://github.com/user-attachments/assets/e62497d7-3133-4abe-afc2-ec3db2889552">
-  <source src="https://github.com/user-attachments/assets/36d029f7-b67d-46c7-ae38-f76517dcd354" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/1e73d587-9a0e-44c3-a66d-8b6631cdbf61" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="An agent writes a script, the run is approved, and the Matplotlib figure lands in the thread" style="width: 100%" poster="https://github.com/user-attachments/assets/f4172263-80bd-48fa-a3ad-a13f31e6c78c">
+  <source src="https://github.com/user-attachments/assets/f7af909c-de8b-4569-972c-7e3de7c7dc48" type="video/mp4">
 </video>
 
 ## Tools On This Page
@@ -576,10 +575,13 @@ calculate("is_prime", 97)
 ## [`code_mode`]
 
 Add `code_mode` to an agent's `tools` to call its other authorized tools from one Python snippet. No `shell` toolkit is needed.
-Each `code_mode(code, timeout=None)` call runs in a fresh Monty worker with no direct filesystem, network, environment, or subprocess access.
-Discover callable tools with `list_tools()`, `search_tools(query)`, or `describe_tool(toolkit, function)`.
+Each `code_mode(code, reset_state=False)` call runs in a Monty sandbox with no direct filesystem, network, environment, or subprocess access.
+Discover callable tools with `list_tools(limit=100, offset=0, toolkit=None)` or `search_tools(query="", toolkit=None, limit=100)`.
+`describe_tool(toolkit)` returns a list of descriptors for that toolkit's callable tools; use `describe_tool(toolkit, function)` or `describe_tool("toolkit.function")` for a single descriptor.
+Each descriptor shows compact `parameters` and includes `output_schema` and `returns` when declared, omitting empty or unconstrained object output schemas.
 Approval-gated tools, jobs, run controls, delegation, and recursive Code Mode calls are not available inside the script.
 The guest catalog excludes shell and filesystem tools, sandbox execution tools (but not inspection tools), and tools that wait for human input.
+Tools may return structured dicts or lists, or JSON strings you can parse with `json.loads(...)` when needed.
 
 ```python
 import json
@@ -589,11 +591,18 @@ second = json.loads(tool("calculator.calculate", action="add", a=first["result"]
 second["result"]  # 43
 ```
 
-`batch([(toolkit, function, kwargs), ...], max_concurrent=8)` runs independent calls concurrently and returns one result or error per item, in input order.
+Concurrent `code_mode` calls within a turn run one at a time.
+Use `batch([(toolkit, function, kwargs), ...], max_concurrent=8)` to run independent tool calls concurrently and get one result or error per item, in input order.
 A failed `tool()` call raises `RuntimeError` in the script. The tool returns bounded printed output, the final expression's value if not `None`, and a call summary.
 Intermediate results and derived tool arguments stay out of the model context, reply recovery records, and `tool_calls.jsonl` unless the script prints them, returns them, or raises an uncaught exception containing them. Individual tools may still write to their own application logs.
-The timeout defaults to 30 seconds and can be raised to 120. After the deadline, no more guest calls start; cleanup waits for any synchronous host tool already running to finish safely.
+The sandbox has a 30-second Python compute limit. Time spent waiting for guest tool calls does not count; any timeout set by the called tool still applies.
 Each script has a maximum of 64 tool calls, subject to the remaining turn budget.
+Variables, functions, imports, and a pre-initialized `state` dict persist across `code_mode` calls within the turn, up to a 2 MiB in-memory namespace snapshot.
+The namespace resets when the turn finishes or pauses for approval and is never written to disk or storage.
+Pass `reset_state=True` to start a call with a fresh namespace and an empty `state` dict.
+If a cell fails or its snapshot cannot be saved, the previous namespace is retained even with `reset_state=True`, and completed tool calls are not undone.
+If a cell completes but its snapshot exceeds 2 MiB, it still returns its output normally with a note that the previous namespace was retained.
+Media returned by successful inner tool calls (images, audio, video, and files) is attached natively to the `code_mode` result in deterministic call order, deduplicated and capped at 8 items (10 MiB per item, 20 MiB total, retaining the newest items).
 
 ## [`python_sandbox`]
 

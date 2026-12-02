@@ -14,7 +14,9 @@ from mindroom.agent_cli.cli_approval_recovery import CliFollowUpTurn, continue_c
 from mindroom.agent_loop.build import tool_owners_by_agent
 from mindroom.agents import create_agent
 from mindroom.ai import agent_run_metadata_content, run_delegated_child_response, stream_agent_response
+from mindroom.ai_policy import entity_ai_policy_scope, with_ai_policy_scope
 from mindroom.ai_run_metadata import ai_run_error_from_metadata, model_payload, prior_usage_by_run
+from mindroom.ai_runtime import reply_ended_for_follow_up
 from mindroom.approval.receipt_readers import add_approval_receipt_reader
 from mindroom.approval.resume import ResumeRunner
 from mindroom.approval.tool_owners import (
@@ -32,10 +34,13 @@ from mindroom.delegation.execution import (
 from mindroom.delegation.state import DelegationExecutor
 from mindroom.error_handling import StructuredReplyError
 from mindroom.helper_usage import helper_usage_context
+from mindroom.history.interrupted_replay import stored_turn_input
 from mindroom.history.session_context import ScopeSessionContext
 from mindroom.history.types import HistoryScope
 from mindroom.llm.events import TextDelta, ToolCompleted, ToolProgress, ToolStarted
+from mindroom.llm.messages import EMPTY_META, MessageMeta
 from mindroom.llm.runs import RunRecord, RunStatus
+from mindroom.owner_run_options import resolve_owner_run, restore_owner_run
 from mindroom.reply_scope import current_reply_event_id, current_span, current_span_stopped
 from mindroom.response_turn import (
     CompletedApprovalRun,
@@ -51,6 +56,7 @@ from mindroom.response_turn import (
     pause_without_approval_error,
     paused_attempt_from_response,
     pending_approval_requirements,
+    wake_was_folded,
 )
 from mindroom.run_storage import TerminalRecord, scope_run_storage
 from mindroom.session_storage.agent_storage import create_session_storage
@@ -62,11 +68,13 @@ from mindroom.tool_system.context_bound_streams import closing_async_stream
 from mindroom.tool_system.events import CollectedStreamPresentation, with_stored_calls
 from mindroom.tool_system.runtime_context import tool_runtime_context
 from mindroom.turn_model import ModelScope, resolve_turn_model
+from mindroom.turn_origin import TurnIntent
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
 
     from mindroom.agent_loop.build import AgentBuild
+    from mindroom.agent_loop.model_loop import ContinueAfterTextHook
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
     from mindroom.event_journal import ApprovalContinuation
@@ -79,6 +87,7 @@ if TYPE_CHECKING:
     from mindroom.llm.messages import Message
     from mindroom.llm.runs import AnyRunRecord, ToolExecution
     from mindroom.media_inputs import MediaInputs
+    from mindroom.owner_run_options import OwnerRun
     from mindroom.reply_ai_run_progress import ReplyAiRunProgress
     from mindroom.run_storage import RunStorage
     from mindroom.streaming import ProgressPublisher
@@ -118,7 +127,7 @@ async def _collect_agent_continuation(
             if finished.collect(event):
                 continue
             if isinstance(event, TextDelta):
-                presentation.append_text(event.text)
+                presentation.append_text(event.text, separate=event.separate)
                 saw_content_delta = saw_content_delta or bool(event.text)
                 await presentation.publish(progress)
             elif isinstance(event, ToolStarted):
@@ -209,6 +218,7 @@ async def _continue_persisted_agent(
     system_enrichment_items: tuple[EnrichmentItem, ...],
     quiet: bool,
     subagent_cost: SubagentCost,
+    continue_after_text: tuple[ContinueAfterTextHook, ...] = (),
     live_ai_run: ReplyAiRunProgress | None = None,
     turn_recorder: TurnRecorder | None = None,
 ) -> CompletedApprovalRun | PausedAttempt:
@@ -238,6 +248,8 @@ async def _continue_persisted_agent(
         storage=storage,
         user_id=continuation.requester_id,
         steering=True,
+        continue_after_text=continue_after_text,
+        turn_recorder=turn_recorder,
         on_usage_updated=on_usage_updated,
     )
     native_events, driver_calls = resume_from_approval(persisted, continuation.calls, runner)
@@ -292,6 +304,7 @@ async def _continue_persisted_agent(
         usage=response.metrics,
         status=response.status,
         tool_executions=collected.tool_executions,
+        owner_run=restore_owner_run(response),
         completed_tools=tuple(presentation.tool_trace),
         build_run_metadata=partial(
             agent_run_metadata_content,
@@ -304,12 +317,36 @@ async def _continue_persisted_agent(
             # An approval resume prepares no history of its own.
             prepared_history=None,
             prior_usage=tuple(spent.values()),
+            ended_for_follow_up=reply_ended_for_follow_up(),
         ),
     )
+    persisted_input = stored_turn_input(persisted.messages)
+    response_input = stored_turn_input(response.messages)
+    prompt_folded = persisted_input.prompt_folded or response_input.prompt_folded
+    prompt_folded |= bool(turn_recorder and turn_recorder.prompt_folded)
+    if (
+        continuation.origin.intent is TurnIntent.JOB_FOLLOW_UP
+        and not prompt_folded
+        and (store := storage.store) is not None
+        and (scope := storage.scope) is not None
+    ):
+        prompt_folded = await wake_was_folded(store, continuation.session_id, scope, continuation.source_event_ids)
+    if prompt_folded and turn_recorder is not None:
+        turn_recorder.prompt_folded = True
+    prompt = "" if prompt_folded else continuation.request_body
+    runtime_event = persisted_input.prompt_runtime_event or response_input.prompt_runtime_event
+    meta = MessageMeta(runtime_event=runtime_event) if prompt and runtime_event is not None else EMPTY_META
+    ctx = _continuation_turn_context(
+        continuation,
+        model_name=model_name,
+        metadata=response.metadata,
+        prompt_meta=meta,
+        owner_run=attempt.owner_run,
+    )
     return await _stream_continuation_turn(
-        _continuation_turn_context(continuation, model_name=model_name, metadata=response.metadata),
+        ctx,
         presentation,
-        prompt=continuation.request_body,
+        prompt=prompt,
         resume=TurnResume(attempt, continuation_count=continuation.continuation_count, prior_usage=spent),
         config=config,
         runtime_paths=runtime_paths,
@@ -330,6 +367,8 @@ def _continuation_turn_context(
     *,
     model_name: str | None,
     metadata: dict[str, Any] | None,
+    prompt_meta: MessageMeta = EMPTY_META,
+    owner_run: OwnerRun | None = None,
 ) -> ResponseTurnContext:
     """Identify the resumed standard turn by the original response's sources."""
     return ResponseTurnContext(
@@ -342,8 +381,10 @@ def _continuation_turn_context(
         thread_id=continuation.thread_id,
         requester_id=continuation.requester_id,
         matrix_run_metadata=deepcopy(metadata),
+        owner_run=owner_run,
         active_model_name=model_name,
         active_event_ids=frozenset(continuation.source_event_ids),
+        prompt_meta=prompt_meta,
     )
 
 
@@ -461,6 +502,13 @@ class AgentApprovalExecution:
     @owned_tool_execution(
         enabled=lambda self, *_args, **_kwargs: background_tool_jobs_enabled(self.config(), self.runtime_paths),
     )
+    @with_ai_policy_scope(
+        lambda *, self, continuation, **_: entity_ai_policy_scope(
+            self.config(),
+            continuation.entity_name,
+            continuation.team_member_names,
+        ),
+    )
     async def continue_run(
         self,
         continuation: ApprovalContinuation,
@@ -541,6 +589,7 @@ class AgentApprovalExecution:
         if telemetry is not None:
             telemetry.model_name = model.model_name
             await telemetry.observe_approval_resume(persisted, store)
+        owner_effects = resolve_owner_run(record=persisted)
         build = await asyncio.to_thread(
             create_agent,
             continuation.entity_name,
@@ -554,6 +603,7 @@ class AgentApprovalExecution:
             refresh_scheduler=self.refresh_scheduler(),
             supports_native_tool_approval=True,
             required_tool_names=required_tool_names,
+            owner_tool_offers=owner_effects.owner_tool_offers,
             agent_mode=(
                 "minimal"
                 if cli_call is not None or (persisted.metadata or {}).get("agent_mode") == "minimal"
@@ -666,6 +716,7 @@ class AgentApprovalExecution:
                         quiet=quiet,
                         subagent_cost=subagent_cost,
                         live_ai_run=live_ai_run,
+                        continue_after_text=owner_effects.continue_after_text,
                         turn_recorder=turn_recorder,
                     )
         finally:

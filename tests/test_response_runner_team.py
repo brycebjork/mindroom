@@ -42,6 +42,7 @@ from mindroom.teams.formation import TeamIntent, TeamMemberStatus, TeamOutcome, 
 from mindroom.teams.spec import TeamMode
 from mindroom.thread_summary.schedule import thread_summary_message_count_hint
 from mindroom.tool_system.events import StructuredStreamChunk, ToolTraceEntry
+from mindroom.turn_record import FixedReply
 from tests.bot_helpers import (
     AgentBotTestBase,
     _configured_team_test_config,
@@ -229,7 +230,7 @@ class TestAgentBot(AgentBotTestBase):
         mock_agent_user: AgentMatrixUser,
         tmp_path: Path,
     ) -> None:
-        """A team turn without a requesting user names the identity it runs as, and its members' room target."""
+        """A team gets its room target, but never a room activity note, even with Matrix messaging members."""
         config = self._config_for_storage(tmp_path)
         config.defaults.show_stop_button = False
         # One member that can post to the room is enough for the team to be told where it answers.
@@ -241,6 +242,12 @@ class TestAgentBot(AgentBotTestBase):
         team_stream = scripted_team_stream("Team reply")
 
         with (
+            patch.object(
+                coordinator,
+                "_with_room_activity",
+                new_callable=AsyncMock,
+                side_effect=lambda ctx: ctx,
+            ) as activity,
             patch(
                 "mindroom.delivery_gateway.send_message_outcome",
                 new=AsyncMock(side_effect=delivered_matrix_side_effect("$team")),
@@ -270,6 +277,8 @@ class TestAgentBot(AgentBotTestBase):
         _spec, ctx = team_stream.call_args.args
         assert ctx.requester_id is not None
         assert ctx.requester_id == ctx.execution_identity.requester_id
+        activity.assert_not_awaited()
+        assert not ctx.runtime_context_messages
         assert MATRIX_MESSAGE_TARGET_ENRICHMENT_KEY in {item.key for item in ctx.transient_enrichment_items}
 
     @pytest.mark.asyncio
@@ -972,14 +981,14 @@ class TestAgentBot(AgentBotTestBase):
             reason="No team available",
         )
 
-        deliver_team_rejection = AsyncMock(return_value=None)
+        deliver_fixed_reply = AsyncMock(return_value=Owned())
 
         with (
             patch("mindroom.turn_policy.resolve_configured_team", return_value=resolution),
             patch.object(
                 unwrap_extracted_collaborator(bot._response_runner),
-                "deliver_team_rejection",
-                new=deliver_team_rejection,
+                "deliver_fixed_reply",
+                new=deliver_fixed_reply,
             ),
         ):
             await bot._edit_regenerator._run_regeneration(
@@ -997,13 +1006,10 @@ class TestAgentBot(AgentBotTestBase):
                 ),
             )
 
-        call = deliver_team_rejection.await_args
-        assert call.kwargs == {
-            "member_names": ["general"],
-            "team_mode": "coordinate",
-            "rejection_message": "No team available",
-        }
-        assert call.args[0].existing_event_id == "$existing"
+        deliver_fixed_reply.assert_awaited_once()
+        request, reply = deliver_fixed_reply.await_args.args
+        assert reply == FixedReply("No team available")
+        assert request.existing_event_id == "$existing"
 
     @pytest.mark.asyncio
     async def test_configured_team_response_resolves_current_member_identity(
@@ -1064,14 +1070,14 @@ class TestAgentBot(AgentBotTestBase):
                 reason="not materializable",
             )
 
-        deliver_team_rejection = AsyncMock(return_value="$reject")
+        deliver_fixed_reply = AsyncMock(return_value=Owned())
 
         with (
             patch("mindroom.turn_policy.resolve_configured_team", side_effect=capture_resolve_configured_team),
             patch.object(
                 unwrap_extracted_collaborator(bot._response_runner),
-                "deliver_team_rejection",
-                new=deliver_team_rejection,
+                "deliver_fixed_reply",
+                new=deliver_fixed_reply,
             ),
         ):
             await bot._edit_regenerator._run_regeneration(
@@ -1096,7 +1102,7 @@ class TestAgentBot(AgentBotTestBase):
 
         assert captured_member_ids == [[current_member.full_id]]
         assert stale_member.full_id not in captured_member_ids[0]
-        assert deliver_team_rejection.await_args.kwargs["rejection_message"] == "not materializable"
+        assert deliver_fixed_reply.await_args.args[1] == FixedReply("not materializable")
 
     @pytest.mark.asyncio
     async def test_team_generate_response_sizes_the_summary_gate_by_the_refreshed_thread(
@@ -1661,11 +1667,9 @@ async def test_rejected_team_regeneration_edits_its_existing_reply_with_the_reas
         typing_indicator=_noop_typing_indicator,
         should_use_streaming=AsyncMock(return_value=False),
     ):
-        await bot._response_runner.deliver_team_rejection(
+        await bot._response_runner.deliver_fixed_reply(
             _team_regeneration_request(bot, prompt="Team, summarize this thread", on_reply_claimed=commit_edit),
-            member_names=["general"],
-            team_mode="coordinate",
-            rejection_message="Team 'support_team' cannot answer: general is unavailable.",
+            FixedReply("Team 'support_team' cannot answer: general is unavailable."),
         )
 
     commit_edit.assert_awaited_once()

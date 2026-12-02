@@ -249,7 +249,7 @@ def resume_planned(
 def check_approved_tools_offered(spec: AgentSpec, approved: Sequence[ApprovedCall]) -> None:
     """Refuse a resume with an approved call whose tool the spec no longer offers."""
     for call in approved:
-        if call.tool_name not in spec.functions:
+        if call.tool_name not in spec.model_functions:
             msg = f"Approved tool {call.tool_name!r} is no longer offered to agent {spec.id!r}"
             raise ValueError(msg)
 
@@ -339,7 +339,7 @@ async def drive_run[R: AnyRunRecord](
     closes: list[ToolkitClose] = []
     run_closes = AsyncExitStack()
     run_closes.push_async_callback(close_toolkits, closes)  # Toolkit connections close last.
-    functions, limit = spec.functions, spec.max_tool_calls_per_turn
+    functions, limit = spec.model_functions, spec.max_tool_calls_per_turn
     nested_host = None
     try:
         await connect_toolkits(spec.toolkits, closes)
@@ -444,11 +444,14 @@ def _end(record: AnyRunRecord, messages: Sequence[Message], started: float, stat
     the next turn's request can extend this run's last one whole, which append-only prompt caches such as Codex's
     need. A run that stopped after a call, or whose team member run did (``run_tool_executions``), drops it instead:
     such a stop is normally a model switch, whose continuation attempt replays this run and sends the turn context
-    again.
+    again. A scoped fold's marked standing context stays so replay can put its summary after the same stem.
     """
     stopped = status is not RunStatus.paused and any(tool.stop_after_call for tool in run_tool_executions(record))
     record.messages = [
-        message for message in messages if not message.from_history and (not message.is_turn_context or not stopped)
+        message
+        for message in messages
+        if not message.from_history
+        and (not message.is_turn_context or not stopped or message.meta.compaction_summary_follows)
     ]
     record.status = status
     assert record.metrics is not None

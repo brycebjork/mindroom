@@ -14,7 +14,9 @@ from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from mindroom.ai import run_delegated_child_response
+from mindroom.ai_policy import team_ai_policy_scope, with_ai_policy_scope
 from mindroom.ai_run_metadata import prior_usage_by_run
+from mindroom.ai_runtime import reply_ended_for_follow_up
 from mindroom.approval.receipt_readers import add_approval_receipt_reader
 from mindroom.approval.resume import approval_decisions, with_resumed_turn_log_context
 from mindroom.approval.tool_owners import require_original_toolkit, required_approval_tool_names
@@ -31,6 +33,7 @@ from mindroom.hooks import render_system_enrichment_block
 from mindroom.llm.provider import ModelRequest, RequestOverrides
 from mindroom.llm.runs import RunRecord, RunStatus, TeamRunRecord
 from mindroom.loop_hooks import HookTurn, leader_loop_hooks
+from mindroom.owner_run_options import resolve_owner_run
 from mindroom.response_turn import CompletedApprovalRun, pause_without_approval_error, paused_attempt_from_response
 from mindroom.run_storage import scope_run_storage
 from mindroom.teams.attempt import TeamAttempt
@@ -339,10 +342,17 @@ def hydrate_team_member_runs(
     return replace(persisted, ended_member_runs=list(by_id.values())), pre_pause_finished_ids
 
 
+@with_ai_policy_scope(
+    lambda *, config, member_names, configured_team_name, **_: team_ai_policy_scope(
+        config,
+        member_names,
+        team_name=config.configured_team_name(configured_team_name),
+    ),
+)
 @owned_tool_execution(
     enabled=lambda *, config, runtime_paths, **_kwargs: background_tool_jobs_enabled(config, runtime_paths),
 )
-async def continue_paused_team_run(
+async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and settle one claimed reply
     *,
     member_names: tuple[str, ...],
     mode: TeamMode,
@@ -447,9 +457,11 @@ async def continue_paused_team_run(
                 None,
             ).member_model_names,
             required_tool_names={name: task.result() for name, task in required_tool_tasks.items()},
+            configured_team_name=team_name,
         )
         if team_name is None:
             entity_name = materialized_team_label(members.display_names)
+        owner_effects = resolve_owner_run(record=persisted)
         built = build_team_spec(
             members=members,
             mode=mode,
@@ -461,6 +473,7 @@ async def continue_paused_team_run(
             configured_team_name=team_name,
             timezone=entity_timezone(config, configured_team_name),
             system_enrichment=render_system_enrichment_block(system_enrichment_items),
+            owner_tool_offers=owner_effects.owner_tool_offers,
         )
         await _build_paused_members(built.spec, persisted)
         native = restore_native_history(built.spec.leader.model, persisted_run=persisted, session=scope.session)
@@ -498,6 +511,7 @@ async def continue_paused_team_run(
                     replay_plan=plan,
                     prompt_id=None,
                     checkpoints=False,
+                    continue_after_text=owner_effects.continue_after_text,
                 ),
             ),
             request_template=with_native_history(
@@ -575,6 +589,7 @@ async def continue_paused_team_run(
                     status=continued.status,
                     # The usage of the turn's attempts before the paused run, which its record carries across the pause.
                     prior_usage=tuple(prior_usage_by_run(persisted.metadata).values()),
+                    ended_for_follow_up=reply_ended_for_follow_up(),
                 ),
             )
     finally:

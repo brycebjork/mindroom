@@ -10,18 +10,21 @@ from mindroom.coalescing.batch import coalesced_prompt, tagged_coalesced_prompt
 from mindroom.entity_resolution import persisted_bot_user_ids
 from mindroom.hooks import hook_ingress_policy
 from mindroom.logging_config import get_logger
-from mindroom.matrix.client_visible_messages import extract_visible_edit_body
+from mindroom.matrix.client_visible_messages import extract_visible_edit_body, latest_visible_sources
 from mindroom.matrix.member_display_names import room_member_display_names
 from mindroom.reply_lifecycle import ReplyState
+from mindroom.reply_turn.enrichment import absent_mentioned_entities_items
 from mindroom.reply_turn.request import ResponseRequest
 from mindroom.response_admission import ResponseAdmissionRefusedError
 from mindroom.response_sources import ResponseSources, Unclaimed
-from mindroom.runtime_protocols import SupportsClientConfig  # noqa: TC001
+from mindroom.runtime_protocols import SupportsClientConfigMemberships  # noqa: TC001
+from mindroom.thread_utils import unjoined_mentions_in_sources
 from mindroom.timestamp_formatting import normalize_timestamp_ms
 from mindroom.turn_policy import ResponseAction
 from mindroom.turn_record import RevisionSnapshotChangedError, canonicalize_turn_record
 from mindroom.turn_store import SourcePreparation
 from mindroom.turns.dispatch import run_response_action
+from mindroom.turns.facts import source_disposition_for
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
     from mindroom.hooks.ingress import IngressHookRunner
     from mindroom.matrix.client_visible_messages import ResolvedVisibleMessage
     from mindroom.matrix.event_info import EventInfo
+    from mindroom.matrix.identity import MatrixID
     from mindroom.reply_lifecycle import Reply
     from mindroom.response_runner import ResponseRunner
     from mindroom.response_sources import SourceFate
@@ -52,7 +56,7 @@ logger = get_logger(__name__)
 class EditRegeneratorDeps:
     """Collaborators needed for edit-triggered regeneration."""
 
-    runtime: SupportsClientConfig
+    runtime: SupportsClientConfigMemberships
     runtime_paths: RuntimePaths
     agent_name: str
     resolver: ConversationResolver
@@ -228,8 +232,14 @@ class EditRegenerator:
         ):
             return None
 
+        dispositions = dict(registered.source_dispositions or {})
+        if revision != committed:
+            dispositions.pop(prompt_source, None)
+            if (disposition := source_disposition_for(facts, edited_content)) is not None:
+                dispositions[prompt_source] = disposition
         record = canonicalize_turn_record(
             registered,
+            source_dispositions=dispositions,
             source_event_prompts={**(registered.source_event_prompts or {}), prompt_source: edited_content},
             source_event_revisions={**(registered.source_event_revisions or {}), prompt_source: revision},
         )
@@ -242,7 +252,7 @@ class EditRegenerator:
             # The answer still runs or waits for an approval: the edit stops it, which cancels that approval,
             # and the regeneration takes its place.
             await self.deps.stop_reply(reply, await self.deps.receipt_order())
-        request = self._request(
+        request = await self._request(
             room,
             record,
             context,
@@ -293,7 +303,27 @@ class EditRegenerator:
                 return tagged, True
         return coalesced_prompt([part for part in parts if part is not None]), False
 
-    def _request(
+    async def _unjoined_mentions(
+        self,
+        room: nio.MatrixRoom,
+        record: TurnRecord,
+        context: MessageContext,
+        edited: _EditedSource,
+    ) -> list[MatrixID]:
+        if not record.is_coalesced:
+            return context.unjoined_mentioned_agents
+        edited_id = record.prompt_source_event_id(edited.source_event_id)
+        siblings = [source_id for source_id in edited.live_source_event_ids if source_id != edited_id]
+        sources = await latest_visible_sources(self._client(), room.room_id, siblings, context.thread_history)
+        mentions = unjoined_mentions_in_sources(
+            sources.values(),
+            room,
+            self.deps.runtime.config,
+            self.deps.runtime_paths,
+        )
+        return list(dict.fromkeys((*context.unjoined_mentioned_agents, *mentions)))
+
+    async def _request(
         self,
         room: nio.MatrixRoom,
         record: TurnRecord,
@@ -324,13 +354,24 @@ class EditRegenerator:
                 edited_event_id=edited.source_event_id,
                 prompt=edited.content,
                 revision=revision,
+                disposition=(record.source_dispositions or {}).get(
+                    record.prompt_source_event_id(edited.source_event_id),
+                ),
             )
             await self.deps.turn_store.remove_stale_runs_for_edit(turn_record=record, requester_user_id=requester_id)
 
         return ResponseRequest(
+            transient_enrichment_items=absent_mentioned_entities_items(
+                await self._unjoined_mentions(room, record, context, edited),
+                envelope=envelope,
+                config=self.deps.runtime.config,
+                runtime_paths=self.deps.runtime_paths,
+                membership_index=self.deps.runtime.agent_reply_memberships,
+            ),
             thread_history=context.thread_history,
             member_display_names=room_member_display_names(room),
             prompt=prompt,
+            disposition=record.disposition_for(edited.live_source_event_ids),
             response_envelope=envelope,
             sources=ResponseSources(
                 pending_event_ids=(revision[1],),
@@ -346,6 +387,7 @@ class EditRegenerator:
             prepare_source_turn=prepare_snapshot,
             on_reply_claimed=commit_edit,
             edit_regeneration=True,
+            visible_event_ids=(edited.source_event_id,),
         )
 
     def _regenerate(self, request: ResponseRequest) -> None:
@@ -409,13 +451,4 @@ class EditRegenerator:
             response_kind = "team" if self.deps.agent_name in self.deps.runtime.config.teams else "ai"
             return await runner.generate_response_for_empty_prompt(request, response_kind=response_kind)
         action = self.deps.turn_policy.effective_response_action(ResponseAction(kind="individual"))
-        if action.kind == "reject":
-            assert action.form_team is not None
-            assert action.rejection_message is not None
-            return await runner.deliver_team_rejection(
-                request,
-                member_names=[member.name for member in action.form_team.member_statuses],
-                team_mode=self.deps.runtime.config.teams[self.deps.agent_name].mode,
-                rejection_message=action.rejection_message,
-            )
         return await run_response_action(runner, request, action)

@@ -10,6 +10,14 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING
 
+from mindroom.ai_policy import (
+    agent_ai_policy_scope,
+    check_tags_allowed,
+    is_model_allowed,
+    restricted_ai_policy_scope,
+    retained_destination,
+)
+from mindroom.config.models import fallback_references
 from mindroom.config.resolution import agent_knowledge_base_ids
 from mindroom.embeddings.errors import extract_classified_embedder_detail
 from mindroom.knowledge.availability import KnowledgeAvailability
@@ -28,10 +36,12 @@ from mindroom.knowledge.rerank import build_reranker
 from mindroom.knowledge.search import AgentKnowledge, KnowledgeSource, KnowledgeSourceDescription
 from mindroom.logging_config import get_logger
 from mindroom.runtime_protocols import SupportsConfigOrchestrator  # noqa: TC001
+from mindroom.tool_system.runtime_context import live_runtime_config
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from mindroom.config.ai_policy import AIPolicyConfig
     from mindroom.config.knowledge import RerankerConfig
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
@@ -44,6 +54,7 @@ __all__ = [
     "KnowledgeAvailabilityDetail",
     "KnowledgeBaseAccessResolution",
     "configured_reranker",
+    "file_memory_refresh_allowed",
     "format_knowledge_availability_notice",
     "knowledge_runtime_identity",
     "resolve_agent_knowledge_access",
@@ -113,6 +124,47 @@ def _lookup_knowledge_for_base(
     except ValueError:
         logger.exception("Published knowledge index lookup failed", base_id=base_id)
         return None
+
+
+def file_memory_refresh_allowed(agent_name: str, config: Config) -> bool:
+    """Return whether an agent's own file-memory overlay may schedule a semantic refresh."""
+    with agent_ai_policy_scope(config, agent_name):
+        return (
+            restricted_ai_policy_scope() is None
+            or check_tags_allowed(
+                config.ai_policy,
+                purpose="embedding",
+                destination="memory.embedder",
+                tags=config.memory.embedder.tags,
+                site="knowledge_refresh",
+                consequence="skipped",
+            )
+            is None
+        )
+
+
+def _agent_refresh_scheduler(
+    scheduler: KnowledgeRefreshScheduler | None,
+    config: Config,
+    agent_name: str,
+    base_id: str,
+    file_memory_base_id: str | None,
+) -> KnowledgeRefreshScheduler | None:
+    if scheduler is None or (
+        base_id != file_memory_base_id and config.get_private_knowledge_base_agent(base_id) != agent_name
+    ):
+        return scheduler
+    if not file_memory_refresh_allowed(agent_name, config):
+        return None
+    if model := config.get_knowledge_base_config(base_id).chunk_context_model:
+        # The refresh child does not inherit the agent scope, including for model fallbacks.
+        with agent_ai_policy_scope(config, agent_name):
+            if restricted_ai_policy_scope() is not None and any(
+                not is_model_allowed(config.ai_policy, config.models, ref, purpose="memory")
+                for ref in (model, *fallback_references(config.models, model))
+            ):
+                return None
+    return scheduler
 
 
 def _schedule_refresh_for_availability(
@@ -280,10 +332,11 @@ def resolve_agent_knowledge_access(
         else resolve_agent_file_memory_knowledge(agent_name, config, runtime_paths, execution_identity)
     )
     effective_config = file_memory.config if file_memory is not None else config
+    file_memory_base_id = file_memory.base_id if file_memory is not None else None
     base_ids = _agent_knowledge_base_ids(
         agent_name,
         config,
-        file_memory.base_id if file_memory is not None else None,
+        file_memory_base_id,
         only,
     )
     resolved_bases = [
@@ -291,7 +344,13 @@ def resolve_agent_knowledge_access(
             base_id,
             config=effective_config,
             runtime_paths=runtime_paths,
-            refresh_scheduler=refresh_scheduler,
+            refresh_scheduler=_agent_refresh_scheduler(
+                refresh_scheduler,
+                effective_config,
+                agent_name,
+                base_id,
+                file_memory_base_id,
+            ),
             execution_identity=execution_identity,
         )
         for base_id in base_ids
@@ -326,10 +385,11 @@ async def resolve_agent_knowledge_access_async(
         )
     )
     effective_config = file_memory.config if file_memory is not None else config
+    file_memory_base_id = file_memory.base_id if file_memory is not None else None
     base_ids = _agent_knowledge_base_ids(
         agent_name,
         config,
-        file_memory.base_id if file_memory is not None else None,
+        file_memory_base_id,
         only,
     )
     resolved_bases = [
@@ -337,7 +397,13 @@ async def resolve_agent_knowledge_access_async(
             base_id,
             config=effective_config,
             runtime_paths=runtime_paths,
-            refresh_scheduler=refresh_scheduler,
+            refresh_scheduler=_agent_refresh_scheduler(
+                refresh_scheduler,
+                effective_config,
+                agent_name,
+                base_id,
+                file_memory_base_id,
+            ),
             execution_identity=execution_identity,
         )
         for base_id in base_ids
@@ -361,15 +427,21 @@ class _DeferredReranker:
 
     config: RerankerConfig
     runtime_paths: RuntimePaths
+    ai_policy: AIPolicyConfig | None
 
     async def ascore(self, query: str, documents: Sequence[str]) -> list[float]:
-        reranker = await build_reranker(self.config, self.runtime_paths)
+        config, policy = self.config, self.ai_policy
+        if (live := live_runtime_config()) is not None:
+            policy = live.ai_policy
+            if policy is not None or restricted_ai_policy_scope() is not None:
+                config = retained_destination(config, live.reranker)
+        reranker = await build_reranker(config, self.runtime_paths, ai_policy=policy)
         return await reranker.ascore(query, documents)
 
 
 def configured_reranker(config: Config, runtime_paths: RuntimePaths) -> Reranker | None:
     """Return the configured reranker, built when it scores, or None when none is configured."""
-    return None if config.reranker is None else _DeferredReranker(config.reranker, runtime_paths)
+    return None if config.reranker is None else _DeferredReranker(config.reranker, runtime_paths, config.ai_policy)
 
 
 def _merge_agent_knowledge_resolutions(

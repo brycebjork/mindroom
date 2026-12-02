@@ -47,7 +47,7 @@ from mindroom.config.access import ResponderAccessConfig
 from mindroom.config.agent import AgentConfig, TeamConfig
 from mindroom.config.approval import ApprovalRuleConfig
 from mindroom.config.cold_cache import ColdCacheConfig
-from mindroom.config.judgment import TypeSafeJudgmentConfig
+from mindroom.config.judgment import LLMJudgmentConfig, TypeSafeJudgmentConfig
 from mindroom.config.main import Config
 from mindroom.config.mid_turn import MidTurnConfig
 from mindroom.config.models import ModelConfig
@@ -107,10 +107,11 @@ from mindroom.final_delivery import (
 )
 from mindroom.history.run_checkpoint import save_run_checkpoint
 from mindroom.history.storage import new_scope_session, remove_history_of_redacted_events
+from mindroom.history.summary_message import compaction_summary_message
 from mindroom.history.types import HistoryScope
 from mindroom.llm.events import TextDelta
 from mindroom.llm.media import Image
-from mindroom.llm.messages import Message
+from mindroom.llm.messages import Message, MessageMeta
 from mindroom.llm.runs import RunRecord, RunRequirement, RunStatus, TeamRunRecord, ToolExecution
 from mindroom.logging_config import get_logger
 from mindroom.matrix import typing as typing_module
@@ -119,7 +120,7 @@ from mindroom.matrix.state import MatrixState
 from mindroom.matrix.thread_history_result import ThreadHistoryResult
 from mindroom.media_inputs import MediaInputs
 from mindroom.message_target import MessageTarget, ResponseLifecycleKey
-from mindroom.mid_turn import MidTurnGate, MidTurnMode, MidTurnOutcome, QueuedMessage
+from mindroom.mid_turn import MidTurnGate, MidTurnOutcome, QueuedMessage
 from mindroom.post_response_effects import PostResponseEffectsDeps, ResponseOutcome, apply_post_response_effects
 from mindroom.reply_presentation import Presentation, Segment, encode_presentation
 from mindroom.reply_turn.enrichment import prepare_memory_and_model_context
@@ -154,6 +155,7 @@ from mindroom.runtime_shutdown import (
     ResponseShutdownTimeoutError,
     RuntimeShutdownIntent,
 )
+from mindroom.session_storage.summary_rows import Fold, append_summary
 from mindroom.stop import SpanRegistry
 from mindroom.streaming import (
     INTERRUPTED_RESPONSE_NOTE,
@@ -168,7 +170,7 @@ from mindroom.teams.resume import continue_paused_team_run
 from mindroom.thread_models import set_thread_model_override
 from mindroom.thread_summary.schedule import thread_summary_message_count_hint
 from mindroom.timing import DispatchPipelineTiming
-from mindroom.tool_jobs.conversation import ConversationKey
+from mindroom.tool_jobs.conversation_key import ConversationKey
 from mindroom.tool_jobs.follow_ups import follow_up_envelope
 from mindroom.tool_system.approval_exemptions import register_tool_approval_exemption
 from mindroom.tool_system.authoring import Toolkit
@@ -256,7 +258,7 @@ if TYPE_CHECKING:
     from mindroom.hooks import MessageEnvelope
     from mindroom.judgment.state import JudgmentRequest
     from mindroom.reply_scope import ReplyRuntime, SpanHandle
-    from mindroom.response_lifecycle import ResponseLifecycle, _Conversation
+    from mindroom.response_lifecycle import ResponseLifecycle
     from mindroom.response_runner import ResponseRunner
     from mindroom.response_sources import SourceFate
     from mindroom.streaming import ProgressPublisher
@@ -265,6 +267,7 @@ if TYPE_CHECKING:
 
 def _preparation(target: MessageTarget, envelope: MessageEnvelope) -> ResponsePayloadPreparation:
     return ResponsePayloadPreparation(
+        room=nio.MatrixRoom(target.room_id, "@test:localhost"),
         dispatch=PreparedDispatch(
             requester_user_id="@user:localhost",
             context=MessageContext(
@@ -1985,6 +1988,103 @@ async def test_a_replay_continues_from_its_recovered_run_until_the_turn_keeps_be
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fold", ["run-local", "scope", "unread"])
+async def test_restart_does_not_send_a_folded_wake_again(tmp_path: Path, fold: str) -> None:
+    """Restart also handles a scope fold that committed but has not yet checkpointed the rewritten request."""
+    runner = unwrap_extracted_collaborator(_bot(tmp_path)._response_runner)
+    request = runner._job_follow_up_request(
+        ConversationKey(runner.deps.agent_name, "!test:localhost", "$thread", "@user:localhost", silent=False),
+        "$wake",
+    )
+    target = request.response_envelope.target
+    scope = runner.deps.state_writer.history_scope()
+    storage = runner.deps.state_writer.create_storage(None)
+    session = new_scope_session(session_id=target.session_id, scope=scope)
+    wake = Message(role="user", content=request.prompt, meta=MessageMeta(runtime_event="wake"))
+    summary = compaction_summary_message("The job was collected.", run_local=True)
+    result = Message(role="tool", tool_call_id="collect-1", content="The job finished.")
+    call = Message(
+        role="assistant",
+        tool_calls=[{"id": "collect-1", "type": "function", "function": {"name": "job", "arguments": "{}"}}],
+    )
+    checkpoint = RunRecord(
+        run_id="crashed",
+        session_id=target.session_id,
+        agent_id=scope.scope_id,
+        metadata=build_matrix_run_metadata("$wake", []),
+        messages=[Message(role="system", content="Help."), summary if fold == "run-local" else wake, call, result],
+    )
+    await save_run_checkpoint(storage, session, checkpoint)
+    if fold == "scope":
+        assert (
+            append_summary(
+                storage,
+                session_id=session.session_id,
+                scope_key=scope.key,
+                based_on=None,
+                covered=[],
+                summary="The job was collected.",
+                fold=Fold(checkpoint, (wake, call, result), frozenset()),
+                session=session,
+            )
+            is not None
+        )
+        # Loading the replay view hides the folded rows before the next checkpoint is saved.
+        stored = storage.get_run(checkpoint.run_id)
+        assert stored is not None
+        assert not stored.messages
+
+    finished = ToolTraceEntry(type="tool_call_completed", tool_name="job", result_preview=result.get_content_string())
+    handle = SimpleNamespace(
+        span=SimpleNamespace(kind=rl.SpanKind.REPLAY),
+        resumed=None,
+        runtime=SimpleNamespace(
+            interrupted_tool_calls=AsyncMock(return_value=(finished,) if fold == "run-local" else ()),
+            restart_interruptions=AsyncMock(return_value=1),
+        ),
+    )
+    with patch("mindroom.response_runner.current_span", return_value=handle):
+        replayed = await runner._with_interrupted_attempt(
+            request,
+            session_id=session.session_id,
+            history_scope=scope,
+            execution_identity=None,
+        )
+    runtime = PreparedResponseRuntime(
+        media_inputs=MediaInputs(),
+        model_prompt=replayed.model_prompt or replayed.prompt,
+        active_model_name="default",
+        show_tool_calls=False,
+        tool_context=runner.deps.tool_runtime.build_turn_context(
+            target,
+            user_id=request.user_id,
+            turn_id=request.turn_id,
+        ),
+    )
+    ctx = runner._turn_context(
+        replayed,
+        runtime,
+        run_id="retried",
+        requester_id=request.user_id,
+        prompt=replayed.prompt,
+        thread_history=(),
+        media=None,
+        transient_enrichment_items=(),
+        matrix_message_available=False,
+    )
+    if fold == "unread":
+        assert ctx.prompt_meta.runtime_event == "wake"
+        assert replayed.prompt == request.prompt
+    else:
+        assert ctx.prompt_meta.runtime_event is None
+        assert request.prompt not in ctx.prompt
+        assert request.prompt not in runtime.model_prompt
+        assert "INTERRUPTED TURN RESUMED" in runtime.model_prompt
+        if fold == "run-local":
+            assert result.get_content_string() in runtime.model_prompt
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("restarts", "recovers"), [(1, True), (0, False)], ids=["retry", "new edit"])
 async def test_a_regeneration_a_restart_cut_short_continues_from_its_recovered_run_and_a_new_one_starts_fresh(
     tmp_path: Path,
@@ -2588,8 +2688,10 @@ async def test_replayed_source_adopts_journal_owned_approval_continuation(tmp_pa
 
 @pytest.mark.asyncio
 async def test_approval_resume_queued_behind_follow_up_does_not_signal_human_input(tmp_path: Path) -> None:
-    """An internal resume must serialize without interrupting the active human turn."""
+    """An internal resume does not queue itself as human input but still installs its judge once active."""
     bot = _bot(tmp_path)
+    bot.config.judgments["default"] = LLMJudgmentConfig(provider="llm", model="default")
+    bot.config.defaults.mid_turn = MidTurnConfig()
     runner = unwrap_extracted_collaborator(bot._response_runner)
     target = _target(thread_id="$thread", reply_to_event_id="$follow-up")
     await _admit_approval_source(runner.deps.replies.store)
@@ -2621,21 +2723,15 @@ async def test_approval_resume_queued_behind_follow_up_does_not_signal_human_inp
     queued_signal = lifecycle._conversation_for(target)
     resume_entered = asyncio.Event()
     begin_response_turn_notice = lifecycle._begin_response_turn_notice
-    run_approval_continuation = AsyncMock(return_value=False)
 
-    def observe_response_turn_start(
-        *,
-        conversation: _Conversation,
-        response_envelope: MessageEnvelope,
-        signal_queued_message: bool,
-        mid_turn_mode: MidTurnMode = MidTurnMode.AUTO,
-    ) -> str | None:
-        notice = begin_response_turn_notice(
-            conversation=conversation,
-            response_envelope=response_envelope,
-            signal_queued_message=signal_queued_message,
-            mid_turn_mode=mid_turn_mode,
-        )
+    async def observe_resume(*_args: object, **_kwargs: object) -> bool:
+        assert lifecycle.visible_progress_callback(target) is not None
+        return False
+
+    run_approval_continuation = AsyncMock(side_effect=observe_resume)
+
+    def observe_response_turn_start(*, response_envelope: MessageEnvelope, **kwargs: Any) -> str | None:  # noqa: ANN401
+        notice = begin_response_turn_notice(response_envelope=response_envelope, **kwargs)
         if response_envelope.source_event_id == "$source":
             resume_entered.set()
         return notice

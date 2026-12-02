@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
 from mindroom.attachments.ids import unique_attachment_ids
+from mindroom.event_sources import is_event_source_watch_turn
 from mindroom.hooks import (
     CustomEventContext,
     HookBindings,
@@ -27,7 +28,7 @@ from mindroom.tool_system.context_scope import (
     current_budget_monitor,  # noqa: F401
     current_requester_id,  # noqa: F401
     detached_requester_context,
-    get_detached_requester_context,  # noqa: F401
+    get_detached_requester_context,
     get_tool_runtime_context,
 )
 from mindroom.tool_system.context_scope import tool_runtime_context as _bind_tool_runtime_context
@@ -147,6 +148,19 @@ class ToolRuntimeContext:
     def is_delegated_child(self) -> bool:
         """Whether this turn is a delegated child for requester authorization."""
         return self._delegated_child if self._delegated_child is not None else self.parent_turn_id is not None
+
+    def with_run_watch_provenance(self, run_id: str, hook_source: str | None) -> ToolRuntimeContext:
+        """Restore a durable run's watch marker without giving it a direct-turn exception."""
+        if not is_event_source_watch_turn(hook_source):
+            return self
+        turn = f"run:{run_id}"
+        return replace(
+            self,
+            hook_source=hook_source,
+            turn_id=self.turn_id or turn,
+            parent_turn_id=self.parent_turn_id or turn,
+            _delegated_child=self.is_delegated_child,
+        )
 
     def judgment_observation(
         self,
@@ -599,6 +613,34 @@ class CallOutputStream:
 
 
 _CALL_OUTPUT_STREAM: ContextVar[CallOutputStream | None] = ContextVar("call_output_stream", default=None)
+
+
+_LIVE_CONFIG_PROVIDER: ContextVar[Callable[[], Config | None] | None] = ContextVar(
+    "live_config_provider",
+    default=None,
+)
+
+
+@contextmanager
+def live_config_context(provider: Callable[[], Config | None] | None) -> Iterator[None]:
+    """Bind live config for a request without establishing requester authority."""
+    token = _LIVE_CONFIG_PROVIDER.set(provider)
+    try:
+        yield
+    finally:
+        _LIVE_CONFIG_PROVIDER.reset(token)
+
+
+def live_runtime_config() -> Config | None:
+    """Return this conversation or detached request's current runtime config, if available."""
+    if (context := get_tool_runtime_context()) is not None:
+        if context.config_provider is None and context.orchestrator is not None:
+            return context.orchestrator.config
+        return context.current_config
+    if (detached := get_detached_requester_context()) is not None:
+        return detached.config_provider()
+    provider = _LIVE_CONFIG_PROVIDER.get()
+    return provider() if provider is not None else None
 
 
 def require_tool_runtime_context() -> ToolRuntimeContext:

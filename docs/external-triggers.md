@@ -53,6 +53,9 @@ triggers:
       allowed_events:
         - pull_request
         - pull_request_review
+        - pull_request_review_comment
+        - issue_comment
+        - check_run
         - check_suite
         - release
         - issues
@@ -208,6 +211,10 @@ Set `triggers.script_check_runtime` to choose how new checks run.
 Monty checks cannot access the host filesystem or network directly; use permitted `tool()` calls instead.
 The runtime is saved when the watch is created and never changed during a tick; existing watches without a saved runtime keep using CPython.
 
+`watch_script` and [`watch_pr`](#watching-github-pull-requests-actionwatch_pr) post one passive notice on the first poll failure in a streak and one on the next successful poll.
+Failure details are redacted. Notices go to the configured thread or, with `new_thread=True`, the room timeline.
+They don't wake agents, reopen threads, or count as firings. Deferred checks, access denials, and GitHub rate limits don't start or end a failure streak.
+
 ```python
 import json
 
@@ -276,7 +283,7 @@ Users normally describe what they want in plain language in chat and let the age
 
 - **Entry point:** Provide exactly one of `source` or `path` (`<= 64 KiB` UTF-8). The module must parse cleanly and define a top-level synchronous `def check():` taking no required or positional arguments (`async def check()` is rejected).
 - **Pre-bound globals:**
-  - `tool(toolkit_name, function_name, **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
+  - `tool(toolkit_name, function_name, **arguments)` or `tool("toolkit.function", **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
     Calls during module import/load outside `check()` are rejected.
   - `state` persists a strict finite-JSON object (`<= 32 KiB` UTF-8, string keys) across ticks via `state.get(key, default=None)`, `state.set(key, value)`, `state.delete(key)`, `state.pop(key, default=...)`, `state.clear()`, and `state.keys()`. Mutations during module load outside `check()` are rejected.
   - `agent(...)` is blocked and raises `RuntimeError`; return a `dict` from `check()` to wake the target agent (or attach optional cheap triage).
@@ -293,6 +300,7 @@ Users normally describe what they want in plain language in chat and let the age
 - **Private checkpoint storage and redaction:** Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` are stored only in the primary-only `script_check_checkpoints` table inside `<control_state>/reactive_triggers.db` and never returned by `triggers_read(action="list")`, `/api/rooms/{room_id}/triggers`, or `GET /api/client/triggers`. `action="update"` is metadata-only for `script_check` triggers (updating `poll_interval_seconds` bumps the checkpoint revision atomically so in-flight ticks cannot overwrite the new schedule; delete and re-create with `watch_script` to replace script code). Disabling and re-enabling preserves `state`, resets error counters, bumps the revision, and rechecks policy, capability, placement, and quota.
 - **Worker requirements:** CPython on Docker needs `MINDROOM_SCRIPT_GATEWAY_URL` or `MINDROOM_PUBLIC_URL`; Kubernetes needs an isolated gateway (`MINDROOM_SCRIPT_GATEWAY_ISOLATED=true` plus `MINDROOM_SCRIPT_GATEWAY_URL`).
   CPython on workers does not support the shared `static_runner` backend or `private.per: user` agents.
+- **Tick health:** Only the owner can see the last run time, consecutive errors, `last_error_code`, and the bounded, redacted `last_error_message` (when available) in `triggers_read` (`list` or `test`) and the room/client trigger listings.
 
 ### Cheap tool-less triage
 
@@ -354,6 +362,9 @@ triggers:
       allowed_events:
         - pull_request
         - pull_request_review
+        - pull_request_review_comment
+        - issue_comment
+        - check_run
         - check_suite
         - release
         - issues
@@ -362,6 +373,8 @@ triggers:
         - "@alice:example.org"
       max_body_bytes: 262144
 ```
+
+Subscribe to the same events in GitHub's webhook delivery settings; `allowed_events` only controls what MindRoom accepts.
 
 | Field | Default | Valid values | Meaning |
 | --- | --- | --- | --- |
@@ -561,11 +574,24 @@ Use `triggers_write(action="watch_pr", repo="owner/repo", number=..., events=...
 - **Delivery modes (`delivery_mode`):**
   - **`"webhook"`:** Selected automatically at creation when an authorized shared `github` webhook event source covers `repo` **and** its `allowed_events` covers every requested category (`"pull_request"` always; `"issue_comment"`, `"pull_request_review"`, and `"pull_request_review_comment"` when `"activity"` is watched; at least one of `"check_run"` or `"check_suite"` when `"ci"` is watched).
     Webhook-backed watches do not poll while idle and check the PR immediately when an in-scope webhook other than `ping` arrives for `repo`.
+    On service startup or restart, idle webhook-backed watches make one ETag catch-up check to recover changes from webhooks missed during downtime; config hot reload does not trigger this check.
     Later revocation fails closed without falling back to periodic polling.
   - **`"poll"`:** Selected at creation when no covering webhook source exists and `triggers.github_pr_polling_enabled` is `true` (interval clamped to `min_github_pr_poll_interval_seconds..86400`, default `300s`).
+    If an authorized source covers the repository but lacks required events, the success result includes `webhook_fallback_hint`; when polling is disabled, the error includes the same hint.
 - **CI scope (`"ci"`):** Tracks GitHub Check Runs (fail-fast on failed runs and one all-green notification when every Check Run passes); legacy GitHub Commit Statuses are not tracked.
+  Creating a watch returns the seeded baseline in `ci`, plus an actionable `note` when checks already failed, passed, or completed without all passing, when the check list was truncated, or when `head_sha` was unavailable.
+  CI notifications fire only for subsequent transitions, not for the seeded baseline.
 - **Auth modes (`auth_mode`):** Uses the watch owner's connected GitHub credentials (`"app"` or `"token"`), falling back to `"anonymous"` only when no owner credentials exist. Unreadable owner credential stores fail closed and never downgrade to anonymous requests.
+- **Health notices:** Both delivery modes post passive failure and recovery notices for GitHub poll errors, even when the successful poll closes the watch.
 - **Auto-disable (`pr_closed`):** When `auto_disable_on_close=True` (default), closing or merging the PR disables the watch with `disabled_reason="pr_closed"` once any terminal firing settles (or immediately if close/merge is not subscribed). Retired `pr_closed` watches do not consume `max_reactive_triggers_per_owner` or `max_github_pr_watches_per_owner`, and re-enabling enforces both quotas and silently re-seeds the checkpoint.
+
+External event-source watch turns cannot change triggers, create or change scheduled tasks, run pre-approved scheduled calls, or mint callbacks; they can still list schedules.
+The exception is `watch_pr` in a non-delegated turn from a configured GitHub event source the requester may subscribe to: the repository must be on that source's allowlist, the watch must stay with the current agent in the same room and thread, expire within 720 hours, and auto-disable on close.
+Leave `target_thread_id` unset or use the current thread's root event ID, not a reply event ID.
+Both webhook and poll deliveries from `watch_pr` are leaf watch turns (`github_pr:*`), so they cannot create another watch.
+Delegated children, including workflow agent turns, keep the write restrictions and cannot use the GitHub exception.
+Automatic follow-ups to background jobs keep watch restrictions, even when they also report jobs from a human turn; jobs from distinct watch sources do not inherit the GitHub exception.
+Scripts and workflows started or resumed from a watch turn also keep its write restrictions, without the GitHub exception; read-only trigger and schedule calls remain available if granted.
 
 ## Sending Events
 

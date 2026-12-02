@@ -56,7 +56,7 @@ dependencies = [
   "pydantic>=2.12.5",
   "pydantic-settings>=2.10.1",
   "pygments>=2.20",
-  # 2.14 adds the JWKS refresh cooldown that trusted-upstream auth turns off.
+  # 2.14 refuses HTTP redirects in PyJWKClient.
   "pyjwt>=2.14",
   # Request sizing reads a PDF attachment's page count (token_counting/requests.py).
   "pypdf>=6.21.4",
@@ -174,6 +174,7 @@ custom_api = [
   "httpx>=0.27",
 ]
 daytona = [
+  # SDK 2.x drops custom API URLs and uses a different sandbox platform.
   "daytona<1",
 ]
 delegate = []
@@ -190,6 +191,7 @@ duckduckgo = [
   "ddgs",
 ]
 dynamic_tools = []
+# Retired toolkit, kept so `uv sync --extra dynamic_workflow` still resolves.
 dynamic_workflow = []
 report_publishing = []
 e2b = [
@@ -307,7 +309,8 @@ jina = [
   "pydantic>=2",
 ]
 knowledge_graph = [
-  "graphiti-core[falkordblite]==0.31.2",
+  # Our FalkorDB adapter subclasses the driver and rewrites its generated queries.
+  "graphiti-core[falkordblite]==0.32.1",
   # C parser for FalkorDB replies; redis-py parses large ones in pure Python on the event loop otherwise.
   "hiredis",
   "psutil",
@@ -453,7 +456,8 @@ sql = [
 ]
 stop_reply = []
 supabase = [
-  "supabase>=2.18.1",
+  # Supabase 2.x requires HTTPX <0.29; exclude the 3.x alpha rather than resolving a prerelease to upgrade HTTPX.
+  "supabase>=2.18.1,<3",
 ]
 tavily = [
   "tavily-python",
@@ -516,6 +520,7 @@ zendesk = [
   "requests",
 ]
 zep = [
+  # Zep v4 cannot create a thread with our caller-assigned session_id; it needs durable ID mapping.
   "zep-cloud>=3.3,<4",
 ]
 zoom = [
@@ -557,8 +562,7 @@ dev = [
   "requests>=2.32.4",
   "ruff>=0.12.5",
   "tach>=0.34.1",
-  # 0.0.107 renamed the rules the [tool.ty] overrides and ignore comments use.
-  "ty>=0.0.107",
+  "ty>=1",
   "vulture>=2.16",
   "zensical",
 ]

@@ -197,8 +197,14 @@ async def test_room_and_conversation_tools_are_hidden_and_cannot_be_selected(
     """Tools that need a Matrix room or an agent conversation cannot be discovered or reached through the gateway."""
     config = context.config.model_copy(deep=True)
     # A control-plane tool cannot be deferred, so it is authored plain in both variants.
-    can_defer = lazy_loading_prohibited_reason(toolkit) is None
-    entry = ToolConfigEntry(name=toolkit, defer=True) if deferred and can_defer else ToolConfigEntry(name=toolkit)
+    # Request the retired name against an agent that explicitly has the real toolkit.
+    authored_toolkit = "workflow" if toolkit == "dynamic_workflow" else toolkit
+    can_defer = lazy_loading_prohibited_reason(authored_toolkit) is None
+    entry = (
+        ToolConfigEntry(name=authored_toolkit, defer=True)
+        if deferred and can_defer
+        else ToolConfigEntry(name=authored_toolkit)
+    )
     config.agents["personal"].tools = ["calculator", entry]
     context = replace(context, config=config)
 
@@ -524,11 +530,32 @@ async def test_invalid_arguments_are_rejected_before_tool_body(
         pytest.fail("Invalid arguments reached the tool body")
 
     _replace_calculator(monkeypatch, Toolkit(name="calculator", tools=[calculate]))
-    for arguments in [{"a": "wrong", "b": 1}, {"a": 1}, {"a": float("nan"), "b": 1}, {"x": "a" * 65536}]:
+    fallback = "Tool arguments are invalid or exceed the allowed size."
+    for arguments, message in (
+        ({"action": "add", "a": "private input", "b": 1}, "Invalid tool arguments: $.a: expected number"),
+        ({"action": "add", "a": 1}, 'Invalid tool arguments: Missing required property "b" at $'),
+        ({"a": float("nan"), "b": 1}, fallback),
+        ({"x": "a" * 65536}, fallback),
+    ):
         result = await gateway.invoke_tool(context, toolkit="calculator", function="calculate", arguments=arguments)
-        assert "result" not in result
-        assert "error" in result
-        assert result["error"]["code"] == "invalid_arguments"
+        assert result == {"error": {"code": "invalid_arguments", "message": message}}
+
+
+@pytest.mark.asyncio
+async def test_runtime_unexpected_keyword_returns_safe_invalid_arguments_hint(
+    context: AgentToolContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typo admitted by a permissive schema is reported without exposing its value."""
+
+    def calculate(action: str) -> str:
+        pytest.fail(f"Invalid arguments reached the tool body: {action}")
+
+    _replace_calculator(monkeypatch, Toolkit(name="calculator", tools=[calculate]))
+    arguments = {"action": "add", "actoin": "private input"}
+    result = await gateway.invoke_tool(context, toolkit="calculator", function="calculate", arguments=arguments)
+    message = 'Invalid tool arguments: Unexpected property "actoin" at $; did you mean "action"?'
+    assert result == {"error": {"code": "invalid_arguments", "message": message}}
 
 
 @pytest.mark.asyncio
@@ -1667,10 +1694,14 @@ async def test_a_tool_image_reaches_the_gateway_client_as_a_reference_beside_the
 ) -> None:
     """An image result fits the result limit: the client gets the text and a reference to the image, not its bytes."""
     image = ImageContent(type="image", data=base64.b64encode(b"\x89PNG" * 20000).decode(), mime_type="image/png")
-    planned = CallToolResult(content=[TextContent(type="text", text="captured"), image])
+    text = '{"status": "captured"}'
+    planned = CallToolResult(
+        content=[TextContent(type="text", text=text), image],
+        structured_content={"status": "captured"},
+    )
 
     assert await _invoke_mcp_echo(context, monkeypatch, planned) == {
-        "result": {"content": "captured", "attachments": [{"kind": "image", "mime_type": "image/png"}]},
+        "result": {"content": '{"status":"captured"}', "attachments": [{"kind": "image", "mime_type": "image/png"}]},
     }
 
 

@@ -59,7 +59,6 @@ from mindroom.matrix_rtc.call_tools import (
     CallAgentTooling,
     build_call_tools,
     call_helper_usage,
-    matrix_message_available_during_call,
     record_call_token_usage,
     record_call_voice_usage,
 )
@@ -292,6 +291,7 @@ class _PreparedCallAgent:
 
     options: CallVoiceAgentOptions
     transcript: CallTranscript
+    config: Config
     execution_identity: ToolExecutionIdentity
     origin_context: CallOriginContext | None
 
@@ -445,6 +445,8 @@ async def maybe_build_call_manager(
     agent_reply_memberships: AgentReplyMembershipIndex,
     response_admission_gate: ResponseAdmissionGate,
     admission_fence: Callable[[], AbstractAsyncContextManager[None]],
+    is_accepting_work: Callable[[], bool] = lambda: True,
+    policy_config_provider: Callable[[], Config] | None = None,
 ) -> CallManager | None:
     """Build a call manager when this agent is configured for voice calls, installing the call extra if needed."""
     if not config.calls.enabled or agent_name not in config.calls.agents:
@@ -476,6 +478,8 @@ async def maybe_build_call_manager(
         agent_reply_memberships=agent_reply_memberships,
         response_admission_gate=response_admission_gate,
         admission_fence=admission_fence,
+        is_accepting_work=is_accepting_work,
+        policy_config_provider=policy_config_provider,
     )
 
 
@@ -496,10 +500,13 @@ class CallManager:
         agent_reply_memberships: AgentReplyMembershipIndex,
         response_admission_gate: ResponseAdmissionGate,
         admission_fence: Callable[[], AbstractAsyncContextManager[None]],
+        is_accepting_work: Callable[[], bool] = lambda: True,
+        policy_config_provider: Callable[[], Config] | None = None,
         clock_ms: Callable[[], int] = lambda: int(time.time() * 1000),
     ) -> None:
         self._agent_name = agent_name
         self._config = config
+        self._policy_config_provider = policy_config_provider
         self._call_config: CallProfile = config.calls.resolve_agent_config(agent_name)
         self._client = client
         self._runtime_paths = runtime_paths
@@ -518,6 +525,7 @@ class CallManager:
         self._agent_reply_memberships = agent_reply_memberships
         self._response_admission_gate = response_admission_gate
         self._admission_fence = admission_fence
+        self._is_accepting_work = is_accepting_work
         self._key_transport = ToDeviceFrameKeyTransport(client)
         self._rooms: dict[str, _RoomCall] = {}
         # Rooms the bot left, which fence late events until it rejoins.
@@ -998,6 +1006,8 @@ class CallManager:
         """Join a populated call unless it is blocked or backing off."""
         if logical_call.join_block is not None or (room_call.retry_attempts is not None and not retrying):
             return
+        if not self._is_accepting_work():
+            return
         if self._response_admission_gate.closed:
             # A forced replacement may have planned this agent as idle; join once it publishes its config.
             self._schedule_reconcile_retry(room, room_call)
@@ -1245,6 +1255,7 @@ class CallManager:
         backend = resolve_voice_backend(
             call_config,
             self._runtime_paths,
+            ai_policy=self._config.ai_policy,
             agent_name=self._agent_name,
             room_id=room_id,
         )
@@ -1409,9 +1420,10 @@ class CallManager:
                 set_speaking_rate=set_speaking_rate,
                 initial_speaking_rate=_effective_starting_speaking_rate(call_config, logical_call),
             )
+            config = self._config
             transcript = CallTranscript.start(
                 agent_name=self._agent_name,
-                config=self._config,
+                config=config,
                 runtime_paths=self._runtime_paths,
                 execution_identity=tooling.execution_identity,
                 room_id=room_id,
@@ -1438,6 +1450,7 @@ class CallManager:
         return _PreparedCallAgent(
             options=options,
             transcript=transcript,
+            config=config,
             execution_identity=tooling.execution_identity,
             origin_context=origin_context,
         )
@@ -1710,8 +1723,12 @@ class CallManager:
         if (live := self._live_transcripts.get(room_id)) is not None and live[1] is transcript:
             del self._live_transcripts[room_id]
         duration_seconds = transcript.elapsed_seconds()
-        with call_helper_usage(agent.execution_identity, config=self._config, runtime_paths=self._runtime_paths):
-            await transcript.finalize(config=self._config, runtime_paths=self._runtime_paths)
+        with call_helper_usage(agent.execution_identity, config=agent.config, runtime_paths=self._runtime_paths):
+            await transcript.finalize(
+                config=agent.config,
+                runtime_paths=self._runtime_paths,
+                policy_config_provider=self._policy_config_provider or (lambda: self._config),
+            )
         if origin_context is None or self._shutting_down:
             return
         task = asyncio.create_task(
@@ -1793,6 +1810,7 @@ class CallManager:
             active_model_name = call_config.agent_model
         elif call_config.backend == "cascaded":
             active_model_name = call_config.model
+        origin = origin_context.origin if origin_context else None
         starting_rate = (
             initial_speaking_rate
             if initial_speaking_rate is not None
@@ -1815,13 +1833,20 @@ class CallManager:
             active_model_name=active_model_name,
             reconcile_spoken_response=call_config.backend != "live",
             origin_brief=partial(self._call_context_text, origin_context) if enable_responder else None,
-            instructions_room_id=origin_context.origin.room_id if origin_context is not None else None,
+            handoff_note=build_call_handoff_note(origin, agent_name=self._agent_name) if enable_responder else None,
+            instructions_room_id=origin.room_id if origin is not None else None,
             set_speaking_rate=set_speaking_rate,
             speaking_rate_bounds=call_config.speaking_rate_bounds,
             initial_speaking_rate=starting_rate,
         )
 
-    def _call_context_text(self, origin_context: CallOriginContext | None, counter: TokenCounter) -> str:
+    def _call_context_text(
+        self,
+        origin_context: CallOriginContext | None,
+        counter: TokenCounter,
+        *,
+        matrix_message_available: bool = False,
+    ) -> str:
         """Return the origin brief, sized for the model that counts with ``counter``, plus where to start longer work.
 
         The note on where to start longer work comes only when the agent can message.
@@ -1831,7 +1856,7 @@ class CallManager:
             if origin_context
             else "",
         ]
-        if matrix_message_available_during_call(self._config, self._agent_name):
+        if matrix_message_available:
             origin = origin_context.origin if origin_context else None
             parts.append(build_call_handoff_note(origin, agent_name=self._agent_name))
         return "\n\n".join(part for part in parts if part)
@@ -1856,11 +1881,12 @@ class CallManager:
 
     @property
     def voice_backend_available(self) -> bool:
-        """Return whether the configured voice backend has its runtime credentials."""
+        """Return whether the configured voice backend is allowed by AI policy and has its runtime credentials."""
         return (
             resolve_voice_backend(
                 self._call_config,
                 self._runtime_paths,
+                ai_policy=self._config.ai_policy,
                 agent_name=self._agent_name,
                 room_id=None,
                 warn_if_unavailable=False,
@@ -1898,7 +1924,11 @@ class CallManager:
             return VoiceAgentOptions(
                 instructions=_build_call_instructions(
                     tooling.instructions,
-                    self._call_context_text(origin_context, openai_model_counter(realtime_config.model)),
+                    self._call_context_text(
+                        origin_context,
+                        openai_model_counter(realtime_config.model),
+                        matrix_message_available=tooling.matrix_message_available,
+                    ),
                 ),
                 model=realtime_config.model,
                 api_key=backend.realtime_api_key,

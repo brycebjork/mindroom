@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from mindroom.agent_run_context import append_knowledge_availability_enrichment
+from mindroom.ai_policy import team_ai_policy_scope, with_ai_policy_scope
 from mindroom.ai_run_metadata import build_prepared_history_metadata_content, model_payload, with_prior_usage
+from mindroom.ai_runtime import reply_ended_for_follow_up
 from mindroom.background_tasks import run_coroutine_until_complete
 from mindroom.config.resolution import entity_timezone
 from mindroom.error_handling import describe_reply_error, log_reply_error, model_error_labels
@@ -25,6 +27,7 @@ from mindroom.execution_preparation import (
     ThreadHistoryRenderLimits,
     prepare_bound_team_run_context,
     render_prepared_messages_text,
+    transient_turn_messages,
 )
 from mindroom.history.interrupted_replay import TurnInput
 from mindroom.history.mid_turn_compaction import without_run_usage
@@ -33,7 +36,7 @@ from mindroom.history.request_messages import build_request, replayed_history
 from mindroom.history.runtime import note_prepared_history_timing
 from mindroom.history.session_context import load_bound_scope_session
 from mindroom.hooks import render_enrichment_block, render_system_enrichment_block, render_transient_context
-from mindroom.llm.messages import Message
+from mindroom.llm.messages import EMPTY_META, Message, wake_prompt_event
 from mindroom.llm.provider import ModelRequest, RequestOverrides
 from mindroom.llm.request_context import RequestAttribution, bind_llm_request_log_context
 from mindroom.llm.runs import RunStatus, run_tool_executions
@@ -41,6 +44,7 @@ from mindroom.logging_config import get_logger
 from mindroom.loop_hooks import HookTurn, leader_loop_hooks, offered_tool_output_version
 from mindroom.media_inputs import MediaInputs
 from mindroom.metadata_merge import deep_merge_metadata
+from mindroom.owner_run_options import resolve_owner_run, restore_owner_run
 from mindroom.response_turn import (
     AttemptResolved,
     CompletedAttempt,
@@ -77,7 +81,7 @@ from mindroom.teams.presentation import (
 )
 from mindroom.teams.resume import TeamResume, continued_team_pause, drive_team_delegations, settle_quiet_team_answer
 from mindroom.teams.runtime import leader_tool_specs, team_usage
-from mindroom.tool_jobs.notices import append_turn_start_job_note
+from mindroom.tool_jobs.notices import turn_start_job_context_messages
 from mindroom.tool_jobs.settings import background_tool_jobs_enabled
 from mindroom.tool_system.context_bound_streams import closing_async_stream, context_bound_async_stream
 from mindroom.tool_system.events import FailedReply, StructuredStreamChunk
@@ -86,6 +90,7 @@ from mindroom.turn_model import ModelScope, TurnModel, resolve_turn_model
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 
+    from mindroom.agent_loop.model_loop import ContinueAfterTextHook
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
     from mindroom.history.request_messages import TurnMessages
@@ -148,6 +153,7 @@ class PreparedTeamExecution:
         return build_request(summary=self.summary, history=self.history, turn=self.turn, media=self.media)
 
 
+@with_ai_policy_scope(lambda *, config, built, **_: built.ai_policy_scope(config))
 async def prepare_materialized_team_execution(
     ctx: ResponseTurnContext,
     *,
@@ -170,10 +176,8 @@ async def prepare_materialized_team_execution(
     """Prepare one built team's turn: its prompt and unseen context, the scope's history, and the run metadata."""
     spec = built.spec
     leader = spec.leader
-    ctx = replace(
-        ctx,
-        transient_enrichment_items=await append_turn_start_job_note(ctx.transient_enrichment_items),
-    )
+    if job_messages := await turn_start_job_context_messages():
+        ctx = replace(ctx, runtime_context_messages=(*ctx.runtime_context_messages, *job_messages))
     transient_turn_context = render_transient_context(
         (render_enrichment_block(list(ctx.transient_enrichment_items)),),
     )
@@ -184,11 +188,7 @@ async def prepare_materialized_team_execution(
         leader_tools=leader_tool_specs(spec),
         model=leader.model,
         prompt=message,
-        transient_context_messages=(
-            (Message(role="user", content=transient_turn_context, is_turn_context=True),)
-            if transient_turn_context
-            else ()
-        ),
+        transient_context_messages=transient_turn_messages(ctx, transient_turn_context),
         thread_history=thread_history,
         runtime_paths=runtime_paths,
         config=config,
@@ -226,6 +226,7 @@ async def prepare_materialized_team_execution(
         requester_id=ctx.requester_id,
         correlation_id=ctx.correlation_id,
         extra_metadata=deep_merge_metadata(without_run_usage(ctx.matrix_run_metadata), run_extra_content),
+        owner_run=ctx.owner_run,
     )
     return PreparedTeamExecution(
         turn=prepared_execution.turn,
@@ -254,6 +255,7 @@ def _leader_run(
     turn_recorder: TurnRecorder | None,
     wait_for_connectivity: bool = False,
     on_usage_updated: TeamUsageHook | None = None,
+    continue_after_text: tuple[ContinueAfterTextHook, ...] = (),
 ) -> LeaderRun:
     """Return how the leader of one prepared turn runs; a fold lands in the scope only when this request replays it."""
     history = prepared.prepared_history
@@ -274,6 +276,7 @@ def _leader_run(
                 history_inputs=history.resolved_inputs,
                 allow_tool_output_pruning=history.allow_tool_output_pruning,
                 pruned_tool_output_version=history.pruned_tool_output_version,
+                continue_after_text=continue_after_text,
             ),
         ),
         request_template=with_native_history(
@@ -285,6 +288,7 @@ def _leader_run(
     )
 
 
+@with_ai_policy_scope(lambda *, config, built, **_: built.ai_policy_scope(config))
 def run_prepared_team(
     built: BuiltTeam,
     prepared: PreparedTeamExecution,
@@ -329,7 +333,7 @@ def run_prepared_team(
         finally:
             await run_coroutine_until_complete(scope.close())
 
-    return events()
+    return context_bound_async_stream(context_factory=partial(built.ai_policy_scope, config), stream_factory=events)
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +459,8 @@ class _TeamTurn:
         # Heard before the team is built, so a failure from here on names this model.
         if on_model_resolved is not None:
             on_model_resolved(runtime_model.model_name)
+        owner = continuation_state.owner_run
+        owner_effects = resolve_owner_run(owner)
         built = build_team_spec(
             members=members,
             mode=self.spec.mode,
@@ -466,9 +472,15 @@ class _TeamTurn:
             configured_team_name=self.configured_team_name,
             timezone=self.timezone,
             system_enrichment=render_system_enrichment_block(self.ctx.system_enrichment_items),
+            owner_enrichment=render_system_enrichment_block(owner_effects.enrichment),
+            owner_tool_offers=owner_effects.owner_tool_offers,
         )
         prepared = await prepare_materialized_team_execution(
-            self.ctx,
+            replace(
+                self.ctx,
+                prompt_meta=EMPTY_META if run.record.prompt_folded else self.ctx.prompt_meta,
+                owner_run=owner,
+            ),
             scope_context=run.scope,
             built=built,
             message=continuation_state.active_prompt,
@@ -493,7 +505,8 @@ class _TeamTurn:
                 prior_usage=tuple(run.prior_usage.values()),
             )
         run.run_metadata = prepared.run_metadata
-        run.turn_input = TurnInput(context=prepared.turn.context)
+        turn = prepared.turn
+        run.turn_input = TurnInput(context=turn.context, prompt_runtime_event=wake_prompt_event(turn.prompt.meta))
         presentation = TeamStreamPresentation.new(
             members.requested_agent_names,
             members.display_names,
@@ -544,6 +557,7 @@ class _TeamTurn:
             wait_for_connectivity=not self.ctx.outside_matrix
             and (self.ctx.execution_identity is None or self.ctx.execution_identity.channel == "matrix"),
             on_usage_updated=on_usage_updated,
+            continue_after_text=owner_effects.continue_after_text,
         )
         request_context = self.request_log_context(
             prompt=continuation_state.active_prompt,
@@ -683,6 +697,7 @@ class _TeamTurn:
             status=status,
             prior_usage=prior_usage,
             error_info=error_info,
+            ended_for_follow_up=reply_ended_for_follow_up(),
         )
 
     def resolve_paused(self, attempt: TeamAttempt, record: TeamRunRecord) -> PausedAttempt:
@@ -741,6 +756,7 @@ class _TeamTurn:
             attempt_run_id=attempt.run_id,
             usage=team_usage(record),
             tool_executions=tuple(tool_executions),
+            owner_run=restore_owner_run(record),
             completed_tools=tuple(attempt.presentation.tool_tracker.completed_tools),
             build_run_metadata=self.run_metadata_builder(attempt, record.status, prior_usage),
         )
@@ -804,21 +820,20 @@ class _TeamTurn:
             current_event_id=self.ctx.reply_to_event_id,
             run_id=self.ctx.run_id,
             continuation_model_prompt_tail="",
+            owner_run=self.ctx.owner_run,
         )
 
 
-def _team_turn(spec: TeamTurnSpec, ctx: ResponseTurnContext) -> _TeamTurn | FailedReply:
+def _team_turn(spec: TeamTurnSpec, ctx: ResponseTurnContext, config: Config) -> _TeamTurn | FailedReply:
     """Resolve the team's members and return the turn's constants, or the reply that explains why it cannot run.
 
     Resolving the members' knowledge reads the filesystem, so the caller runs this off the event loop
     (#1260); the members themselves build on their first delegation.
     """
     orchestrator = spec.orchestrator
-    assert orchestrator.config is not None
     if not ctx.session_id:
         msg = "team response turns require ResponseTurnContext.session_id"
         raise ValueError(msg)
-    config = orchestrator.config
     unavailable_bases: dict[str, KnowledgeAvailabilityDetail] = {}
     try:
         team_members = resolve_team_members(
@@ -856,7 +871,7 @@ def _team_turn(spec: TeamTurnSpec, ctx: ResponseTurnContext) -> _TeamTurn | Fail
 # ---------------------------------------------------------------------------
 
 
-async def team_response_stream(
+def team_response_stream(
     spec: TeamTurnSpec,
     ctx: ResponseTurnContext,
     *,
@@ -868,7 +883,21 @@ async def team_response_stream(
     inputs (``prompt`` is the team's message); this entry refines its ``entity_label`` to the materialized team label
     and appends the knowledge-availability enrichment before the turn runs.
     """
-    turn = await asyncio.to_thread(_team_turn, spec, ctx)
+    config = spec.orchestrator.config
+    assert config is not None
+    return context_bound_async_stream(
+        context_factory=lambda: team_ai_policy_scope(config, spec.agent_names, team_name=spec.configured_team_name),
+        stream_factory=lambda: _team_response_stream(spec, ctx, config, sinks),
+    )
+
+
+async def _team_response_stream(
+    spec: TeamTurnSpec,
+    ctx: ResponseTurnContext,
+    config: Config,
+    sinks: TurnSinks,
+) -> AsyncIterator[TeamStreamChunk]:
+    turn = await asyncio.to_thread(_team_turn, spec, ctx, config)
     if isinstance(turn, FailedReply):
         # A turn whose members cannot run ran nothing to record; its message and this reply stay in the thread.
         model_label, provider = model_error_labels(sinks.active_model() if sinks.active_model is not None else None)

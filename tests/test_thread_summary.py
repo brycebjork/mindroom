@@ -22,6 +22,7 @@ from structlog.testing import capture_logs
 
 from mindroom import timing
 from mindroom.agent_reply_membership import AgentReplyMembershipIndex
+from mindroom.ai_policy import AIPolicyError, agent_ai_policy_scope, require_tags_allowed, team_ai_policy_scope
 from mindroom.background_tasks import wait_for_background_tasks
 from mindroom.coalescing.batch import PreparedTurn
 from mindroom.config.agent import AgentConfig, RoomConfig
@@ -93,7 +94,7 @@ from mindroom.thread_tag_vocabulary import claim_vocabulary_check, load_tag_voca
 from mindroom.thread_tags import THREAD_TAGS_EVENT_TYPE
 from mindroom.tool_system.events import ToolTraceEntry, build_tool_trace_content
 from mindroom.turn_policy import DispatchPlan, PreparedDispatch
-from mindroom.turn_record import TurnRecord
+from mindroom.turn_record import SourceDisposition, TurnRecord
 from mindroom.turns.dispatch import TurnDispatchDeps, TurnDispatcher, _PreparedTextDispatch
 from mindroom.turns.facts import IngressFacts
 from tests.conftest import (
@@ -1042,6 +1043,7 @@ class TestMaybeGenerateThreadSummary:
             "ignored",
             "empty-route",
             "handed-off",
+            "fixed-reply",
             "room-mode",
             "default-off",
             "not-steward",
@@ -1090,7 +1092,7 @@ class TestMaybeGenerateThreadSummary:
         event = PreparedIngress(
             sender=human,
             event_id="$reply",
-            body="The train is faster",
+            body="/goal" if case == "fixed-reply" else "The train is faster",
             source={"type": "m.room.message", "content": content},
             server_timestamp=None
             if case == "room-mode"
@@ -1124,7 +1126,11 @@ class TestMaybeGenerateThreadSummary:
         source_thread_id = None if room_mode else _THREAD
         target = MessageTarget(_ROOM, source_thread_id, source_thread_id, event.event_id, "test")
         facts = IngressFacts(physical_sender=human, lane_requester_id=human, source_kind=MESSAGE_SOURCE_KIND)
-        record = TurnRecord.create([event.event_id])
+        record = TurnRecord.create(
+            [event.event_id],
+            source_event_prompts={event.event_id: event.body},
+            source_dispositions={event.event_id: SourceDisposition.GOAL_USAGE} if case == "fixed-reply" else None,
+        )
         prepared = _PreparedTextDispatch(
             turn=MagicMock(
                 spec=PreparedTurn,
@@ -2977,6 +2983,72 @@ class TestMaybeGenerateThreadSummary:
         self.client.room_send.assert_not_awaited()
         assert self._count() == 0
         assert self.baselines.in_failure_cooldown(_ROOM, _THREAD)
+
+    async def test_policy_denial_skips_automatic_titles_without_traceback(self) -> None:
+        """Both automatic passes keep the title unchanged and leave reporting to the model gate."""
+        denied = AsyncMock(side_effect=AIPolicyError("summary", "models.default", (), frozenset(), None))
+        self.monkeypatch.setattr(automatic, "generate_summary", denied)
+        with capture_logs() as logs:
+            self._history(_make_thread_history(1))
+            await self._provisional()
+            self._history(_make_thread_history(5))
+            await self._maybe_generate(_mock_config())
+
+        assert denied.await_count == 2
+        self.client.room_send.assert_not_awaited()
+        assert not any(log.get("exc_info") for log in logs)
+        assert self.baselines.in_failure_cooldown(_ROOM, _THREAD)
+
+    async def test_team_title_uses_member_intersection_in_both_automatic_passes(self) -> None:
+        """A title built for the host cannot send content the team as a whole cannot send."""
+        config = _mock_config()
+        config.agents["writer"] = AgentConfig(display_name="Writer", allow_ai_tags=["local"])
+        config.agents["checker"] = AgentConfig(display_name="Checker", allow_ai_tags=["remote"])
+        persist_entity_accounts(config, self.rp)
+
+        async def summary(**_: object) -> None:
+            require_tags_allowed(None, purpose="summary", destination="models.default", tags=["local", "remote"])
+            pytest.fail("team titles must not clear the active team's policy")
+
+        generate = AsyncMock(side_effect=summary)
+        self.monkeypatch.setattr(automatic, "generate_summary", generate)
+        with team_ai_policy_scope(config, ("writer", "checker")):
+            self._history(_make_thread_history(1))
+            await self._provisional(config=config)
+            self._history(_make_thread_history(5))
+            await self._maybe_generate(config)
+        assert generate.await_count == 2
+        self.client.room_send.assert_not_awaited()
+
+    async def test_delivered_title_respects_a_tightened_live_agent_zone(self) -> None:
+        """A reply admitted before a reload cannot send its title prompt under the old ceiling."""
+        config = _mock_config()
+        config.agents["writer"] = AgentConfig(display_name="Writer", allow_ai_tags=["remote"])
+        persist_entity_accounts(config, self.rp)
+        live = config.model_copy(deep=True)
+        live.agents["writer"].allow_ai_tags = ["local"]
+
+        async def summary(**_: object) -> None:
+            require_tags_allowed(None, purpose="summary", destination="models.default", tags=["remote"])
+            pytest.fail("the post-response title reused the old zone")
+
+        generate = AsyncMock(side_effect=summary)
+        self.monkeypatch.setattr(automatic, "generate_summary", generate)
+        self._history(_make_thread_history(5))
+        with agent_ai_policy_scope(config, "writer"):
+            await maybe_generate_thread_summary(
+                self.client,
+                _ROOM,
+                _THREAD,
+                live,
+                self.rp,
+                conversation_reader=self.conversation_reader,
+                delivered_response=_DELIVERED_AND_ECHOED,
+                entity_name="writer",
+                membership_index=AgentReplyMembershipIndex(),
+            )
+        generate.assert_awaited_once()
+        self.client.room_send.assert_not_awaited()
 
     async def test_failed_first_summary_does_not_skip_to_initial_enrichment(self) -> None:
         """A failed first summary must keep the next attempt summary-only after cooldown."""

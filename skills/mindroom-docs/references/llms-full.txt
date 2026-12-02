@@ -73,7 +73,8 @@ You can run all of it yourself: the chat app, the server, and the AI backend.
 
     You choose the model for each agent.
     A private agent can run on a local model through Ollama or llama.cpp, so you can share your most personal data with it, while an agent that writes code uses a frontier model from Anthropic, OpenAI, or Google ([Models](https://docs.mindroom.chat/configuration/models/)).
-    Pair a local model with local memory and your own server, and nothing that agent sees leaves your home ([Memory](https://docs.mindroom.chat/memory/), [Deployment](https://docs.mindroom.chat/deployment/)).
+    Pair a local model with local memory and your own server to run chat and memory processing locally ([Memory](https://docs.mindroom.chat/memory/), [Deployment](https://docs.mindroom.chat/deployment/)).
+    Use [AI Policy & Trust Zones](https://docs.mindroom.chat/ai-policy/) to restrict which AI services MindRoom can call for each agent.
     Each agent keeps its own memory, tools, and access, so what you tell a private agent stays out of shared ones, and rooms can be end-to-end encrypted ([End-to-End Encryption](https://docs.mindroom.chat/matrix/#end-to-end-encryption)).
 
 -   ### :lucide-brain:{ .lg } They remember, and keep improving
@@ -188,11 +189,28 @@ Coming from OpenClaw? MindRoom reads OpenClaw workspace files and skills; see [I
 
 # Showcase
 
-Every video on this page is a recording of MindRoom Chat talking to a MindRoom backend.
-The model responses and external services are scripted so each recording is repeatable; the rooms, threads, approvals, streaming, and tool traces are MindRoom's own.
-Each video comes in a light and a dark recording to match your color scheme.
+Every video on this page is a recording of the real MindRoom Chat app in a fictional lab.
+The "What it is" film is cut from scripted takes, so each one is repeatable; the launch film and the dark-only clips use live model answers from a MindRoom backend; the older light and dark recordings use scripted model responses and external services.
+In every recording, the rooms, threads, approvals, streaming, and tool traces are MindRoom's own.
+Most videos come in a light and a dark recording to match your color scheme; the rest are dark only and look the same in both.
 
 ## Films
+
+=== "What it is · 58 s"
+
+    People and agents in one room, every agent thread on one board, a model per room, 150+ tools, a call with an agent, your phone, and two people's agents agreeing on a meeting across servers, as in the README.
+
+    <video controls playsinline preload="none" poster="https://github.com/user-attachments/assets/4b5236a2-2423-4496-836b-199138c61d6a" aria-label="What it is: people and agents in one room, the thread board, a model per room, tools, a call, the phone app, and two agents agreeing on a meeting across servers" style="width: 100%">
+      <source src="https://github.com/user-attachments/assets/25e95014-53e3-413c-8258-e34632032165" type="video/mp4">
+    </video>
+
+=== "Launch film · 71 s"
+
+    A launch planner canvas, an answer without a mention, two subagents at once, an encrypted room, and two people's agents agreeing on a meeting.
+
+    <video controls playsinline preload="none" poster="https://github.com/user-attachments/assets/0735fde1-e329-4961-8047-4806d6554567" aria-label="Launch film: a launch planner canvas, an answer without a mention, two subagents, an encrypted room, and two agents agreeing on a meeting" style="width: 100%">
+      <source src="https://github.com/user-attachments/assets/dc4009a5-fb1d-41da-bfc3-4b265ef0291a" type="video/mp4">
+    </video>
 
 === "Film · 50 s"
 
@@ -207,7 +225,7 @@ Each video comes in a light and a dark recording to match your color scheme.
 
 === "Short · 29 s"
 
-    The same story with two moments at work and two at home, as in the README.
+    The same story with two moments at work and two at home.
 
     <video class="only-light" controls playsinline preload="none" poster="https://github.com/user-attachments/assets/ed99f419-4afc-4b58-a634-24b814fd99bc" aria-label="The short version" style="width: 100%">
       <source src="https://github.com/user-attachments/assets/ccba1454-3bf5-4f4c-aae4-856536df916f" type="video/mp4">
@@ -243,6 +261,14 @@ See [Interactive Canvases](https://docs.mindroom.chat/canvases/).
       <source src="https://github.com/user-attachments/assets/a704564b-be05-45cd-9c74-2b5de4f5c875" type="video/mp4">
     </video>
 
+=== "Launch planner"
+
+    A launch window planner in the agent's answer; the user changes the plan in it and sends it back to the agent.
+
+    <video controls playsinline preload="metadata" aria-label="An agent answers with an interactive launch planner canvas; the user changes the plan and sends it back" style="width: 100%" poster="https://github.com/user-attachments/assets/f4395452-35a5-420e-aae6-941ae1b52d33">
+      <source src="https://github.com/user-attachments/assets/85089c37-46a9-4785-b7f3-36ed5dce69e1" type="video/mp4">
+    </video>
+
 === "Scheduling"
 
     A week grid of four people's availability; the pick goes back with **Send**, and the agent books the meeting after approval.
@@ -254,11 +280,10 @@ See [Interactive Canvases](https://docs.mindroom.chat/canvases/).
 
 === "Data"
 
-    An interactive fit drawn in inline SVG with the theme variables; leaving out an outlier refits the curve live.
+    A calibration fit; leaving out an outlier refits the line live, and the user sends the refit back to the agent.
 
-    <video controls playsinline preload="metadata" aria-label="An agent shows a data fit; the user leaves out an outlier and sends back the fit" style="width: 100%" poster="https://github.com/user-attachments/assets/795ebae7-99dc-4660-bf7c-2754fdc5916d" data-poster-light="https://github.com/user-attachments/assets/795ebae7-99dc-4660-bf7c-2754fdc5916d" data-poster-dark="https://github.com/user-attachments/assets/61718584-7b95-4bac-87f3-2e71b3cb6ab4">
-      <source src="https://github.com/user-attachments/assets/7385503a-982b-4811-9146-0a3a0378084d" type="video/mp4" media="(prefers-color-scheme: dark)">
-      <source src="https://github.com/user-attachments/assets/36d79992-fc82-47e2-a012-6bc2c07b4956" type="video/mp4">
+    <video controls playsinline preload="metadata" aria-label="A calibration fit canvas; the user leaves out an outlier and sends the refit back" style="width: 100%" poster="https://github.com/user-attachments/assets/ec9bef87-caca-4201-aac8-7a0fd1204a78">
+      <source src="https://github.com/user-attachments/assets/6860dfb8-e109-440b-bacd-bbf87a6a135f" type="video/mp4">
     </video>
 
 === "Slides"
@@ -283,12 +308,11 @@ See [Interactive Canvases](https://docs.mindroom.chat/canvases/).
 
 ### Ask, approve, done
 
-An agent finds two requests in the inbox, picks a free slot, and pauses for approval before it books the meeting.
+An agent asks to run a shell command, waits for approval with its full arguments in view, and runs it once.
 See [Tool Approval](https://docs.mindroom.chat/tool-approval/#tool-approval).
 
-<video controls playsinline preload="metadata" aria-label="Ask, approve, done" style="width: 100%" poster="https://github.com/user-attachments/assets/72632152-a056-40de-961e-2435119812d6" data-poster-light="https://github.com/user-attachments/assets/72632152-a056-40de-961e-2435119812d6" data-poster-dark="https://github.com/user-attachments/assets/44197f0e-da33-4076-b859-ac4e2ca39513">
-  <source src="https://github.com/user-attachments/assets/502962b4-4dc6-4819-ae5a-eef572a41422" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/cd2e754b-dbb7-4af7-a050-c29514ab712e" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A shell command waits for approval with its full arguments, then runs once" style="width: 100%" poster="https://github.com/user-attachments/assets/8ef91e00-ae48-4f84-a81e-2c0da32244f7">
+  <source src="https://github.com/user-attachments/assets/aa309851-09c7-4953-9285-94589b2dbe4c" type="video/mp4">
 </video>
 
 ### One thread, the whole team
@@ -313,12 +337,11 @@ See [Authorization](https://docs.mindroom.chat/authorization/).
 
 ### Tag two agents, get a team
 
-Mentioning two agents in one message forms a team that researches and answers together.
+Mentioning two agents in one message forms a team that answers with one plan.
 See [Team Configuration](https://docs.mindroom.chat/configuration/teams/).
 
-<video controls playsinline preload="metadata" aria-label="Tag two agents, get a team" style="width: 100%" poster="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-light="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-dark="https://github.com/user-attachments/assets/613f4f1e-cae4-4e82-a082-282fbbf2d73b">
-  <source src="https://github.com/user-attachments/assets/fc66ec35-de5f-4a4e-9494-5bb1f361973a" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/0fc87c04-06ed-4508-bc4f-f461720218dc" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="Tagging two agents makes them answer as a team with one plan" style="width: 100%" poster="https://github.com/user-attachments/assets/eb2cf3b4-219c-4ded-828d-3ea324d89d4b">
+  <source src="https://github.com/user-attachments/assets/73c37299-bb41-4092-921f-8d81248a880f" type="video/mp4">
 </video>
 
 ### From alert to all-clear
@@ -383,32 +406,31 @@ See [Execution & Coding](https://docs.mindroom.chat/tools/execution-and-coding/)
 
 ### Real analysis, real numbers
 
-The agent writes and runs an analysis script on its own computer and posts the fitted result with a plot.
+The agent writes an analysis script, runs it after approval, and posts the Matplotlib figure in the thread.
 See [Execution & Coding](https://docs.mindroom.chat/tools/execution-and-coding/).
 
-<video controls playsinline preload="metadata" aria-label="Real analysis, real numbers" style="width: 100%" poster="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-light="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-dark="https://github.com/user-attachments/assets/e62497d7-3133-4abe-afc2-ec3db2889552">
-  <source src="https://github.com/user-attachments/assets/36d029f7-b67d-46c7-ae38-f76517dcd354" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/1e73d587-9a0e-44c3-a66d-8b6631cdbf61" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="An agent writes a script, the run is approved, and the Matplotlib figure lands in the thread" style="width: 100%" poster="https://github.com/user-attachments/assets/f4172263-80bd-48fa-a3ad-a13f31e6c78c">
+  <source src="https://github.com/user-attachments/assets/f7af909c-de8b-4569-972c-7e3de7c7dc48" type="video/mp4">
 </video>
 
 ### It drives, you take the wheel
 
-The agent reorders supplies in its browser while the user watches, takes control, and hands it back.
+The agent opens a checklist in its browser while the user watches, takes control for one step, and hands it back.
 See [Worker Computer](https://docs.mindroom.chat/tools/worker-computer/#watch-take-control-and-resume).
 
-<video controls playsinline preload="metadata" aria-label="It drives, you take the wheel" style="width: 100%" poster="https://github.com/user-attachments/assets/f22ef271-53a8-4000-950c-28b2344de13b" data-poster-light="https://github.com/user-attachments/assets/f22ef271-53a8-4000-950c-28b2344de13b" data-poster-dark="https://github.com/user-attachments/assets/be8be64a-6b82-453f-b294-c888bc8bcda0">
-  <source src="https://github.com/user-attachments/assets/5fc87c49-f21b-4a23-8eeb-d66becd2289c" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/db2b13b5-35c0-4b15-bbc9-93dec148f666" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="An agent drives a browser in its own worker; the user takes control and hands it back" style="width: 100%" poster="https://github.com/user-attachments/assets/cfec9c31-b647-48e6-a8ba-4baeaa56d79c">
+  <source src="https://github.com/user-attachments/assets/6fbc2440-7954-40f1-b483-071352a484c2" type="video/mp4">
 </video>
 
-### Your morning, already handled
 
-A scheduled task posts a morning brief.
+
+### A brief on schedule
+
+A user asks for a brief in two minutes, and a scheduled task posts it on time.
 See [Scheduling](https://docs.mindroom.chat/scheduling/).
 
-<video controls playsinline preload="metadata" aria-label="Your morning, already handled" style="width: 100%" poster="https://github.com/user-attachments/assets/ada165aa-24ad-407f-9831-30928126d091" data-poster-light="https://github.com/user-attachments/assets/ada165aa-24ad-407f-9831-30928126d091" data-poster-dark="https://github.com/user-attachments/assets/01a8d67f-f1ed-4c6a-b2df-a1681149722e">
-  <source src="https://github.com/user-attachments/assets/99f7e664-131d-4831-9c7e-64a2d95b2b6b" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/67fd537c-d810-4a3c-b5a5-d8e307708d56" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A user asks for a brief in two minutes, and the scheduler posts it on time" style="width: 100%" poster="https://github.com/user-attachments/assets/3e5d9ed0-fb9e-458b-a71a-33fa59fdfeba">
+  <source src="https://github.com/user-attachments/assets/009818fe-93ee-496f-ad7f-7cd04ca41ab9" type="video/mp4">
 </video>
 
 ### Nothing falls through the cracks
@@ -423,12 +445,11 @@ See [Scheduler tool](https://docs.mindroom.chat/scheduling/#scheduler).
 
 ### Say it, and it's handled
 
-A voice message between meetings becomes a reminder.
+A voice message is transcribed and becomes a scheduled reminder.
 See [Voice Messages](https://docs.mindroom.chat/voice/).
 
-<video controls playsinline preload="metadata" aria-label="Say it, and it's handled" style="width: 100%" poster="https://github.com/user-attachments/assets/5b7b4f52-ea23-415c-b2d5-50b3fbbb7bc1" data-poster-light="https://github.com/user-attachments/assets/5b7b4f52-ea23-415c-b2d5-50b3fbbb7bc1" data-poster-dark="https://github.com/user-attachments/assets/3fb56349-ad0f-435d-be4e-6c95860e7b9a">
-  <source src="https://github.com/user-attachments/assets/4c49c8f1-2b87-45a1-949a-b165d0e18c1a" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/f91d0d7f-b8b0-4039-9fda-c7a9caed7534" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A voice message is transcribed and becomes a scheduled reminder" style="width: 100%" poster="https://github.com/user-attachments/assets/97f79ac0-a8b4-457a-b492-a9c83aeee183">
+  <source src="https://github.com/user-attachments/assets/ccb003fd-520c-45ea-aa00-eef8db948fc1" type="video/mp4">
 </video>
 
 ## At home
@@ -792,6 +813,10 @@ On phones and tablets with a hardware keyboard, `Enter` inserts a new line and `
 
 ## Working with Conversations and Replies
 
+<video controls playsinline preload="metadata" aria-label="The Reply details panel shows a reply's model, tokens, and cost, then the thread's model is switched" style="width: 100%" poster="https://github.com/user-attachments/assets/5aeea956-92af-4bb6-aa9a-9cd8da1820d6">
+  <source src="https://github.com/user-attachments/assets/f0eb0ba5-78cc-46c8-a3b6-c2534fdcbb9d" type="video/mp4">
+</video>
+
 - **Thread forks:** Inside an open thread, choose **Fork from here** on a message or **Fork thread** in **Thread options**, then send the first message in the draft to create a new thread inheriting history up to that point; see [Forked Threads](https://docs.mindroom.chat/configuration/threads/#forked-threads).
 - **Thread organization:** From **Thread options**, use **Edit tags**, **Resolve** or **Reopen thread** (`Cmd+Shift+Enter` / `Ctrl+Shift+Enter`), **Snooze** or **Unsnooze**, **Pin thread**, and **Edit summary** or **Regenerate summary**; see [Thread Exports](https://docs.mindroom.chat/thread-exports/) for exporting thread history.
 - **Streaming and stopping:** Active replies stream live with a stop button to cancel mid-turn; reasoning and tool calls stay collapsed by default and can be expanded in place (**Show tool calls** in **Settings** > **Chats** or the room/thread menu shows tool calls automatically). When a completed reply has text or media before its last tool call and an answer after it, everything up through the last tool call (reasoning, tool calls, and earlier output) folds into a **Worked for …** toggle above the final answer; see [Streaming Responses](https://docs.mindroom.chat/streaming/) and [Stop Button](https://docs.mindroom.chat/chat-commands/#stop-button).
@@ -988,13 +1013,14 @@ Optional browser settings and redacted diagnostics are in expandable sections; s
 
 ### Full Control of This Mac
 
-**Full control of this Mac**, at the top of **Computer access**, lets the paired agent see and use every app and the primary screen, with no expiry, the way Codex computer use works.
-Turning it on asks once for confirmation, naming the controller, requester, and agent, adds the primary screen to the saved apps if it is missing, makes MindRoom open at login, and starts access; the status reads **Full control** while it runs.
+**Full control of this Mac**, at the top of **Computer access**, lets the primary controller's allowed agents see and use every app and the primary screen with no expiry.
+Turning it on asks once for confirmation, names the primary controller's agents and shows all paired controllers and their allowlists, adds the primary screen to the saved apps if needed, makes MindRoom open at login, and starts access.
+The status reads **Full control** while the grant is live.
 If macOS needs approval for the login item, the app says so under the switch; allow it under System Settings > General > Login Items.
 While full control is on, **Settings** > **Open menu bar app at login** stays on and cannot be changed there.
 If the connection changes while the confirmation is open, full control is not turned on; review the connection and confirm again.
-At every later launch, including after a restart or reboot, MindRoom starts access by itself and grants full control again while the switch is on.
-The switch is a preference of the app on this Mac; the bridge itself never saves control.
+At later launches, including after a restart or reboot, MindRoom starts access by itself and grants full control again if it has consent for the unchanged pairing.
+MindRoom stores consent in macOS Keychain, bound to the signed and provisioned release; unsigned or unprovisioned builds cannot enable Full Control.
 
 Full control gives the agent your own authority over everything you can do at this Mac: Terminal, scripting apps, System Settings, password managers, and browsers and chat apps signed in as you.
 It does not add folder or shell access, which stay separate, and it never targets MindRoom's own app by name, though the agent can still click MindRoom's windows through the primary screen.
@@ -1108,6 +1134,7 @@ An Access session revoked before it expires shows as a lost connection until the
 Calls need `/.well-known/matrix/client`, which these steps leave behind Access, so calls do not work on iOS for such a homeserver.
 Push notifications for such a homeserver carry no message content and read "New message".
 The public push gateway still receives the event and room IDs, the unread count and the device's push token, and each push tells it that the homeserver is active; the advert can turn push off instead.
+See the [Privacy Policy](https://docs.mindroom.chat/privacy/#push-notifications) for what the gateway receives, logs, and retains.
 
 Set up the homeserver (examples use `chat.example.com`):
 
@@ -1147,8 +1174,10 @@ Set up the homeserver (examples use `chat.example.com`):
    If `/_matrix` also passes through this nginx, the check refuses Matrix requests that encode `/` in a path parameter, such as some state keys, so send `/_matrix` to the homeserver without this nginx where you can.
 5. Run a homeserver that allows the `cf-access-token` header in CORS, such as the MindRoom fork of Tuwunel (`v1.9.4-mindroom.18` or later).
 
-Before moving an existing homeserver behind Access, delete its pushers for the app (app ID `chat.mindroom.app`) that point at the public push gateway, for example with Tuwunel's `!admin query pusher get-pushers <user>` and `!admin query pusher remove-pusher <user> <pushkey>`.
-Those pushers send full message content, and an account signed in before the move cannot remove them, because its sign-out cannot pass Access.
+Before moving an existing homeserver behind Access, delete its pushers for the iOS app (app ID `chat.mindroom.app`) that point at the public push gateway, for example with Tuwunel's `!admin query pusher get-pushers <user>` and `!admin query pusher remove-pusher <user> <pushkey>`.
+If any accounts on that homeserver also signed in on Android, remove their Android pushers (app ID `com.mindroom_ai.app`) for the public gateway as well.
+Those pushers use the `full` format, which can send unencrypted event content.
+An account signed in on iOS before the move cannot remove its pushers after the move, because its sign-out cannot pass Access.
 Such accounts need to sign out and in again.
 To take a homeserver off Access later, keep answering the advert path with a 404 and `Access-Control-Allow-Origin: *`, and have iOS accounts sign out and in again; until then the app keeps waiting for an Access sign-in that can no longer finish.
 
@@ -1544,7 +1573,7 @@ See [Skill locations and precedence](https://docs.mindroom.chat/skills/#skill-lo
 # Configuration
 
 MindRoom is configured through one `config.yaml` file, optionally split across included files, plus environment variables.
-This page covers where the file lives, a minimal working configuration, which page owns each top-level section, splitting the file, built-in prompt overrides, and the environment variable reference.
+This page covers where the file lives, a minimal working configuration, which page owns each top-level section, AI policy, splitting the file, built-in prompt overrides, and the environment variable reference.
 
 ## Configuration File
 
@@ -1599,6 +1628,7 @@ Keep `models.default` configured, because room topic generation and automatic th
 | --- | --- | --- |
 | `agents` | Individual AI agents | [Agents](https://docs.mindroom.chat/configuration/agents/) |
 | `models` | Model providers and IDs | [Models](https://docs.mindroom.chat/configuration/models/) |
+| `ai_policy` | Allow AI destinations by trust tag and purpose | [AI Policy & Trust Zones](https://docs.mindroom.chat/ai-policy/) |
 | `teams` | Multi-agent collaboration | [Teams](https://docs.mindroom.chat/configuration/teams/) |
 | `router` | Message routing | [Router](https://docs.mindroom.chat/configuration/router/) |
 | `judgments` | Named decision backends shared by routing, agent features, contact checks, and trigger triage | [Judgments & Decisions](https://docs.mindroom.chat/configuration/judgments/) |
@@ -1635,6 +1665,14 @@ Keep `models.default` configured, because room topic generation and automatic th
 | `mindroom_user` | Internal MindRoom user account | [Internal User](https://docs.mindroom.chat/matrix/#internal-user) |
 
 Tools that stay out of the model's context until the agent searches for them are configured as described in [Dynamic Tools](https://docs.mindroom.chat/tools/dynamic-tools/), and skills in [Skills](https://docs.mindroom.chat/skills/).
+
+## AI Policy (`ai_policy`)
+
+Use [`ai_policy`](https://docs.mindroom.chat/ai-policy/#instance-policy-ai_policy) to limit which configured AI destinations MindRoom can use by purpose and trust tag.
+
+### Agent trust zones (`allow_ai_tags`)
+
+Use [`allow_ai_tags`](https://docs.mindroom.chat/ai-policy/#agent-trust-zones-allow_ai_tags) to restrict AI destinations for one agent, even when no instance-wide policy is configured.
 
 ## Splitting the Configuration Into Multiple Files
 
@@ -1900,6 +1938,7 @@ agents:
 | `matrix_username` | string or null | `null` | Exact localpart of the Matrix account MindRoom creates for the agent, such as `jarvis` for `@jarvis:example.com`, using lowercase letters, digits, `.`, `_`, `=`, `-`, or `/`. When unset, the account is `mindroom_<agent key>`; unlike that default name, `matrix_username` gets no `_<MINDROOM_NAMESPACE>` suffix. MindRoom uses it when it creates the account, so set it before the agent's first start; changing it to another name later stops startup with `agents.<agent key>.matrix_username cannot be changed after the agent's Matrix account has been created.`, and removing it keeps the existing account. Installs paired with a provisioning service, such as hosted `mindroom.chat`, can register only `mindroom_` names the service allows, so a name such as `jarvis` is refused there. To use an account that already exists, see [Use an Existing Matrix Account](https://docs.mindroom.chat/matrix/#use-an-existing-matrix-account) |
 | `role` | string | `""` | System prompt describing the agent's purpose and expertise |
 | `model` | string | `"default"` | Key of an entry under `models:` |
+| `allow_ai_tags` | list of tags, `"any"`, or `null` | `null` | Restrict AI destinations for this agent; see [Agent Trust Zones](https://docs.mindroom.chat/ai-policy/#agent-trust-zones-allow_ai_tags) |
 | `cheap_model` | string or null | `null` | Cheaper model key this agent may switch to; used by `cold_cache`. Inherits `defaults.cheap_model`. See [Cold-Cache Model](https://docs.mindroom.chat/configuration/models/#cold-cache-model) |
 | `tools` | list | `[]` | Tool names or single-key dicts with per-agent overrides; see [Tools](https://docs.mindroom.chat/tools/) and [Per-Agent Tool Configuration](https://docs.mindroom.chat/tools/#per-agent-tool-configuration). The agent gets these plus `defaults.tools`, without duplicates |
 | `include_default_tools` | bool | `true` | Set `false` to leave out `defaults.tools` and its overrides for this agent |
@@ -2102,7 +2141,8 @@ List these only if you trust everyone whose messages the agent hears.
 
 MindRoom holds a silent turn to a few lines of its own:
 
-- Config load refuses `matrix_message`, presets, and the tools a contact turn never offers: `contacts`, `delegate`, `agent_manager`, `self_config`, `config_manager`, `workflow` (and its deprecated alias `dynamic_workflow`), `claude_agent`, `skill_manage`, `dynamic_tools`, and `matrix_user`.
+- Config load refuses `matrix_message`, presets, and the tools a contact turn never offers: `contacts`, `delegate`, `agent_manager`, `self_config`, `config_manager`, `workflow`, `claude_agent`, `skill_manage`, `dynamic_tools`, and `matrix_user`.
+- Remove any `dynamic_workflow` entry from `listen.tools`: the [retired toolkit](https://docs.mindroom.chat/tools/workflows/#moving-from-dynamic-workflows) fails config load and has no replacement for silent turns.
 - The turn's tool context carries `listen.tools`, so a tool that builds its own catalog from it, such as the functions a `script` may call, offers nothing outside the list.
 - No call may save its result to a file with `mindroom_output_path`, so a tool that writes no files of its own, such as `react`, cannot overwrite one.
 - A shell in a silent turn does not offer `mindroom-agent`, because no requester owns a grant for it.
@@ -2251,6 +2291,7 @@ The [macOS app's local model setup](https://docs.mindroom.chat/installation/maco
 |-------|----------|---------|-------------|
 | `provider` | Yes | - | The AI provider (see supported providers above) |
 | `id` | Yes | - | Model ID specific to the provider; for Azure OpenAI, the deployment name |
+| `tags` | No | `[]` | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for this destination |
 | `display_name` | No | `null` | Friendly model name shown in clients |
 | `icon` | No | `null` | Image path relative to the config file's directory, or a Matrix `mxc://` URI |
 | `api` | No | `null` | `responses` or `chat_completions` for `openai` and `openrouter`; unset selects automatically for `openai` and uses Chat Completions for `openrouter` (see [OpenAI API Models](#openai-api-models)) |
@@ -3225,6 +3266,7 @@ Set `threshold` at the use site, not in a registry entry.
 | --- | --- | --- | --- |
 | `provider` | All | Required | `typesafe` for System One, `openai_decisions` for the OpenAI Decisions API, or `llm` for a configured model alias |
 | `model` | `llm` | Required | Existing alias under `models`, which can be cheaper than the reply model |
+| `tags` | `typesafe`, `openai_decisions` | `[]` | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations); `llm` uses the referenced model's tags instead |
 | `credentials_service` | `openai_decisions` | `null` | Credential service holding the OpenAI API key instead of the OpenAI model credential |
 | `timeout_seconds` | All | `5` for `llm`, otherwise `1.5` | Positive deadline of at most `30` seconds; for participation, it starts after `debounce_seconds` |
 
@@ -3335,9 +3377,8 @@ The agent editor previews inherited defaults before you override them.
 
 A team lets several agents answer one request together, either as a named team under `teams:` that has its own Matrix account, or as an ad hoc team formed when a message involves several agents.
 
-<video controls playsinline preload="metadata" aria-label="Mentioning two agents forms a team that answers together" style="width: 100%" poster="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-light="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-dark="https://github.com/user-attachments/assets/613f4f1e-cae4-4e82-a082-282fbbf2d73b">
-  <source src="https://github.com/user-attachments/assets/fc66ec35-de5f-4a4e-9494-5bb1f361973a" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/0fc87c04-06ed-4508-bc4f-f461720218dc" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="Tagging two agents makes them answer as a team with one plan" style="width: 100%" poster="https://github.com/user-attachments/assets/eb2cf3b4-219c-4ded-828d-3ea324d89d4b">
+  <source src="https://github.com/user-attachments/assets/73c37299-bb41-4092-921f-8d81248a880f" type="video/mp4">
 </video>
 
 ## Team Modes
@@ -3394,15 +3435,16 @@ Private agents, and agents that can reach a private agent through `delegate_to`,
 
 MindRoom forms a team without any `teams:` entry when:
 
-1. **Several agents are tagged in one message**, for example `@code @research analyze this`.
+1. **At least two distinct agents are tagged in one message**, for example `@code @research analyze this`.
 2. **An untagged follow-up in a single-person thread** where multiple eligible agents have participated, if the room steward selects a team rather than one responder.
 3. **An untagged message in the main timeline of a DM room** that contains several agents.
 
-Tagging exactly one agent gets a reply from that agent alone.
+Tagging exactly one joined agent asks that agent alone to reply.
 Earlier mentions alone do not count as participation, and the steward can choose to continue the last ad hoc team without adding other participants.
 Threads where two or more people have posted never form a team from earlier thread context; tag the agents again in the current message (see [Multi-Human Thread Protection](https://docs.mindroom.chat/configuration/threads/#multi-human-thread-protection)).
 
-If any tagged agent cannot take part, for example because it is not in the room or not available to you, MindRoom replies with the reason instead of forming a partial team, such as `Team request includes agent 'code' that is not available to you in this room.`
+An off-room agent counts toward an explicit request only if you can address it outside this room.
+If any agent in the request cannot take part, for example because it is not in the room or not available to you, MindRoom replies with the reason instead of forming a partial team, such as `Team request includes agent 'code' that is not available to you in this room.`
 For untagged messages in a thread or a DM room, unavailable agents are left out, and if only one eligible participant remains it answers alone.
 
 The configured [router judgment](https://docs.mindroom.chat/configuration/judgments/#where-judgments-are-used), or `router.model` if no judgment is configured, tries to pick `coordinate` for distinct subtasks and `collaborate` for shared work or multiple perspectives.
@@ -3411,9 +3453,13 @@ Ad hoc teams take their history and compaction settings from `defaults`; see [Te
 
 # Routing
 
-Routing picks which agent or team answers a message that mentions no one.
+Routing picks which agent or team answers a message when no joined participant or explicit team request already determines who should answer.
 No account needs inviting for it: agents work in any room they are in, and the agent a person talks to posts its own approval cards, voice transcripts and command replies.
 Configure routing under `router:` to choose its model, whose messages are routed, and an optional [judgment backend](https://docs.mindroom.chat/configuration/judgments/#judgment-backends) for responder selection.
+
+<video controls playsinline preload="metadata" aria-label="A question with no mention gets a table answer from the right agent, and a teammate follows up" style="width: 100%" poster="https://github.com/user-attachments/assets/c60e29e4-70d6-49fe-8c0f-26beadcfaacd">
+  <source src="https://github.com/user-attachments/assets/3376c1f9-4228-4fe7-ac5c-e8a625a6bfb5" type="video/mp4">
+</video>
 
 MindRoom also keeps one account of its own, shown as "MindRoom", for the rooms listed in `config.yaml`.
 It creates and administers those rooms, the root Space and the emoji room, and posts their welcome messages.
@@ -3447,9 +3493,9 @@ The MindRoom account stays in the rooms it already joined.
 
 ## How Routing Works
 
-When a message mentions no agent or team, MindRoom first finds the responders the sender may address in that room.
+When a message is not addressed to a joined participant and does not explicitly request an [ad hoc team](https://docs.mindroom.chat/configuration/teams/#ad-hoc-teams), MindRoom finds the responders the sender may address in that room.
 
-- In configured rooms, candidates are the agents and teams that list the room in `rooms`.
+- In configured rooms, candidates are the joined agents and teams that list the room in `rooms`.
 - In any other room, candidates are the MindRoom agents and teams currently joined to the room.
 - Either way, candidates the sender is not allowed to address are removed.
 
@@ -3471,7 +3517,7 @@ A short follow-up usually stays with the last responder; a joint reply is reserv
 If judgment fails or abstains, the most recent eligible responder (including a team) answers, or the last candidate in participation order when there is no prior responder.
 Tag an agent to choose it directly, or tag multiple agents to explicitly form a team.
 If no candidate fits the message, nobody answers; mention an agent or team to get an answer.
-Mentioning an agent or team with `@name` always bypasses routing, but the entity still answers only if it is in the room, listed for that room in its `rooms` when the room is configured, and allowed by its `access`.
+Mentioning a joined agent or team with `@name` bypasses routing, but the entity still answers only if it is listed for that room in its `rooms` when the room is configured and allowed by its `access`.
 An entity invited into a configured room that does not list it posts a note when it joins, and repeats that note instead of answering when it alone is mentioned there: the room's agents are managed in the MindRoom configuration, so talk to the entity in a new room it is invited to.
 A request that mentions several entities gets the same explanation when every entity it cannot use is such an invited, unlisted entity.
 The note speaks only to people the entity's `access` admits and names the room's agents they can ask instead.
@@ -3588,7 +3634,7 @@ rooms:
     reply_mode: mentions
 ```
 
-A message that mentions an agent or team is answered the same way in both modes, and mentions count as described in [Multi-Human Thread Protection](#multi-human-thread-protection).
+A message that mentions a joined agent or team is answered the same way in both modes, and mentions count as described in [Multi-Human Thread Protection](#multi-human-thread-protection).
 Editing a message that got no answer to add a mention does not get one; send a new message that mentions the agent or team. A message still waiting behind a reply in progress is read with its latest edit, so an edit there that adds a mention does count.
 Scheduled tasks, hooks, and external triggers are not affected, and a direct-message room follows its reply mode like any other room.
 With `thread_mode: room`, every message is room-level, so each one needs a mention in a `mentions` room.
@@ -3671,8 +3717,9 @@ The rules are:
 
 MindRoom reads a message's mentions from `m.mentions.user_ids`, or when that is empty from HTML mention pills in `formatted_body`, or otherwise from plain `@name` text in the body, so bridged messages without mention metadata still count.
 A hook or tool send with [`mentions`](https://docs.mindroom.chat/hooks/#sending-messages) mentions only the users listed there, and one with `wake_mentioned=False` mentions none of the agents it names.
-Mentions of users who are not in the room or only invited do not suppress normal responses.
-Mentioning a configured agent that has not joined the room still counts as an explicit mention for the other agents.
+Mentioning someone who has not joined the room, even if invited, does not suppress normal replies or start a conversation in `mentions` mode.
+An agent you can address outside the room may still count toward an explicit [ad hoc team request](https://docs.mindroom.chat/configuration/teams/#ad-hoc-teams); a command explicitly addressed to an absent agent is not run by another agent.
+If another agent answers, it receives a note when the message mentions an absent agent or team you can use.
 
 A thread MindRoom cannot read in full, because it holds more than 2,000 messages or 16 MiB of stored content or because reading it failed, is not continued from an untagged message when the room has more than one possible responder, unless an agent is still answering there; mention the agent or team to continue it.
 In a `mentions` room such a thread needs a mention even when the room has one possible responder.
@@ -3745,7 +3792,7 @@ Each decision logs `Participation judged` with `judge=decisions` when the judgme
 
 When another human message arrives while an agent is responding, MindRoom normally sends the agent a wrap-up notice after its current tool batch, asking it to stop making new tool calls and summarize its progress.
 A "thanks" or "is this still running?" can therefore cut a long task short.
-These messages send the agent no wrap-up notice and get no ⏳ reaction from it: one that mentions only other agents or people who have joined the room (unless it asks for a team the agent answers for), and one outside any thread that a `mentions` room leaves unanswered, because it mentions no agent or team (see [Reply Mode](#reply-mode)).
+These messages send the agent no wrap-up notice and get no ⏳ reaction from it: one that mentions only other agents or people who have joined the room (unless it asks for a team the agent answers for), and one outside any thread that a `mentions` room leaves unanswered, because it mentions no joined agent or team (see [Reply Mode](#reply-mode)).
 A person's edit of a text message still waiting in the coalescing queue decides it again, though a ⏳ already on it stays; an edited media caption, or a message not yet queued, is not decided again.
 A running agent hears of a voice message only once it is transcribed, so a voice message for someone else sends no notice and gets no ⏳.
 Set `defaults.mid_turn` or `agents.<name>.mid_turn` to let a judge decide whether the queued messages can wait until the task finishes.
@@ -3854,7 +3901,8 @@ Read one with matrix_message(action="read", thread_id="...") if it bears on this
 
 Each line has the thread's title (its current summary title, else the first line of its first message), who wrote there by display name, how many new messages and when the last one came, and whether the agent itself replied there.
 The note never quotes messages beyond the title, never lists the current thread or another room's threads, and lists only messages the agent's own Matrix account received in that room.
-The agent decides from the note whether to read a thread with `matrix_message`, so the note appears only for agents that have the `matrix_message` tool.
+The agent decides from the note whether to read a thread with `matrix_message`.
+The note appears only when the turn offers `matrix_message` directly or through tool search, not when it is configured with `defer: "code_mode"`.
 
 ```yaml
 defaults:
@@ -4106,6 +4154,7 @@ With [`rerank`](#searching-file-memory), on by default with an `openai_decisions
 
 Set the global backend with `memory.backend` (`mem0`, `file`, or `none`; default `mem0`), and override it for one agent with `agents.<name>.memory_backend`.
 `memory: none` is shorthand for `memory: {backend: none}`.
+Use `memory.embedder.tags` and `memory.llm.tags` to label the embedding and Mem0 extraction destinations for [AI Policy & Trust Zones](https://docs.mindroom.chat/ai-policy/#tagging-destinations).
 
 ```yaml
 memory:
@@ -4165,7 +4214,7 @@ Config load rejects `vertex_ai` while any memory would use Mem0, so with it set 
 |---|---|---|
 | `provider` | `openai` | Embedding provider |
 | `config.model` | `text-embedding-3-small` | Embedding model name |
-| `config.host` | `null` | Base URL for OpenAI-compatible endpoints, or the Ollama host; for `openai`, without it the embedder uses [`OPENAI_BASE_URL`](https://docs.mindroom.chat/configuration/#model-providers), else OpenAI's API; for `ollama`, a configured `OLLAMA_HOST` takes precedence over `host`, and without either the host is `http://localhost:11434` |
+| `config.host` | `null` | Base URL for OpenAI-compatible endpoints, or the Ollama host; for `openai`, without it the embedder uses [`OPENAI_BASE_URL`](https://docs.mindroom.chat/configuration/#model-providers), else OpenAI's API; for `ollama`, a saved Ollama host (or `OLLAMA_HOST` when no Ollama credential is saved) takes precedence over `host`; the fallback is `http://localhost:11434` |
 | `config.dimensions` | `null` | Embedding dimension override (>= 1) for OpenAI-compatible providers and `vertex_ai` |
 | `config.api_key` | `null` | Explicit API key for the `openai` provider |
 | `config.credentials_service` | `null` | Credential service that supplies the `openai` provider's key |
@@ -4765,6 +4814,7 @@ Earlier releases named this setting `knowledge_reranker`; that name still loads,
 |-------|------|---------|-------------|
 | `provider` | `cohere`, `sentence_transformers`, `vertex_ai`, `typesafe`, or `openai_decisions` | required | `cohere` calls a rerank API in Cohere's request format; `sentence_transformers` runs a cross-encoder such as `BAAI/bge-reranker-v2-m3` inside MindRoom, installing the `sentence-transformers` extra on first use; `vertex_ai` calls Google's Vertex AI ranking API; `typesafe` and `openai_decisions` ask a [judgment backend](#judgment-rerankers) |
 | `model` | string | required | Rerank model name, such as `semantic-ranker-default@latest` for `vertex_ai`; not set for `typesafe` and `openai_decisions` |
+| `tags` | list of tags | `[]` | [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for the reranker |
 | `url` | string | `https://api.cohere.com/v2/rerank` | Rerank endpoint for `cohere`; Jina (`https://api.jina.ai/v1/rerank`), vLLM, and Infinity accept the same format |
 | `api_key` | string | `null` | API key for `cohere` |
 | `credentials_service` | string | `cohere` | Credential service that holds the `cohere` API key when `api_key` is unset |
@@ -5455,9 +5505,8 @@ Review log lines carry `kind: skill_learning`, so you can filter logs for them.
 Schedule agents or teams to do one-time or recurring work, such as reminders, daily reports, or periodic checks.
 Ask an agent with the `scheduler` tool to create or edit schedules, and inspect or cancel them with the `scheduler` tool, chat commands, or the dashboard.
 
-<video controls playsinline preload="metadata" aria-label="A scheduled task posts a morning brief" style="width: 100%" poster="https://github.com/user-attachments/assets/ada165aa-24ad-407f-9831-30928126d091" data-poster-light="https://github.com/user-attachments/assets/ada165aa-24ad-407f-9831-30928126d091" data-poster-dark="https://github.com/user-attachments/assets/01a8d67f-f1ed-4c6a-b2df-a1681149722e">
-  <source src="https://github.com/user-attachments/assets/99f7e664-131d-4831-9c7e-64a2d95b2b6b" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/67fd537c-d810-4a3c-b5a5-d8e307708d56" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A user asks for a brief in two minutes, and the scheduler posts it on time" style="width: 100%" poster="https://github.com/user-attachments/assets/3e5d9ed0-fb9e-458b-a71a-33fa59fdfeba">
+  <source src="https://github.com/user-attachments/assets/009818fe-93ee-496f-ad7f-7cd04ca41ab9" type="video/mp4">
 </video>
 
 ## Commands
@@ -5832,7 +5881,7 @@ Its model usage counts as ordinary replies, and extracting what it read counts a
 Chat commands are messages starting with `/` that you type in any Matrix room where MindRoom agents or teams are present.
 Every command also works with `!` instead of `/` (`!help`, `!list_schedules`, etc.), everywhere, including clients such as Element that intercept unknown `/` commands before they are sent.
 Use them to get help, manage schedules, switch models or modes, manage room encryption, and, when enabled, change configuration from chat.
-This page lists every command and fully covers `/help`, `/hi`, and `/config`; the other commands are documented on the linked pages.
+This page lists every command and covers `/help`, `/hi`, `/config`, and the `/goal` turn modifier; the other commands are documented on the linked pages.
 
 ## Command List
 
@@ -5859,7 +5908,7 @@ This page lists every command and fully covers `/help`, `/hi`, and `/config`; th
 | `/reload-plugins` | Force-reload all configured plugins (platform administrators only) | [Plugins](https://docs.mindroom.chat/plugins/#reload-plugins) |
 
 Command names are case-insensitive.
-Any other message starting with `!` gets ``❌ Unknown command. Try `/help` (or `!help`) for available commands.``
+Other messages starting with `!` (apart from `!goal`) get ``❌ Unknown command. Try `/help` (or `!help`) for available commands.``
 A message starting with `/` that is not a command, such as a file path like `/home/me/notes.txt`, is an ordinary message.
 
 ## Command Handling
@@ -5892,9 +5941,26 @@ Any other command sent by an agent for you is refused with `❌ Agents cannot ru
 /help config
 ```
 
-**Topics:** `schedule`, `list_schedules`, `inspect_schedules`, `cancel`, `cancel_schedule`, `config`, `mode`, `model`, `room_model`, `room-model`, `roommodel`, `thread_mode`, `thread-mode`, `threadmode`, `reply_mode`, `reply-mode`, `replymode`, `auto_approve`, `auto-approve`, `autoapprove`, `reload-plugins`, `reload_plugins`, `encrypt`, `e2ee`, `encryption`
+**Topics:** `goal`, `schedule`, `list_schedules`, `inspect_schedules`, `cancel`, `cancel_schedule`, `config`, `mode`, `model`, `room_model`, `room-model`, `roommodel`, `thread_mode`, `thread-mode`, `threadmode`, `reply_mode`, `reply-mode`, `replymode`, `auto_approve`, `auto-approve`, `autoapprove`, `reload-plugins`, `reload_plugins`, `encrypt`, `e2ee`, `encryption`
 
 Any other topic shows the general command list.
+
+## `/goal`
+
+Start a goal with `/goal <task>` or `!goal <task>`:
+
+```text
+/goal Review the release notes and draft a summary of changes that affect administrators.
+```
+
+The agent keeps working until it calls `complete_goal`, you interrupt it, or normal run limits stop it.
+Normal tool approvals still apply. Set a clear task and say what counts as done.
+
+`/goal` modifies an ordinary turn and follows normal mentions and routing, not the command handling rules above.
+The model sees `/goal` or `!goal` exactly as you wrote it, as part of your message.
+You can use it in text, a media caption, or a transcribed voice message. Agents and automations cannot activate it on your behalf.
+If you send `/goal` without a task, MindRoom replies with usage guidance without calling a model; edit the message to add your task.
+If MindRoom groups the bare modifier with another message containing a task, it uses both together instead.
 
 ## `/hi`
 
@@ -6130,9 +6196,8 @@ Even with `split`, non-text payloads, metadata that alone exceeds the size budge
 This page covers Matrix voice messages sent to agents and teams: speech-to-text (STT) setup, transcript cleanup, what appears in the room, and what happens without STT.
 For live spoken conversations in Matrix calls, see [Voice Calls](https://docs.mindroom.chat/voice-calls/).
 
-<video controls playsinline preload="metadata" aria-label="A voice message becomes a reminder" style="width: 100%" poster="https://github.com/user-attachments/assets/5b7b4f52-ea23-415c-b2d5-50b3fbbb7bc1" data-poster-light="https://github.com/user-attachments/assets/5b7b4f52-ea23-415c-b2d5-50b3fbbb7bc1" data-poster-dark="https://github.com/user-attachments/assets/3fb56349-ad0f-435d-be4e-6c95860e7b9a">
-  <source src="https://github.com/user-attachments/assets/4c49c8f1-2b87-45a1-949a-b165d0e18c1a" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/f91d0d7f-b8b0-4039-9fda-c7a9caed7534" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A voice message is transcribed and becomes a scheduled reminder" style="width: 100%" poster="https://github.com/user-attachments/assets/97f79ac0-a8b4-457a-b492-a9c83aeee183">
+  <source src="https://github.com/user-attachments/assets/ccb003fd-520c-45ea-aa00-eef8db948fc1" type="video/mp4">
 </video>
 
 With voice enabled, MindRoom transcribes each voice message, cleans up the transcript, and handles it like a text message prefixed with `🎤`.
@@ -6184,6 +6249,7 @@ Without `api_key` or `credentials_service`, MindRoom sends a non-secret placehol
 | `voice.visible_router_echo` | `true` | Post the transcript of a voice message before the reply ("Voice Transcript" in the dashboard); see [Voice Message Processing](#voice-message-processing). |
 | `voice.stt.provider` | `openai` | `openai` or `openai_compatible`. |
 | `voice.stt.model` | `gpt-transcribe` | STT model name. |
+| `voice.stt.tags` | `[]` | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for this speech service. |
 | `voice.stt.host` | none | Service root or `/v1` base URL; must be an HTTP(S) URL. Required for `openai_compatible`. |
 | `voice.stt.api_key` | none | Inline API key. |
 | `voice.stt.credentials_service` | `openai` for `provider: openai`, otherwise none | Named credential service holding the API key. |
@@ -6224,7 +6290,7 @@ The `voice.intelligence.model` cleans up each raw transcript before dispatch:
 - Spoken text is never rewritten into `!command` syntax.
 - Light speech-recognition errors are corrected.
 
-If cleanup fails or times out, MindRoom uses the raw transcript.
+If cleanup fails, times out, or is blocked by [AI policy or the room's responder trust zones](https://docs.mindroom.chat/ai-policy/#agent-trust-zones-allow_ai_tags), MindRoom uses the raw transcript.
 Choose a faster or stronger model in `voice.intelligence.model` to trade cleanup speed against accuracy.
 
 ## Voice Fallback (No STT Available)
@@ -6233,16 +6299,22 @@ When voice is disabled, STT is unavailable, or transcription fails, the voice me
 The audio is registered as an attachment, so responders with audio-capable models receive it directly and tool-using responders can fetch it with the `attachments` tool.
 Attachment IDs follow the context-scoping rules in [File & Video Attachments](https://docs.mindroom.chat/attachments/).
 If the audio cannot be downloaded from Matrix, the fallback text is dispatched without an attachment.
+When voice is enabled but [AI policy or the room's responder trust zones](https://docs.mindroom.chat/ai-policy/#agent-trust-zones-allow_ai_tags) block `voice.stt` for the sender, MindRoom does not download the audio or use the raw-audio fallback.
+It posts a Matrix notice where it can reply.
 
 Without a transcript, routing has little text to work with, so use explicit `@mentions` or reply in an existing thread in rooms with several responders.
 
 ## Streaming Composer Dictation
 
 Clients with a Matrix client session can dictate directly into the message composer using the same `voice.stt` backend.
-Dictation is enabled whenever `voice.dictation` is `true`, or when `voice.dictation` is unset and `voice.enabled` is `true`, provided `voice.stt` resolves an endpoint and credential.
+Dictation is configured when `voice.dictation` is `true`, or when `voice.dictation` is unset and `voice.enabled` is `true`.
+Unlike inbound voice messages, dictation uses only the [instance-wide AI policy](https://docs.mindroom.chat/ai-policy/#instance-policy-ai_policy), not the room's responder trust zones.
 
-- `GET /api/dictation/v1/status` (optional `?room_id=...`): returns `{"enabled": true, "maxSegmentSeconds": 30, "maxSegmentBytes": 1000000}` for authorized users, or `404` when dictation or STT is unavailable.
+- `GET /api/dictation/v1/status` (optional `?room_id=...`): returns `{"enabled": true, "maxSegmentSeconds": 30, "maxSegmentBytes": 1000000}` for authorized users when STT is available.
+  If AI policy blocks `voice.stt`, it returns the same limits with `"enabled": false`.
+  It returns `404` when dictation is off, or when policy permits `voice.stt` but STT credentials are unavailable.
 - `POST /api/dictation/v1/transcribe` (optional `?room_id=...`): accepts `multipart/form-data` with `audio` (16 kHz mono 16-bit PCM WAV, up to 30 seconds and 1,000,000 bytes) and optional `prompt` and `language`, returning `{"text": "...", "seconds": ...}`.
+  If AI policy blocks `voice.stt`, it returns `403` without reading the request body.
 
 MindRoom itself keeps dictation audio strictly in memory and never writes audio or transcripts to disk or logs (if you run behind a reverse proxy such as nginx and require zero proxy-side buffering, disable request buffering, e.g. `proxy_request_buffering off;`).
 Provider token usage is recorded under `voice_dictation` in [usage](https://docs.mindroom.chat/usage/#token-usage).
@@ -6322,6 +6394,7 @@ Configuration loading fails with one of these errors when references are wrong:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `backend` | yes | `realtime` |
+| `tags` | no | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for the speech transport; defaults to `[]`. |
 | `model` | yes | OpenAI realtime speech-to-speech model ID. |
 | `credentials_service` | yes | Named credential service holding the OpenAI API key. |
 | `voice` | yes | Realtime voice preset. |
@@ -6332,6 +6405,7 @@ Configuration loading fails with one of these errors when references are wrong:
 | Field | Required | Description |
 |-------|----------|-------------|
 | `backend` | yes | `live` |
+| `tags` | no | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for the speech transport; defaults to `[]`. |
 | `model` | yes | OpenAI Live speech model ID, independent of `agent_model`. |
 | `credentials_service` | yes | Named credential service holding the OpenAI API key; Live needs no separate STT or TTS credentials. |
 | `voice` | yes | Live voice preset name, or a custom prompt-to-voice reference (`{id: "voice_..."}`). |
@@ -6354,6 +6428,7 @@ Each speech service (`stt` and `tts`) has these fields:
 |-------|---------|-------------|
 | `provider` | `openai` | `openai` or `openai_compatible`. |
 | `model` | required | Speech model name. |
+| `tags` | `[]` | List of [AI policy tags](https://docs.mindroom.chat/ai-policy/#tagging-destinations) for this speech service. |
 | `credentials_service` | none | Named credential service holding the API key. |
 | `api_key` | none | Inline API key. |
 | `host` | none | Service root or its `/v1` base URL; must be an HTTP(S) URL. |
@@ -7012,6 +7087,14 @@ Use a canvas when seeing or clicking beats reading or typing; for a quick choice
       <source src="https://github.com/user-attachments/assets/a704564b-be05-45cd-9c74-2b5de4f5c875" type="video/mp4">
     </video>
 
+=== "Launch planner"
+
+    A launch window planner in the agent's answer; the user changes the plan in it and sends it back to the agent.
+
+    <video controls playsinline preload="metadata" aria-label="An agent answers with an interactive launch planner canvas; the user changes the plan and sends it back" style="width: 100%" poster="https://github.com/user-attachments/assets/f4395452-35a5-420e-aae6-941ae1b52d33">
+      <source src="https://github.com/user-attachments/assets/85089c37-46a9-4785-b7f3-36ed5dce69e1" type="video/mp4">
+    </video>
+
 === "Scheduling"
 
     A week grid of four people's availability; the pick goes back with **Send**, and the agent books the meeting after approval.
@@ -7023,11 +7106,10 @@ Use a canvas when seeing or clicking beats reading or typing; for a quick choice
 
 === "Data"
 
-    An interactive fit drawn in inline SVG with the theme variables; leaving out an outlier refits the curve live.
+    A calibration fit; leaving out an outlier refits the line live, and the user sends the refit back to the agent.
 
-    <video controls playsinline preload="metadata" aria-label="An agent shows a data fit; the user leaves out an outlier and sends back the fit" style="width: 100%" poster="https://github.com/user-attachments/assets/795ebae7-99dc-4660-bf7c-2754fdc5916d" data-poster-light="https://github.com/user-attachments/assets/795ebae7-99dc-4660-bf7c-2754fdc5916d" data-poster-dark="https://github.com/user-attachments/assets/61718584-7b95-4bac-87f3-2e71b3cb6ab4">
-      <source src="https://github.com/user-attachments/assets/7385503a-982b-4811-9146-0a3a0378084d" type="video/mp4" media="(prefers-color-scheme: dark)">
-      <source src="https://github.com/user-attachments/assets/36d79992-fc82-47e2-a012-6bc2c07b4956" type="video/mp4">
+    <video controls playsinline preload="metadata" aria-label="A calibration fit canvas; the user leaves out an outlier and sends the refit back" style="width: 100%" poster="https://github.com/user-attachments/assets/ec9bef87-caca-4201-aac8-7a0fd1204a78">
+      <source src="https://github.com/user-attachments/assets/6860dfb8-e109-440b-bacd-bbf87a6a135f" type="video/mp4">
     </video>
 
 === "Slides"
@@ -7836,6 +7918,10 @@ Totals support cost estimates, but provider-specific charging rules and calls ou
 
 ## Reply Cost
 
+<video controls playsinline preload="metadata" aria-label="The Reply details panel shows a reply's model, tokens, and cost, then the thread's model is switched" style="width: 100%" poster="https://github.com/user-attachments/assets/5aeea956-92af-4bb6-aa9a-9cd8da1820d6">
+  <source src="https://github.com/user-attachments/assets/f0eb0ba5-78cc-46c8-a3b6-c2534fdcbb9d" type="video/mp4">
+</video>
+
 With [prices](https://docs.mindroom.chat/configuration/models/#model-config-fields) set on a model, each agent or team reply that uses it records its cost in USD, priced the same way as [budget spend](https://docs.mindroom.chat/budgets/#how-spend-is-counted).
 In MindRoom Chat, open **Reply details** from a reply's ⓘ button or message menu to see its cost and the conversation's cost up to that reply.
 A reply's cost covers every model call made within the reply, including team members on other models and [native compaction](https://docs.mindroom.chat/configuration/history/#native-compaction).
@@ -8251,6 +8337,10 @@ Any other bare account localpart, such as `@actual_calculator`, is not a mention
 Any other valid full Matrix ID, such as a human user or an agent's old account like `@mindroom_calculator:localhost`, becomes a mention of that exact account and does not reach the agent's current account.
 
 ## End-to-End Encryption
+
+<video controls playsinline preload="metadata" aria-label="An agent answers in an end-to-end encrypted room with a value hidden as a spoiler, then the !e2ee diagnostics" style="width: 100%" poster="https://github.com/user-attachments/assets/bfbbeb4c-caf8-474c-881d-81b49dcb7d8e">
+  <source src="https://github.com/user-attachments/assets/17367fc0-2252-452e-ab25-1ca9030b8439" type="video/mp4">
+</video>
 
 Agents fully participate in encrypted rooms: they read encrypted text, media, and thread history, and they reply encrypted.
 To encrypt managed rooms, set `encrypted: true` in their [room policy](https://docs.mindroom.chat/rooms/#room-policy).
@@ -8919,6 +9009,10 @@ Every message an agent sends to the other side first passes a policy that can se
 Use contacts when two specific people want their agents to work together, such as agreeing on a meeting time, with consent on both sides and limits for each pair.
 Use the template's `access` (see [Letting Agents Talk to Each Other](https://docs.mindroom.chat/personal-agents/#letting-agents-talk-to-each-other)) when everyone it admits may work with an agent directly; an agent reached that way acts for the person who asked, not for its owner.
 
+<video controls playsinline preload="metadata" aria-label="An agent asks for approval before contacting another person's agent, and the two agents agree on a time" style="width: 100%" poster="https://github.com/user-attachments/assets/c459942e-bebe-4ced-b890-74fe69dea94b">
+  <source src="https://github.com/user-attachments/assets/67ca97c7-6be1-4fe4-8dc6-923fecdf8ef8" type="video/mp4">
+</video>
+
 ## Setup
 
 ```yaml
@@ -9032,7 +9126,8 @@ Rules, tools, the judge, the message policy, and `defaults.max_consecutive_agent
 | `remote_agents` | list of Matrix IDs | `[]` | Exact or wildcard Matrix IDs of agents of other MindRoom deployments that this agent may ask and be asked by; `[]` keeps contacts within this deployment (see [Contacts With Other Deployments](#contacts-with-other-deployments)) |
 
 `tools` names the agent's own toolkits, never function names.
-It cannot include `contacts`, `delegate`, `agent_manager`, `self_config`, `config_manager`, `workflow` (and its deprecated alias `dynamic_workflow`), `claude_agent`, `skill_manage`, `dynamic_tools`, or `matrix_user`, which fail validation with `contacts.tools may not include <tool>`.
+It cannot include `contacts`, `delegate`, `agent_manager`, `self_config`, `config_manager`, `workflow`, `claude_agent`, `skill_manage`, `dynamic_tools`, or `matrix_user`, which fail validation with `contacts.tools may not include <tool>`.
+Remove any `dynamic_workflow` entry from `contacts.tools`: the [retired toolkit](https://docs.mindroom.chat/tools/workflows/#moving-from-dynamic-workflows) fails config load and has no replacement for contact turns.
 Tools that need the room they run in, such as `scheduler`, `todo`, `attachments`, `script`, and the other `matrix_*` and `thread_*` tools, are never offered in contact turns even when listed; `matrix_message` is the only one a contact turn gets.
 Changes to `contacts` apply from the agent's next turn without a restart.
 MindRoom warns at startup or config reload when an agent has `contacts.rules` but no judge; set `judgment: disabled` to opt out intentionally and silence the warning.
@@ -9191,7 +9286,7 @@ Run `./bridge.py --help` there for every command and option.
 3. Register the bridge with the homeserver:
    - **Synapse:** `register` adds `/data/bridges/<type>/registration.yaml` to `app_service_config_files` in Synapse's `homeserver.yaml`, but you must place the generated registration file at that path in the Synapse container yourself.
      Make that copy readable only by the Synapse container's user (UID 1000), then restart Synapse with `./deploy.py restart <name> --only-matrix`.
-   - **Tuwunel:** follow the admin-room steps that `register` prints, or run `./bridge.py register-with-matrix <type> --instance <name>`.
+   - **Tuwunel:** [grant your own Matrix account server admin](https://github.com/mindroom-ai/mindroom/blob/main/local/instances/deploy/README.md#tuwunel-server-admins), then follow the admin-room steps that `register` prints.
 4. Start the bridge with `./bridge.py start <type> --instance <name>`.
 5. Check it with `./bridge.py status --instance <name>` and `./bridge.py logs <type> --instance <name>`.
 
@@ -9847,7 +9942,7 @@ Use them for agents with many optional tools.
 
 | Field | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `defer` | bool | `false` | Keep the tool's function definitions out of the model's context until the agent searches for them. |
+| `defer` | bool or `"code_mode"` | `false` | Use `true` for tool search, or `"code_mode"` to offer the toolkit only through [Code Mode or `mindroom-agent`](https://docs.mindroom.chat/tools/code-mode/#keep-toolkit-schemas-out-of-standard-requests). |
 | `initial` | bool | `false` | Send a deferred tool as an ordinary tool on every request; requires `defer: true`. |
 
 A tool with neither flag is eager and appears in every request.
@@ -9870,6 +9965,7 @@ agents:
 These configurations fail validation:
 
 - `initial: true` without `defer: true` fails with `Tool entry initial=true requires defer=true`.
+- The `code_mode` toolkit itself cannot use `defer: "code_mode"`.
 - Deferral is per agent, so `defaults.tools` entries reject both flags with `defaults.tools does not support defer or initial flags: <tools>`.
 - Presets such as [`openclaw_compat`](https://docs.mindroom.chat/openclaw/) cannot be deferred; set the flags on the individual member tools instead.
 - The control-plane tools `agent_manager`, `contacts`, `delegate`, `dynamic_tools`, and `self_config` cannot be deferred and fail with `'<tool>' is a control-plane tool and cannot be deferred; defer/initial are only valid on runtime tools.`
@@ -9891,8 +9987,8 @@ Deferred tools keep their toolkit and function instructions.
 
 ## MindRoom Tool Search
 
-On every other model, an agent with at least one deferred tool gets the `dynamic_tools` toolkit, with `tool_search(query, max_results)` and `call_tool(name, arguments)`.
-Voice calls and subagent personas with their own tool list send deferred tools as ordinary tools instead.
+On every other model, an agent with a tool deferred to search (`defer: true`) gets the `dynamic_tools` toolkit, with `tool_search(query, max_results)` and `call_tool(name, arguments)`.
+Voice calls and turns with an explicit tool list can load `defer: true` toolkits up front instead; `defer: "code_mode"` toolkits stay out of direct calls.
 The system prompt lists the deferred toolkits with their descriptions.
 `tool_search` ranks function names, toolkit names, descriptions, and parameter names with BM25, and returns the full definitions of up to `max_results` functions (default 5, at most 20) with the instructions they and their toolkit would otherwise add to the system prompt.
 Within a single model run, repeat keyword searches return compact `already_returned: true` stubs for functions already shown earlier in that run and omit duplicate toolkit instructions; searching by a function's exact bare or `toolkit.function` name always re-fetches its full definition and instructions.
@@ -9909,17 +10005,15 @@ The agent lists and calls its deferred tools through `mindroom-agent` like its o
 
 # Code Mode
 
-MindRoom's **code mode** is programmatic tool calling: run Python with `mindroom-agent python` inside `shell` to discover tools, loop over calls with `foreach()` or fan out with `parallel()`, and filter raw structured results without loading intermediate payloads into the model context.
-Print only the final summary back to the model.
-Eligible shells get CLI Code Mode automatically in [standard mode and minimal mode](#standard-mode-and-minimal-mode).
-For shell-free tool calling, enable the separate opt-in Monty [`code_mode`](https://docs.mindroom.chat/tools/execution-and-coding/#code_mode) toolkit.
-Use it for tool batches in a reply, not for a long-running process, a workflow that resumes, a scheduled poll, or computation that needs an isolated Python sandbox without tools.
+MindRoom's **code mode** uses Python to batch tool calls and filter results before they reach the model.
+Run `mindroom-agent python` in an eligible [standard-mode or minimal-mode](#standard-mode-and-minimal-mode) shell, or enable the [Monty `code_mode` toolkit](https://docs.mindroom.chat/tools/execution-and-coding/#code_mode) to call tools without a shell.
 
 ## Choose The Right Python Mode
 
 | Mode | Tool or command | Calls MindRoom tools | Lifetime and replay | Use when |
 | --- | --- | --- | --- | --- |
 | Code mode (inline Python) | `mindroom-agent python` in `shell` | Yes, through the current shell's CLI grant | Lives with the shell command; no durable replay | Batch and filter tool results for the current reply |
+| [Code mode (Monty sandbox)](https://docs.mindroom.chat/tools/execution-and-coding/#code_mode) | `code_mode` | Yes, eligible non-shell, non-approval tools offered in the current native run | In-memory Python namespace persists within the turn; 30s Python compute limit per call | Batch and filter tool results in one reply without shell access |
 | [Sandboxed Python](https://docs.mindroom.chat/tools/execution-and-coding/#python_sandbox) | `python_sandbox` | No | Fresh sandbox per call; no saved state | Parse or compute on data already in hand without shell access |
 | [Scheduled Python checks](https://docs.mindroom.chat/external-triggers/#scheduled-python-checks-actionwatch_script) | `triggers_write(action="watch_script")` | Yes, through the check's permitted tools | Fresh `check()` each tick; JSON `state` persists across ticks and restarts | Poll on a schedule and wake an agent only when needed |
 | [Durable workflows](https://docs.mindroom.chat/tools/workflows/) | `workflow` | Yes, including agent calls through the workflow SDK | Resumes after interruption and reuses saved calls | Orchestrate multiple steps or agents without repeating saved calls |
@@ -9974,6 +10068,8 @@ PYTHON
 ```
 
 Use `list_tools()` or `search_tools("website")` to find a function the current grant allows, then use `describe_tool()` to read its input schema before calling it.
+Search prefers exact names and uses BM25 scoring for text matches.
+`describe_tool()` returns `input_schema` and includes `output_schema` and `returns` when the tool declares them.
 
 ```bash
 mindroom-agent python -c 'describe_tool("website.website_read_url")'
@@ -9992,13 +10088,20 @@ The snippet and stdin forms print a non-`None` trailing expression as JSON when 
 The file form does not echo a trailing expression, so use `print()` for the summary.
 Run `mindroom-agent python --help` for usage.
 
+Pass `--max-output BYTES` before the source to cap Python text stdout in UTF-8 bytes, including the echoed expression.
+The default is `0` (no runner cap); the outer shell's limits still apply.
+On overflow, the runner saves up to 8 MiB of stdout in `.mindroom/ptc/` in the workspace and reports the spill path on stderr if it could save the file.
+The cap does not cover subprocess output or direct writes to the stdout file descriptor.
+If the script exits nonzero with recorded tool calls, stderr reports totals by status and the IDs of calls not marked `completed`.
+
 Use `mindroom-agent python` to run with MindRoom's installed SDK, the shell's CLI grant, and the helpers already imported.
 Bare `python3` does not pre-import the helpers and may not have the SDK installed.
 
 ### Keep raw results out of model context
 
 `tool()` returns the tool's raw JSON-compatible value to Python, not the formatted preview from `mindroom-agent tools call` or a result inserted into the model's context.
-A tool that returns a string still gives Python a string, even if it contains JSON.
+For MCP and plugin tools that provide structured content, `tool()` returns Python values such as dicts or lists directly.
+Text results remain strings; use `json.loads(...)` if a tool returns JSON as a string.
 Only the shell window that requested a raw result can read it.
 Raw results count against the [live-turn size limit](#limits-approvals-and-security) until the shell window closes.
 For results delivered by reference, Python releases that space earlier by acknowledging the result after decoding it.
@@ -10006,7 +10109,7 @@ For results delivered by reference, Python releases that space earlier by acknow
 When tool traces are shown in a streamed reply, each CLI tool call gets its own entry.
 For a tool that returns media, Python receives `{"content": ..., "attachments": [...]}` with attachment references rather than media bytes.
 The media itself attaches to the shell result even if the program prints no summary.
-If a completed call's result cannot be delivered, for example because it exceeded the size limit, `tool()` raises `ToolError` with `kind="indeterminate"` and the call ID in the message.
+If a completed call's result cannot be delivered, for example because it exceeded the size limit, `tool()` raises `ToolError` with `kind="indeterminate"` and `status="completed"`.
 Check the original call's effects before retrying, because an unavailable result does not undo what the tool did.
 
 ## Standard Mode And Minimal Mode
@@ -10042,19 +10145,23 @@ See [deployment requirements](https://docs.mindroom.chat/tools/agent-cli/#deploy
 
 ## Shared Python SDK
 
-Code mode pre-imports its helpers and error types from `mindroom.workflow`; background scripts and durable workflows import the helpers they use explicitly.
+`mindroom-agent python` pre-imports shared helpers and error types from `mindroom.workflow`, plus the CLI-only `shape()` helper.
+Background scripts and durable workflows import the shared helpers they use explicitly.
 `mindroom-agent python` cannot execute code inside a background script.
 
-| `mindroom.workflow` helper | Code Mode (`mindroom-agent python`) | Background Scripts (`script`) | Durable Workflows (`workflow`) |
+| Helper | CLI Code Mode (`mindroom-agent python`) | Background Scripts (`script`) | Durable Workflows (`workflow`) |
 | --- | --- | --- | --- |
 | `tool(toolkit, function, **arguments)` | Concurrent calls with the [raw-result cap](#limits-approvals-and-security) | Calls serialize per script; result cap about 64 KiB | Saves and reuses completed calls by default; `cached=False` runs them again on resume |
 | `shell(command, ...)` | `ShellResult(ok, exit_code, output)` | Same result type | Same result type with `cached=` replay control |
 | `foreach(items, fn, max_concurrent=None)` and `parallel(fns, max_concurrent=None)` | 16 threads by default, capped at 32 per batch | Same thread limit; tool calls still serialize | Up to 256 active replayable lanes per batch |
 | `list_tools()`, `search_tools(query, ...)`, `describe_tool(toolkit, function=None)` | Lists, searches, or reads descriptions and schemas | No | No |
+| `shape(value, max_depth=3)` | Previews dict keys, types, list lengths, and a sample item when depth allows; also recognizes JSON objects and arrays in strings | No | No |
 | `agent()`, `spawn()`, `ask_user()`, `sleep()`, `sleep_until()`, `phase()`, `log()`, `now()`, `random()`, `send()`, `inbox()`, `state`, `run()` | No | No | Yes, see the [workflow helper reference](https://docs.mindroom.chat/tools/workflows/#what-the-script-can-call) |
 | Error classes | `ToolError`, `PartialFailure`, `WorkflowError` | Same | Same, plus `AgentError` for agent calls |
 
-`tool()` takes `toolkit` and `function` positionally and tool arguments by keyword; `cached=` only affects durable workflows.
+Use `tool(toolkit, function, **arguments)` in all three modes or `tool("toolkit.function", **arguments)` in CLI Code Mode.
+The `cached=` keyword controls durable replay; pass a literal tool parameter named `cached` in a third positional mapping, as in `tool(toolkit, function, {"cached": False})`.
+For inline tool errors, `ToolError.call_id` and `ToolError.status` identify the call and its execution status when known, not whether the result was delivered.
 `shell()` returns a command's final nonzero exit code without raising for that exit, but can raise `ToolError` if the shell call fails or does not report a final exit status.
 The default is `tail=2000` with up to 50 KiB of inline output per stream (stdout and stderr separately); redirect to a file if you need the full output.
 Both fan-out helpers take `max_concurrent` by keyword and return results in input order.
@@ -10068,8 +10175,32 @@ MindRoom limits raw results to 8 MiB per call and 32 MiB of retained results acr
 Raw results do not survive a MindRoom restart.
 
 The CLI grant gives code the tools available to that agent for that reply and does not bypass [tool approval](https://docs.mindroom.chat/tool-approval/).
-Code mode runs with `shell` authority, not with the restrictions of `python_sandbox`; use a worker to isolate code from the primary runtime as described in the [security posture](https://docs.mindroom.chat/architecture/security-posture/).
+CLI Code Mode runs with `shell` authority, not with the restrictions of `python_sandbox`; use a worker to isolate code from the primary runtime as described in the [security posture](https://docs.mindroom.chat/architecture/security-posture/).
 For shared CLI call budgets, receipt limits, and shell lifetimes, see [Approvals, shells, and limits](https://docs.mindroom.chat/tools/agent-cli/#approvals-shells-and-limits).
+
+## Shell-Free Code Mode (`code_mode`)
+
+Unlike `mindroom-agent python`, [`code_mode(code, reset_state=False)`](https://docs.mindroom.chat/tools/execution-and-coding/#code_mode) runs snippets in a Monty sandbox without a shell grant.
+The sandbox has a 30-second Python compute limit. Time spent waiting for guest tool calls does not count; any timeout set by the called tool still applies.
+Discover tools with `list_tools(limit=100, offset=0, toolkit=None)` or `search_tools(query="", toolkit=None, limit=100)`.
+Use `describe_tool(toolkit, function=None)` to see compact schemas.
+Call one with `tool("toolkit.function", **arguments)`, or call several with `batch(calls, max_concurrent=8)`, which clamps concurrency to 8.
+Each snippet can make up to 64 tool calls within the remaining turn budget, with no direct shell or filesystem access.
+The guest catalog excludes the `shell` and `filesystem` toolkits, approval-gated tools, and tools that wait for human input.
+Variables, functions, imports, and the pre-initialized `state` dict carry over between calls within the turn.
+Pass `reset_state=True` to start a call with a fresh namespace.
+Media returned by successful inner tool calls attaches natively to the `code_mode` result.
+Nested calls leave summaries in history, not their arguments or raw results.
+
+### Keep Toolkit Schemas Out Of Standard Requests
+
+Set [`defer: "code_mode"`](https://docs.mindroom.chat/tools/dynamic-tools/#configuration) on a toolkit to keep it out of standard-mode requests and both kinds of tool search, including `call_tool`.
+For example, `tools: [code_mode, {calculator: {defer: "code_mode"}}]` lets the agent discover and call `calculator` inside a Code Mode snippet without a top-level `calculate` tool.
+With an eligible standard-mode shell or in CLI-enabled minimal mode, `mindroom-agent` can also discover and call these toolkits.
+Both routes apply their own eligibility and approval rules; if neither route can reach the toolkit, the agent cannot use it in that turn.
+Voice calls, sandboxed subagents, and turns with an explicit tool list do not expose these toolkits directly.
+[Contact turns](https://docs.mindroom.chat/agent-contacts/) require direct `matrix_message` access, so set `defer: false` or `defer: true` on that agent's `matrix_message` entry instead of `defer: "code_mode"`.
+Use this setting to reduce request size, not to restrict access.
 
 # Minimal Agent Mode
 
@@ -11238,8 +11369,10 @@ Its description is the first line of its module docstring, and an optional top-l
 
 ## Moving From Dynamic Workflows
 
-`dynamic_workflow` is now a deprecated alias for `workflow` (any legacy `allowed_tools` option is ignored because a workflow inherits its caller's tools).
-The old Dynamic Workflows YAML engine has been removed; rewrite any YAML workflow you want to keep as a Python script with `def main(args):` under `workflows/<name>.py` and rename `dynamic_workflow` to `workflow` in your config.
+The Dynamic Workflows YAML engine was removed, and configs that still list `dynamic_workflow` fail to load with migration guidance.
+Remove the old entry and explicitly add `workflow` only if you intend to let the agent execute arbitrary Python.
+The legacy `allowed_tools` setting no longer applies because a workflow inherits its caller's tools.
+Rewrite any YAML workflows you want to keep as Python scripts with `def main(args):` under `workflows/<name>.py`, and review your `tool_approval` rules for `workflow_read` and `workflow_write`.
 
 - Old Dynamic Workflow runs and revisions are no longer queryable, while previously published public report links remain usable if their artifacts still exist.
 
@@ -11385,9 +11518,8 @@ Expose only this gateway; the worker's display has no public listener.
 
 ## Watch, take control, and resume
 
-<video controls playsinline preload="metadata" aria-label="A user watches the agent's browser, takes control, and hands it back" style="width: 100%" poster="https://github.com/user-attachments/assets/f22ef271-53a8-4000-950c-28b2344de13b" data-poster-light="https://github.com/user-attachments/assets/f22ef271-53a8-4000-950c-28b2344de13b" data-poster-dark="https://github.com/user-attachments/assets/be8be64a-6b82-453f-b294-c888bc8bcda0">
-  <source src="https://github.com/user-attachments/assets/5fc87c49-f21b-4a23-8eeb-d66becd2289c" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/db2b13b5-35c0-4b15-bbc9-93dec148f666" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="An agent drives a browser in its own worker; the user takes control and hands it back" style="width: 100%" poster="https://github.com/user-attachments/assets/cfec9c31-b647-48e6-a8ba-4baeaa56d79c">
+  <source src="https://github.com/user-attachments/assets/6fbc2440-7954-40f1-b483-071352a484c2" type="video/mp4">
 </video>
 
 - **Watch** shows the worker's desktop and its browser without input rights.
@@ -11481,14 +11613,15 @@ If the sandbox cannot start, the browser call fails instead of running unsandbox
 ### Docker
 
 `MINDROOM_DOCKER_WORKER_SECURITY_POLICY` accepts `runtime_default` (the default) or `computer`.
-`computer` drops all Linux capabilities, sets `no-new-privileges`, and applies a packaged seccomp profile that adds only the namespace and `chroot` operations Chromium's sandbox needs to Docker's default policy.
-It applies to every dedicated Docker worker, whether or not Computer is enabled or the agent uses a browser.
+All dedicated Docker workers drop all Linux capabilities (`cap_drop=ALL`), set `no-new-privileges`, and use a runtime-scoped bridge with direct container-to-container traffic disabled.
+`computer` additionally applies a packaged seccomp profile that adds only the namespace and `chroot` operations Chromium's sandbox needs to Docker's default policy.
+The selected profile applies to the whole Docker worker pool, whether or not an agent uses a browser.
 Changing the policy replaces existing workers.
 
 Configuration fails with `MINDROOM_WORKER_COMPUTER_ENABLED=true requires MINDROOM_DOCKER_WORKER_SECURITY_POLICY=computer.` when Computer is enabled under `runtime_default`.
-Computer workers must also run as a non-root user.
-`MINDROOM_DOCKER_WORKER_USER=root` or UID 0, including a runtime that itself runs as root and passes its UID to workers, fails configuration, and a worker that starts as root refuses requests.
-An empty `MINDROOM_DOCKER_WORKER_USER` uses the image's default user.
+Dedicated workers must run as a non-root user under either policy.
+`MINDROOM_DOCKER_WORKER_USER=root` or UID 0, including an inherited UID 0 from the primary, fails configuration.
+An empty `MINDROOM_DOCKER_WORKER_USER` uses the image's default user; the dedicated runner refuses to start if that user is root.
 
 With gVisor as the worker runtime (`MINDROOM_DOCKER_WORKER_RUNTIME=runsc`), Computer needs gVisor 20261005 or later, because gVisor 20260406 crashes Chromium's page loads.
 By default, gVisor does not apply the `computer` seccomp profile inside its sandbox.
@@ -11760,13 +11893,15 @@ Leases are never saved or renewed automatically, so a restarted bridge is observ
 
 ### Full Control
 
-**Full control of this Mac** in the macOS app gives the paired agent control of every app and the `primary-screen` target with no expiry, until a person turns it off.
-It is a preference of the macOS app and is never saved in the bridge's setup: each time access starts for that pairing, the app grants the running bridge control until revoked over the whole computer, and at launch the app starts access by itself.
+**Full control of this Mac** in the macOS app gives the primary controller's allowed agents control of every app and the `primary-screen` target with no expiry, until a person turns it off.
+Consent is stored in macOS Keychain, bound to the signed and provisioned MindRoom release, not in an app preference or the bridge's setup.
+Unsigned builds and builds without the Keychain entitlement cannot enable Full Control.
+Each time access starts for that pairing, the app grants the running bridge control until revoked over the whole computer, and at launch the app starts access by itself.
 While that grant is live, `list_apps` returns the saved apps, every running app with a Dock icon, and `primary-screen`; any bundle ID except MindRoom's own and protected macOS security apps can be inspected, launched, and controlled, and `status` reports `control_scope` as `computer`.
 A list too long for one reply keeps `primary-screen` and the apps that fit, and sets `apps_truncated`; the bundle ID of any installed app is valid as `app` even when the list omits it.
 When the grant ends, the bridge is observe-only for the saved apps again, and an action that was still running returns its receipt without a new observation of an app that is no longer saved.
-**Revoke** in the macOS app or its menu ends it at once and turns the preference off, **Stop Access** ends it until access starts again, and turning the switch off does both.
-Connecting the computer to a different agent, requester, or controller, or removing `primary-screen` from the saved apps, turns the preference off.
+**Revoke** in the macOS app or its menu ends it at once and clears consent, **Stop Access** ends it until access starts again, and turning the switch off does both.
+Changing which controller is primary, changing any paired controller or its allowed agents or requesters, or removing `primary-screen` from the saved apps clears consent.
 Full control does not enable folders, shell commands, or the browser extension, and `mindroom desktop run` does not offer it.
 Only a person at the computer can turn it on; no chat message, agent, or cloud setting can.
 
@@ -11807,6 +11942,7 @@ The extension connects automatically over local per-user Native Messaging and re
 Open the **MindRoom Browser Control** toolbar popup to check connection status, pause or resume automation, attach or detach tabs, or click **Use This Browser** to switch the active browser when more than one Chromium browser is connected.
 
 See [`browser`](https://docs.mindroom.chat/tools/web-scraping-and-browser/#browser) for the desktop target's configuration and supported actions.
+Localhost and loopback destinations (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) are blocked by default on the desktop browser target. To allow local development servers without enabling `allow_private_networks` for LAN addresses, turn on **Allow localhost & loopback** in **Settings -> This Mac -> Browser Control** or set `browser.allow_loopback: true` in the desktop native config (default `false`) and restart the desktop bridge.
 For app-level control of the browser window, or for Safari and other browsers, allowlist the browser as an application.
 
 ## Security Model
@@ -12033,9 +12169,8 @@ There is no live screen stream, multi-monitor selector, or unattended service in
 
 Use these tools to inspect and edit files, run shell commands or Python, manage Docker resources, do exact arithmetic, and generate files and charts.
 
-<video controls playsinline preload="metadata" aria-label="An agent writes and runs an analysis script in its own workspace and posts the plot" style="width: 100%" poster="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-light="https://github.com/user-attachments/assets/524efcc4-9b4c-4ee1-85c3-bca8dc13e1f8" data-poster-dark="https://github.com/user-attachments/assets/e62497d7-3133-4abe-afc2-ec3db2889552">
-  <source src="https://github.com/user-attachments/assets/36d029f7-b67d-46c7-ae38-f76517dcd354" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/1e73d587-9a0e-44c3-a66d-8b6631cdbf61" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="An agent writes a script, the run is approved, and the Matplotlib figure lands in the thread" style="width: 100%" poster="https://github.com/user-attachments/assets/f4172263-80bd-48fa-a3ad-a13f31e6c78c">
+  <source src="https://github.com/user-attachments/assets/f7af909c-de8b-4569-972c-7e3de7c7dc48" type="video/mp4">
 </video>
 
 ## Tools On This Page
@@ -12607,10 +12742,13 @@ calculate("is_prime", 97)
 ## [`code_mode`]
 
 Add `code_mode` to an agent's `tools` to call its other authorized tools from one Python snippet. No `shell` toolkit is needed.
-Each `code_mode(code, timeout=None)` call runs in a fresh Monty worker with no direct filesystem, network, environment, or subprocess access.
-Discover callable tools with `list_tools()`, `search_tools(query)`, or `describe_tool(toolkit, function)`.
+Each `code_mode(code, reset_state=False)` call runs in a Monty sandbox with no direct filesystem, network, environment, or subprocess access.
+Discover callable tools with `list_tools(limit=100, offset=0, toolkit=None)` or `search_tools(query="", toolkit=None, limit=100)`.
+`describe_tool(toolkit)` returns a list of descriptors for that toolkit's callable tools; use `describe_tool(toolkit, function)` or `describe_tool("toolkit.function")` for a single descriptor.
+Each descriptor shows compact `parameters` and includes `output_schema` and `returns` when declared, omitting empty or unconstrained object output schemas.
 Approval-gated tools, jobs, run controls, delegation, and recursive Code Mode calls are not available inside the script.
 The guest catalog excludes shell and filesystem tools, sandbox execution tools (but not inspection tools), and tools that wait for human input.
+Tools may return structured dicts or lists, or JSON strings you can parse with `json.loads(...)` when needed.
 
 ```python
 import json
@@ -12620,11 +12758,18 @@ second = json.loads(tool("calculator.calculate", action="add", a=first["result"]
 second["result"]  # 43
 ```
 
-`batch([(toolkit, function, kwargs), ...], max_concurrent=8)` runs independent calls concurrently and returns one result or error per item, in input order.
+Concurrent `code_mode` calls within a turn run one at a time.
+Use `batch([(toolkit, function, kwargs), ...], max_concurrent=8)` to run independent tool calls concurrently and get one result or error per item, in input order.
 A failed `tool()` call raises `RuntimeError` in the script. The tool returns bounded printed output, the final expression's value if not `None`, and a call summary.
 Intermediate results and derived tool arguments stay out of the model context, reply recovery records, and `tool_calls.jsonl` unless the script prints them, returns them, or raises an uncaught exception containing them. Individual tools may still write to their own application logs.
-The timeout defaults to 30 seconds and can be raised to 120. After the deadline, no more guest calls start; cleanup waits for any synchronous host tool already running to finish safely.
+The sandbox has a 30-second Python compute limit. Time spent waiting for guest tool calls does not count; any timeout set by the called tool still applies.
 Each script has a maximum of 64 tool calls, subject to the remaining turn budget.
+Variables, functions, imports, and a pre-initialized `state` dict persist across `code_mode` calls within the turn, up to a 2 MiB in-memory namespace snapshot.
+The namespace resets when the turn finishes or pauses for approval and is never written to disk or storage.
+Pass `reset_state=True` to start a call with a fresh namespace and an empty `state` dict.
+If a cell fails or its snapshot cannot be saved, the previous namespace is retained even with `reset_state=True`, and completed tool calls are not undone.
+If a cell completes but its snapshot exceeds 2 MiB, it still returns its output normally with a note that the previous namespace was retained.
+Media returned by successful inner tool calls (images, audio, video, and files) is attached natively to the `code_mode` result in deterministic call order, deduplicated and capped at 8 items (10 MiB per item, 20 MiB total, retaining the newest items).
 
 ## [`python_sandbox`]
 
@@ -13596,6 +13741,7 @@ Private, loopback, link-local, multicast, reserved, and cloud-metadata targets a
 Unless a worker egress proxy is set, DNS answers that change after a URL is checked cannot redirect the connection to an internal service.
 Only the `browser` tool can opt into private networks, with [`allow_private_networks`](#browser-configuration).
 In Computer mode, the `browser` tool also opens worker-local loopback previews such as `http://localhost:5173` without that option; see [Preview a local web app](https://docs.mindroom.chat/tools/worker-computer/#preview-a-local-web-app).
+On a paired desktop bridge with stable targeting, local loopback destinations (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) are governed locally by `browser.allow_loopback` in the desktop native config (default `false`, separate from `allow_private_networks` so LAN and private ranges stay blocked); changing it requires restarting the desktop bridge.
 
 ### Egress Proxy for Browsers
 
@@ -13910,11 +14056,14 @@ Call `browser_read(action="help")` or `browser_read(action="actions")` to list t
 | `browser_read` | `status`, `profiles`, `tabs`, `snapshot`, `screenshot`, `console`, `help`, `actions` | Yes | Yes |
 | `browser_control` | `start`, `stop`, `open`, `focus`, `close`, `navigate`, `pdf`, `upload`, `dialog`, `act` | Yes | Yes |
 
-On both targets, `snapshot()` returns `ai` or `aria` format with element refs that later `act()` and `screenshot()` calls can use, and `tabs()` returns stable `targetId` handles for tab-bound actions (`snapshot`, `screenshot`, `console`, `focus`, `close`, `navigate`, `pdf`, `upload`, `dialog`, `act`).
-`act()` takes `request.kind` set to `click`, `type`, `press`, `hover`, `drag`, `select`, `fill`, `resize`, `wait`, `evaluate`, `batch`, or `close`.
-`batch` runs up to 10 pre-validated steps (`click`, `fill`, `type`, `press`, `select`, `wait`, `hover`) in one tool call and stops on the first error with partial progress and a fresh snapshot.
-Pass `observation="snapshot"` on `act` or `navigate` (or inside `request` for `act`) to settle the page and receive `snapshot`, `refCount`, `url`, and `title` in the same tool response.
+On both targets, `snapshot()` returns `ai` or `aria` format with a full element ref list by default (pass `diff=True` for a compact incremental diff against the previous snapshot) that later `act()` and `screenshot()` calls can use, and `tabs()` returns stable `targetId` handles for tab-bound actions (`snapshot`, `screenshot`, `console`, `focus`, `close`, `navigate`, `pdf`, `upload`, `dialog`, `act`).
+`act()` takes `request.kind` set to `click`, `type`, `press`, `hover`, `drag`, `select`, `fill`, `scroll`, `resize`, `wait`, `evaluate`, `batch`, or `close`.
+`scroll` accepts `direction` (`up`, `down`, `left`, or `right`), optional `pages` (default `1`, up to `10`), and an optional container `ref` (scrolling the nearest scrollable ancestor when needed).
+`batch` runs up to 10 pre-validated steps (`click`, `fill`, `type`, `press`, `select`, `scroll`, `wait`, `hover`) in one tool call and stops on the first error with partial progress and a fresh snapshot.
+`open`, `navigate`, and interactive `act` calls default to `observation="snapshot"`, settling the page and returning `snapshot`, `refCount`, `url`, `title`, `diff`, and `revision` in the same tool response — full snapshots on `open` and `navigate`, and compact incremental diffs on `act` (pass `observation="none"` to omit; `evaluate` and `close` default to `observation="none"`, and `evaluate` still accepts explicit `observation="snapshot"`).
+On `target="desktop"`, `open` creates new tabs in the background by default without stealing active tab or window focus; pass `focus=True` on `open` (or call `action="focus"`) to bring a tab to the foreground.
 When a ref-based `act` fails because a ref is stale, missing, or detached, MindRoom refreshes the page snapshot and attaches the current refs directly to the error so the agent can recover on the next call.
+When a JavaScript dialog (`alert`, `confirm`, `prompt`, or `beforeunload`) opens, MindRoom returns immediately with the dialog details and synthetic snapshot refs so you can answer it via `act()` (`click`, `fill`/`type`, or `press` `Enter`/`Escape`) or `browser_control(action="dialog")` (which also still pre-arms the next dialog when none is open).
 Form interactions automatically handle controlled inputs, `contenteditable` editors, visually hidden checkboxes and radios, and open `<select>` menus.
 A host-target call that has not finished after 120 seconds fails with an error and the reply continues, but work it already sent to the page, such as a running script or a pending upload, may keep going.
 After such a failure, check the tab with `tabs()`: close it with `close()` if it is marked unresponsive, and otherwise take a new `snapshot()` before acting on it again.
@@ -13924,7 +14073,7 @@ To show the worker browser to the user, see [Agent Chat UI Actions](https://docs
 
 #### Browser Safety and Efficiency
 
-Prefer `batch` and `observation="snapshot"` on `act` and `navigate` to cut round trips, and verify page mutations visibly.
+Prefer `batch` to cut round trips (`open`, `navigate`, and interactive `act` already include post-action snapshots by default; pass `observation="none"` when you do not need updated refs), and verify page mutations visibly.
 Avoid loops: do not reload the current URL or repeat unchanged snapshots, and stop on the first authoritative signal.
 Follow the 4-tier confirmation policy when driving a live browser:
 
@@ -13982,6 +14131,8 @@ Chromium is taken from `BROWSER_EXECUTABLE_PATH`, `chromium`, or `google-chrome-
 | `device_id` | `text` | `null` | Required for the desktop target: device ID printed by `mindroom desktop login`. |
 | `device_ed25519` | `text` | `null` | Required for the desktop target: Ed25519 fingerprint of that device. |
 | `timeout_seconds` | `number` | `90` | Desktop-target timeout, from 1 to 120 seconds. |
+
+For loopback-only access on a paired desktop bridge (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) without enabling `allow_private_networks`, set `browser.allow_loopback: true` in the desktop native config (default `false`; requires restarting the desktop bridge) or toggle **Allow localhost & loopback** in **Settings -> This Mac -> Browser Control**.
 
 ```yaml
 agents:
@@ -15389,18 +15540,23 @@ Most tools enable or disable individual functions with `enable_<function>` flags
 
 ## [`gmail`]
 
-`gmail` reads, searches, drafts, sends, replies to, stars, and labels mail in the connected Gmail account.
+`gmail` reads, searches, drafts, sends, replies to, stars, and labels mail in the connected Gmail account, and manages its filters.
 Connect the account through the `google_gmail` OAuth provider; when no usable connection exists, the tool replies with a link to connect.
 To use a Google Workspace service account instead, set `GOOGLE_SERVICE_ACCOUNT_FILE` to the key file path and `GOOGLE_DELEGATED_USER` to the mailbox to impersonate through domain-wide delegation.
 `gmail` always runs in the primary MindRoom runtime, even for agents whose other tools run in a worker, so workers never receive Google credentials.
 
 Its functions are grouped by risk boundary:
 
-- `gmail_read(action, ...)`: `latest`, `from_user`, `unread`, `starred`, `by_context`, `by_date`, `by_thread`, `search_emails`, `get_message`, `get_thread`, `search_threads`, `get_draft`, `list_drafts`, and `list_custom_labels`.
+- `gmail_read(action, ...)`: `latest`, `from_user`, `unread`, `starred`, `by_context`, `by_date`, `by_thread`, `search_emails`, `get_message`, `get_thread`, `search_threads`, `get_draft`, `list_drafts`, `list_custom_labels`, and `list_filters`.
 - `gmail_draft(action, ...)`: `create` and `update` drafts without sending.
 - `gmail_send(action, ...)`: `send` and `reply` to external recipients immediately.
 - `gmail_send_to_self(subject, body)`: always sends to the connected account's own address, so an approval rule can allow it while still requiring approval for `gmail_send`; see [Tool Approval](https://docs.mindroom.chat/tool-approval/).
 - `gmail_manage(action, ...)`: `mark_read`, `mark_unread`, `star`, `unstar`, `apply_label`, `remove_label`, and `delete_custom_label`.
+- `gmail_filters(action, ...)`: `create` and `delete` filters, which act on all future incoming mail, so each call asks for confirmation even when the approval rules would allow it, unless the requester has an active [`!auto_approve`](https://docs.mindroom.chat/tool-approval/#auto-approve-everything) window.
+  A filter matches sender, recipient, subject, a Gmail search query, or attachments, and can add a label (creating it if needed), skip the inbox, mark as read, star, or set importance; it cannot forward.
+  Initial Gmail sign-in and **Connect all** where Gmail is grouped request `gmail.modify` for Gmail, which covers mail and `list_filters`.
+  Filter changes need the optional `gmail.settings.basic` scope; open the upgrade link from `gmail_filters` to grant it, then retry.
+  A [service account](https://docs.mindroom.chat/deployment/google-services-oauth/#service-account) does not offer `gmail_filters`.
 
 Archiving, trashing, and sending existing drafts are not available.
 
@@ -15777,7 +15933,9 @@ todo(action="apply_template", template_name="mindroom-dev", params={"ISSUE_REF":
 ```
 
 - `action="plan"` creates one item per non-empty line, with optional `[low]`, `[medium]`, `[high]`, or `[critical]` prefixes.
-- Each item has a priority, a dependency list, a status of `open`, `done`, or `cancelled`, and an optional assigned agent.
+- Each item has a priority, a dependency list, a status of `open`, `waiting`, `done`, or `cancelled`, and an optional assigned agent.
+- Use `status="waiting"` on `add` or `update` for work blocked on a person or other external input; it appears under **Waiting** and is never auto-poked.
+- Set a waiting item back to `open` when it is ready for the assignee to resume.
 - An open item stays blocked until each of its dependencies is `done` or `cancelled`, so cancelling a prerequisite also unblocks the items that depend on it.
 - `action="plan"`, `action="add"` without an assignee, and template items without an assignee assign the work to the calling agent, so that agent is [auto-poked](#auto-poke) about it.
 - `action="update"` changes the title, priority, status, dependencies, or assignee, and `todo(action="list", show_all=True)` includes finished items.
@@ -15822,9 +15980,10 @@ Workspace templates have these limits:
 ### Auto-Poke
 
 MindRoom wakes an idle agent that has open, unblocked work assigned to it, with no plugin or configuration needed.
-An agent is poked once its actionable work in a thread has been quiet for the quiet period, and each scan pokes a given agent at most once.
-A pending scheduled task for the same thread suppresses the poke.
-Changed work is poked again after a cooldown, and unchanged work gets at most three more pokes, one hour apart.
+An agent is poked once both its actionable work and messages from humans it may reply to in the thread have been quiet for the quiet period, and each scan pokes a given agent at most once.
+A pending scheduled task, active snooze, or resolved tag for the same thread suppresses the poke, even if the thread is pinned.
+After delivery, another poke requires a change to the assignee's actionable work or a new message from a human it may reply to, followed by the quiet period and cooldown.
+Time alone and changes to unrelated todos do not trigger repeat pokes.
 The poke mentions only the assigned agent and quotes todo titles as plain text.
 
 Work whose requester is a human is poked on that human's behalf, so the agent applies its normal reply access and tool authorization to that human.
@@ -16612,8 +16771,9 @@ A Slack watch delivers only while all of these hold, so someone else never reads
 | `room members could not be checked` | Try again when the homeserver answers. |
 
 Security: Slack text comes from other people, so during a turn started by a Slack trigger (`event_source:slack`), `slack_send` and `slack_manage` refuse with `Ask me in a new message to post to Slack`, and `triggers_write` actions (`subscribe_event`, `update`, `set_enabled`, `delete`, etc.) refuse with `Ask me in a new message to change your triggers.`.
-A new message from the owner in the same thread can post or change triggers normally.
-Work that turn schedules or delegates still runs as the owner, so add the [approval](#approval) rules below to keep Slack writes behind a person's approval.
+The turn also cannot change or run scheduled tasks with `scheduler` or mint callbacks with `callback_manager`.
+Delegated children and automatic follow-ups to background jobs keep these restrictions; a new message from the owner in the same thread can use these tools normally.
+Use the [approval](#approval) rules below if Slack writes should also require approval outside watch turns.
 
 ## MCP
 
@@ -17282,7 +17442,6 @@ These built-in tools let an agent hand tasks to other agents, publish reports th
 ## Tools On This Page
 
 - [`delegate`](#delegate) - Run a configured agent as a fresh subagent and wait for its answer.
-- [`dynamic_workflow`](#dynamic_workflow) - Deprecated alias for [`workflow`](https://docs.mindroom.chat/tools/workflows/#moving-from-dynamic-workflows).
 - [`report_publishing`](#report_publishing) - Publish workflow reports or workspace static sites through revocable public links.
 - [`config_manager`](#config_manager) - Inspect and patch the full configuration, and create, update, or validate agents and teams.
 - [`self_config`](#self_config) - Let an agent read and update only its own configuration.
@@ -17299,6 +17458,10 @@ Related tools documented elsewhere:
 - [`matrix_message`](https://docs.mindroom.chat/tools/matrix-message/#agent-conversations) - Start and continue visible Matrix conversations with other agents; messages return immediately instead of waiting for an answer.
 
 ## [`delegate`]
+
+<video controls playsinline preload="metadata" aria-label="One agent hands two checks to two other agents, they run in parallel with live usage, and one brief comes back" style="width: 100%" poster="https://github.com/user-attachments/assets/661c0954-4dad-469f-a74b-0f1f05c30bfc">
+  <source src="https://github.com/user-attachments/assets/c7205856-98ff-4b11-a8ff-7dee91b04dc1" type="video/mp4">
+</video>
 
 `delegate` gives an agent `run_subagent` and `continue_subagent`, which run another configured agent in a fresh session and return its answer inside the same tool call.
 Use it when the caller needs a specialist's result before continuing; use [`matrix_message`](https://docs.mindroom.chat/tools/matrix-message/#agent-conversations) for a conversation that should be visible in Matrix.
@@ -17639,6 +17802,7 @@ Enabling background jobs reserves the function name `job`; custom and plugin too
 | `collect` | Return and acknowledge every ended job of the conversation that the caller may see. |
 
 Omit `wait_timeout` to wait until completion instead of polling: MindRoom automatically wakes the caller on a newer user message or blocker.
+`job(action="wait")` and the default job handle withhold output and mark `"access": "pending"` while MindRoom is still verifying access.
 
 Each summary contains at most 500 characters; `summary_truncated` reports whether text was clipped, while `wait` retrieves the complete stored result.
 A running job's `progress` is the last 2,000 characters a tool reported, such as the last lines of a shell command's output or what a subagent is saying and which tools it calls, each as a line such as `Calling run_shell_command (started 14:03:27 UTC)`, so you can tell how long a call has been running.
@@ -17690,10 +17854,7 @@ The configured large-output policy can save long text to a file before that limi
 
 ## [`dynamic_workflow`]
 
-`dynamic_workflow` is a deprecated alias for [`workflow`](https://docs.mindroom.chat/tools/workflows/#moving-from-dynamic-workflows).
-The old Dynamic Workflows YAML engine has been removed; existing configs that still list `dynamic_workflow` automatically load `workflow` and log a one-line deprecation warning.
-Any legacy `allowed_tools` setting under `dynamic_workflow` is ignored because a `workflow` run inherits its caller's tools.
-Rename `dynamic_workflow` to `workflow` in `config.yaml` and write Python workflows under `workflows/<name>.py`.
+`dynamic_workflow` was removed, and configs that still list it fail to load with [migration guidance](https://docs.mindroom.chat/tools/workflows/#moving-from-dynamic-workflows).
 
 ## [`report_publishing`]
 
@@ -18624,11 +18785,318 @@ Schedules belong to their room, while external triggers, background scripts, pri
 Attachments are scoped to their room and thread, so an authorized response may read attachments other participants uploaded in that conversation.
 None of these ownership rules grants responder access.
 
+# AI Policy & Trust Zones
+
+Use AI policy to decide which configured AI destinations MindRoom can call for replies, memory, speech, and other AI tasks.
+Use an agent trust zone to make that agent more restrictive than the rest of the instance.
+
+**No destination is trusted by default.** Every destination starts with `tags: []`, including local endpoints; MindRoom never infers trust from the provider or hostname.
+An untagged destination still works wherever there is no allowlist.
+Tags are operator assertions about the configured destination, checked when MindRoom uses it; they are not a network firewall or a data-isolation boundary.
+
+## Common Setups
+
+### One local-only private agent
+
+Give the private agent a local model and `allow_ai_tags: [local]`, while the general agent uses a cloud model without an agent-level restriction.
+This example uses Ollama for chat and semantic memory search, a local OpenAI-compatible service for speech-to-text, and a separate local service for spoken replies.
+The local `default` model also keeps the default thread-summary model available to the private agent.
+
+```yaml
+models:
+  default:
+    provider: ollama
+    id: qwen3.8:27b
+    host: http://localhost:11434
+    tags: [local]
+  cloud:
+    provider: openai
+    id: gpt-6.2-astra
+
+agents:
+  general:
+    display_name: General
+    model: cloud
+    rooms: [lobby]
+  private:
+    display_name: Private
+    model: default
+    rooms: [journal]
+    private:
+      per: user_agent
+    allow_ai_tags: [local]
+    tools:
+      - matrix_voice_message:
+          model: kokoro
+          base_url: http://localhost:8880/v1
+
+memory:
+  backend: file
+  search:
+    mode: semantic
+  embedder:
+    provider: ollama
+    config:
+      model: nomic-embed-text
+      host: http://localhost:11434
+    tags: [local]
+
+reranker:
+  provider: openai_decisions
+
+voice:
+  enabled: true
+  stt:
+    provider: openai_compatible
+    model: whisper-1
+    host: http://localhost:8080/v1
+    tags: [local]
+  intelligence:
+    model: cloud
+
+ai_policy:
+  default: any
+  tool_tags:
+    matrix_voice_message: [local]
+```
+
+`tool_tags` lets the private agent use the configured [local TTS toolkit](https://docs.mindroom.chat/tools/matrix-and-attachments/#matrix_voice_message) without imposing a tag allowlist on general agents.
+The untagged cloud `reranker` is skipped for the private agent, and voice messages in its room use the raw transcript instead of cloud cleanup.
+General agents can still use cloud reranking and, in rooms where the sender has no restricted responder, cloud transcript cleanup.
+
+If you configure a cloud `judgments.default` and use `participation` or `mid_turn`, define a local `provider: llm` judgment pointing to `models.default` and select its alias under `agents.private.participation.judgment` and `agents.private.mid_turn.judgment` for the features you use.
+Use a private Matrix room and [responder access rules](https://docs.mindroom.chat/authorization/#responder-access) to control who can see the messages or use the agent; the zone does not set room permissions.
+
+### Instance-wide local-only AI
+
+Use a global `[local]` allowlist and deny every AI-service toolkit.
+Run Ollama with both models below; tag any other AI destination only after checking that it stays local.
+
+```yaml
+models:
+  default:
+    provider: ollama
+    id: qwen3.8:27b
+    host: http://localhost:11434
+    tags: [local]
+
+agents:
+  assistant:
+    display_name: Assistant
+    rooms: [lobby]
+
+memory:
+  backend: file
+  search:
+    mode: semantic
+  embedder:
+    provider: ollama
+    config:
+      model: nomic-embed-text
+      host: http://localhost:11434
+    tags: [local]
+
+ai_policy:
+  default: [local]
+  purposes:
+    ai_tool: []
+```
+
+File memory needs no separate Mem0 extraction model.
+If you use Mem0 instead, configure and tag its local `memory.llm` explicitly; the implicit model is untagged and will be blocked.
+
+### Zero-data-retention cloud and local AI
+
+Allow local models and cloud destinations approved for zero data retention (ZDR), but keep embeddings local.
+Confirm the retention terms for the actual endpoint, account, and features before applying `zdr`; the label does not change a provider's behavior.
+
+```yaml
+models:
+  default:
+    provider: ollama
+    id: qwen3.8:27b
+    host: http://localhost:11434
+    tags: [local]
+  approved_cloud:
+    provider: openai
+    id: gpt-6.2-astra
+    extra_kwargs:
+      base_url: https://ai-gateway.example.com/v1
+    tags: [zdr]
+
+agents:
+  research:
+    display_name: Research
+    model: approved_cloud
+    rooms: [research]
+    tools: [gemini]
+
+memory:
+  backend: file
+  search:
+    mode: semantic
+  embedder:
+    provider: ollama
+    config:
+      model: nomic-embed-text
+      host: http://localhost:11434
+    tags: [local]
+
+ai_policy:
+  default: [local, zdr]
+  purposes:
+    embedding: [local]
+  tool_tags:
+    gemini: [zdr]
+```
+
+Replace the example gateway with your approved endpoint.
+Keep the `gemini` tool and its tag only if the toolkit's actual service and account are also approved; approving a chat model does not approve a toolkit.
+To keep one agent local in this setup, give it a local model and `allow_ai_tags: [local]`.
+
+### Emergency kill switch
+
+Replace the `ai_policy` block with this, leaving no `purposes` overrides:
+
+```yaml
+ai_policy: {default: []}
+```
+
+Blocked destinations do not prevent an otherwise valid configuration from reloading.
+Once the reload takes effect, the new policy refuses every governed AI request checked against it, including requests to local services.
+Work that already passed its policy check may finish, and traffic outside the policy's scope is unaffected.
+
+## Tagging Destinations
+
+Tags are lowercase slugs matching `^[a-z0-9][a-z0-9._-]{0,63}$` (1–64 characters after trimming whitespace).
+Duplicates are rejected, and `"any"` is reserved for allowlists, not a tag.
+
+| Destination tags | Purpose | Applies to |
+| --- | --- | --- |
+| `models.<name>.tags` | Depends on use | Any configured model alias, including reply models, LLM judgments, and `voice.intelligence.model` |
+| `memory.embedder.tags` | `embedding` | Embeddings for Mem0, semantic file memory, and semantic knowledge bases |
+| `memory.llm.tags` | `memory` | Mem0 extraction model; when `memory.llm` is omitted, the implicit Ollama `gemma4` has `tags: []` |
+| `judgments.<name>.tags` | `judgment` | `typesafe` and `openai_decisions`; `provider: llm` uses the referenced model's tags instead |
+| `reranker.tags` | `rerank` | Memory and knowledge reranker, including judgment-based rerankers |
+| `voice.stt.tags` | `speech` | Voice-message STT, composer dictation, and call transcription via `voice.stt` |
+| `calls.profiles.<name>.tags` | `speech` | `realtime` and `live` call transport |
+| `calls.profiles.<name>.stt.tags`, `calls.profiles.<name>.tts.tags` | `speech` | The two services of a `cascaded` call profile; both must be allowed |
+| `ai_policy.tool_tags.<toolkit>` | `ai_tool` | Declared AI-service toolkits, by toolkit name |
+
+A `model@level` [reasoning variant](https://docs.mindroom.chat/configuration/models/#reasoning-levels) inherits its base model's tags.
+If the primary model is allowed, its `fallbacks` chain skips disallowed models; a policy denial on the primary does not trigger the chain.
+
+These 20 built-in toolkits are governed by `ai_tool`:
+
+- `openai`, `gemini`, `groq`, `cartesia`, `eleven_labs`, `fal`, `replicate`, `modelslabs`, `lumalabs`, `claude_agent`, `mem0`, `zep`
+- `matrix_voice_message`, `agentql`, `scrapegraph`, `tavily`, `linkup`, `exa`, `jina`, `firecrawl`
+
+[Plugins](https://docs.mindroom.chat/plugins/#decorator-fields) can declare `ai_service_tool=True` to opt a toolkit into the same policy.
+Avatar generation also uses `ai_tool`, with tags from `ai_policy.tool_tags.avatar_generation`.
+Tool tags apply by toolkit name across agents, not by action or URL, so check every endpoint the toolkit can use before labeling it.
+
+## Instance Policy (`ai_policy`)
+
+Omit `ai_policy` to leave the instance-wide policy off.
+A destination passes a concrete allowlist if it carries at least one allowed tag.
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `default` | `"any"` or list of tags | required | `"any"` is unrestricted, `[]` denies all, and `[tag, ...]` allows matching destinations |
+| `purposes` | map of purpose to `"any"` or list of tags | `{}` | An entry **replaces** `default` for that purpose; it does not extend it |
+| `tool_tags` | map of toolkit name to list of tags | `{}` | Labels toolkits; does not enable them or set a separate allowlist |
+
+`default: any` requires at least one `purposes` or `tool_tags` entry.
+The same destination can be allowed for one purpose and blocked for another.
+
+| Purpose | What it covers | If blocked |
+| --- | --- | --- |
+| `chat` | Replies, including automatic and manual history compaction | A blocked reply model refuses the turn; a blocked compaction destination is not used |
+| `routing` | Router model and ad hoc team-mode selection without a separate judgment backend | No suggestion from the router model; team-mode selection keeps its provisional mode |
+| `judgment` | Decisions such as responder selection, participation, coalescing, contact checks, and trigger triage | The judge returns no decision; the feature follows its [own fallback](https://docs.mindroom.chat/configuration/judgments/#where-judgments-are-used) |
+| `summary` | Thread summaries, room topics, and call notes | The blocked model does not generate a title, topic, or notes |
+| `memory` | Extraction, file-memory auto-flush, knowledge graph and chunk context, and skill review | The model-backed work is skipped or fails without using the destination |
+| `embedding` | Embedding text for memory and knowledge search and indexing | Operations requiring embeddings cannot use them; semantic file-memory search falls back to keywords |
+| `rerank` | Reranking memory and knowledge candidates | Results keep their order without reranking |
+| `speech` | STT, transcript cleanup, and call speech transport | STT refuses transcription, cleanup keeps the raw transcript, and blocked call profiles are unavailable |
+| `ai_tool` | Declared AI-service toolkits and avatar generation | Blocked toolkits are not offered and attempts to invoke them are refused; avatar generation is blocked |
+
+## Agent Trust Zones (`allow_ai_tags`)
+
+Set `agents.<name>.allow_ai_tags` to a list of tags to restrict calls on behalf of that agent, even when the global `ai_policy` is omitted.
+Omit it, set it to `null`, or use `"any"` to inherit; `[]` denies all governed AI calls in that zone.
+
+A destination must have a tag in the **intersection** of the instance allowlist for that purpose, the agent's zone, and any active outer restriction.
+An unrestricted rule adds no constraint; no nested scope can widen the result.
+For example, a `[local]` agent under `purposes.embedding: [zdr]` cannot use an embedder even if it carries both tags, because the allowlists have no tag in common.
+
+- **Teams:** Configured and ad hoc teams use the intersection of all participating members' zones, including for coordinator calls, team-mode selection, and summaries.
+- **Delegation and subagents:** The child runs under both the caller's and the child's zones.
+- **Personal agents:** Set the zone on the authored agent or the operator-authored `personal_agents.<template>.agent`.
+  It cannot be set through `self_config`, `personal_agents.<template>.users` overrides, or edits to a generated agent.
+- **Inbound Matrix voice messages:** Before choosing a responder, MindRoom applies the instance policy and the intersection of the zones of all agents and teams available to the sender in the room.
+  If `voice.stt` is blocked while voice is enabled, MindRoom does not download or process the audio and posts a Matrix notice where it can reply.
+  If only `voice.intelligence.model` is blocked, MindRoom uses the raw transcript without model cleanup.
+
+New, resumed, and detached work uses the live policy when it executes.
+Changes to `ai_policy` or destination tags restart bots in active Matrix calls.
+
+**Global policy only:** AI responder selection (both `router.model` with any applicable overrides and router judgments), call speech transport, composer dictation, call transcripts and their notes, room topics, and shared background knowledge-base refreshes do not use an agent trust zone.
+In a `realtime` or `live` call, the speech-to-speech model receives the agent's prompt and follows the instance-wide `speech` policy, not the agent's zone.
+Within calls, the agent's zone still applies to tool calls and MindRoom responder turns, including `cascaded` replies and `live` delegated turns.
+
+## Auditing Offline (`mindroom config ai-policy`)
+
+Run [`mindroom config ai-policy`](https://docs.mindroom.chat/cli/#config-ai-policy) to see the destinations MindRoom can identify from the config, even before enabling instance policy.
+The audit makes no network calls and reads no credentials; it does not resolve live provider settings or load plugins.
+It shows authored URLs as `scheme://host[:port]`, without credentials, paths, query strings, or fragments.
+
+For Ollama embeddings, the audit shows `memory.embedder.config.host`, but a saved Ollama host or `OLLAMA_HOST` can take precedence at runtime.
+Verify that any such override points to a local service, or clear it, before tagging the embedder `local`.
+
+| Verdict | Meaning |
+| --- | --- |
+| `ALLOW` | The destination passes the applicable allowlist; this does not test service availability |
+| `BLOCK` | An active primary destination is denied |
+| `EXCLUDED` | A fallback is disallowed and excluded |
+| `UNREACHED` | The fallback cannot be reached because the primary is blocked |
+
+The audit warns about allowed tags that match no configured destination and, when policy is active, destination tags that no allowlist references.
+Check these warnings for misspellings when rollout results differ from what you expected.
+The **Ungoverned egress** section is informational: it lists known network and code tools, enabled MCP servers, and enabled plugins the audit cannot resolve.
+
+| Flag | Effect |
+| --- | --- |
+| `--path`, `-p` | Use a specific config file instead of auto-detection |
+| `--strict` | Exit `1` if the offline inventory contains any `BLOCK` row; excluded fallbacks and ungoverned egress do not fail this check |
+| `--blocked-only` | Show only `BLOCK` and `EXCLUDED` destination rows |
+| `--json` | Print the report as JSON |
+| `--control-state-path` | Read persisted reactive trigger judgments from this control-state directory; relative paths resolve from the config directory |
+
+The audit checks `reranker` and `voice.intelligence.model` against the instance policy only, not each agent's zone.
+A mixed setup can pass `--strict` even if MindRoom skips cloud reranking for a restricted agent or uses the raw transcript for inbound voice in its room.
+
+When policy is active, startup, hot reload, and `mindroom config validate` report non-blocking findings for blocked destinations and unused tags.
+For runtime denials, look for the structured log event `ai_policy_blocked`, which names the site, purpose, destination, its tags, the allowed tags, the consequence, and any restricting scope.
+
+## Scope & Boundaries
+
+| Control | What it governs |
+| --- | --- |
+| `ai_policy` and `allow_ai_tags` | Which tagged destinations MindRoom may use at its AI call sites; does not intercept arbitrary requests from shells, browsers, MCP servers, or unmarked plugins |
+| [Agent Keys (`egress_broker`)](https://docs.mindroom.chat/deployment/egress-broker/) | Which matching worker requests get a credential injected, without giving the worker the secret; not a general traffic allowlist |
+| [Approved Egress](https://docs.mindroom.chat/deployment/approved-egress/) and OS firewalls | Where network traffic can go; Approved Egress controls dedicated Kubernetes worker HTTP traffic through a hostname allowlist and approved grants |
+
+Trust zones govern execution, not data isolation or taint tracking.
+Saved Matrix history, memory files, job results, and workflow reports are not labeled or filtered by zone.
+Another authorized agent that reads them uses its own live zone, not the zone of the agent that wrote them.
+A separate Matrix room with its own access controls limits who can see the room and its messages, but an agent's memory is not partitioned by room.
+For strict data isolation, use separate MindRoom instances or keep agents, teams, and memory stores separate on each side of the boundary.
+
 # Tool Approval
 
-<video controls playsinline preload="metadata" aria-label="An agent pauses for approval before it books a meeting" style="width: 100%" poster="https://github.com/user-attachments/assets/72632152-a056-40de-961e-2435119812d6" data-poster-light="https://github.com/user-attachments/assets/72632152-a056-40de-961e-2435119812d6" data-poster-dark="https://github.com/user-attachments/assets/44197f0e-da33-4076-b859-ac4e2ca39513">
-  <source src="https://github.com/user-attachments/assets/502962b4-4dc6-4819-ae5a-eef572a41422" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/cd2e754b-dbb7-4af7-a050-c29514ab712e" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="A shell command waits for approval with its full arguments, then runs once" style="width: 100%" poster="https://github.com/user-attachments/assets/8ef91e00-ae48-4f84-a81e-2c0da32244f7">
+  <source src="https://github.com/user-attachments/assets/aa309851-09c7-4953-9285-94589b2dbe4c" type="video/mp4">
 </video>
 
 Use the top-level `tool_approval` block to make chosen tool calls wait for a person to approve them in the Matrix conversation.
@@ -19001,6 +19469,10 @@ These rules apply to built-in providers and to providers that plugins register (
   Saving a confidential client may omit `client_secret` only when `client_id` is unchanged, so changing its `client_id` requires the matching new secret.
 - Client config services cannot be copied through the generic copy route.
 - Automatic discovery with `oauth_runtime_bootstrapper()` can register a client dynamically, or use a client ID metadata document for a public client as described in [OAuth Client Registration](https://docs.mindroom.chat/mcp/#oauth-client-registration), only when the provider declares a provider-specific `client_config_services` entry to store it in.
+- `optional_scopes` (mapping of scope to capability name, default `{}`) lists scopes that are skipped by default and not required to stay connected.
+  A single-provider `POST /api/oauth/{provider_id}/connect` or `GET /api/oauth/{provider_id}/authorize` with `include_optional_scopes=true` requests those scopes too; **Connect all** requests only required scopes.
+  For example, Gmail uses `gmail.modify` for mail and listing filters, and the `gmail_filters` reconnect link requests `gmail.settings.basic` to enable filter changes.
+  `/status` lists missing optional capabilities under `reconnect_to_enable`.
 - `requester_scoped_credentials=True` always stores the provider's tokens in the requester's `user` scope.
 - `pkce_code_challenge_method="S256"` enables PKCE; a custom `token_exchanger` receives `(provider, code, client_config, runtime_paths, code_verifier)` so it can send the verifier.
 - `allowed_email_domains`, `allowed_hosted_domains`, and a custom `claim_validator` restrict which accounts may connect.
@@ -19008,7 +19480,7 @@ These rules apply to built-in providers and to providers that plugins register (
 - `account_claims_reader` (callable, default `None`) takes the token data of a finished code exchange and returns verified account claims, such as `{"login": "octo"}`, for a provider whose token response names no account.
   It runs once per connection, never on refresh, and the callback waits for it, so it should answer within a few seconds; if it raises or returns `{}`, the account still connects, without a label.
   The Connections pages label the account with the claim `email`, else `login`.
-- `consent_group` (`OAuthConsentGroup(key, display_name)`, default `None`) lets services that share one OAuth app connect together from the Connections portal with one sign-in, and should be set only when the provider's refresh tokens stay valid after use and none of its scopes can make the provider refuse or block a combined sign-in.
+- `consent_group` (`OAuthConsentGroup(key, display_name)`, default `None`) lets services that share one OAuth app connect together from the Connections portal with one sign-in, and should be set only when the provider's refresh tokens stay valid after use and none of its required scopes can make the provider refuse or block a combined sign-in.
   Providers with the same `key`, which uses only letters, numbers, colon, underscore, and hyphen, form one group, and `display_name` names it on the portal's **Connect all** button.
 
 ### Troubleshooting OAuth Connections
@@ -19152,7 +19624,7 @@ Services come from each agent's tools, including deferred tools and plugin or MC
 The agent list shows at once, and each agent's counts of connected accounts and set keys fill in as they load.
 Each service's status loads independently, so one failing or unconnected service does not block the others.
 When an agent has two or more unconnected Google Workspace services, services of an additional Google workspace, or Microsoft 365 services, a **Connect all** button above its tools, such as **Connect all Google services**, connects them with one sign-in.
-Google Cloud, Microsoft Teams, Teams Meetings, and People keep their own **Connect** button, because Google can block a sign-in that asks for Google Cloud access and Microsoft refuses one that needs administrator consent.
+Google Cloud, Gmail, Microsoft Teams, Teams Meetings, and People keep their own **Connect** button, because Google can block a sign-in on MindRoom's provisioned client that asks for Google Cloud or Gmail access and Microsoft refuses one that needs administrator consent.
 Services whose access the user does not grant on the consent screen stay unconnected, and the result page names them.
 Using an agent requires a matching `access.users` grant, administrator authority, or membership in a configured grant room; `access.current_room_members` does not apply because browser requests have no current room.
 Users listed in `agents.<name>.credential_managers` see that shared agent even without use access, but credential management alone grants no tool access.
@@ -19242,8 +19714,8 @@ That page also lists the scopes each Google tool requests and how to restrict wh
 ## Choose Providers
 
 Add only the Google tools your agents need.
-Each Google Workspace tool has its own connection, and the [Connections portal](https://docs.mindroom.chat/connections-portal/#what-the-portal-shows) can connect all of an agent's Google Workspace tools with one sign-in.
-Google Cloud tools such as `google_bigquery` use one Google Cloud connection instead; see [Providers](https://docs.mindroom.chat/deployment/google-services-oauth/#providers).
+Each Google Workspace tool has its own connection, and **Connect all** in the [Connections portal](https://docs.mindroom.chat/connections-portal/#what-the-portal-shows) connects the agent's Google Workspace tools other than Gmail with one sign-in.
+Gmail and Google Cloud each keep their own **Connect** button, and all Google Cloud tools such as `google_bigquery` share one connection; see [Providers](https://docs.mindroom.chat/deployment/google-services-oauth/#providers).
 
 ```yaml
 agents:
@@ -19310,8 +19782,9 @@ How connections are made, stored per credential scope, disconnected, and reset i
 
 ## Providers
 
-Each Google Workspace tool has its own provider, so users can approve each service separately or connect all of an agent's Google Workspace services at once from the [Connections portal](https://docs.mindroom.chat/connections-portal/#what-the-portal-shows).
-Google Cloud is the exception: one read-only provider serves every Google Cloud tool, such as `google_bigquery`, so users connect once for all of them.
+Each Google Workspace tool has its own provider, so users can approve each service separately or use **Connect all** for the services in a consent group from the [Connections portal](https://docs.mindroom.chat/connections-portal/#what-the-portal-shows).
+The built-in `google_gmail` provider uses its own sign-in outside the built-in Google consent group because the provisioned client does not have restricted Gmail scopes verified.
+Google Cloud also uses a separate sign-in: one read-only provider serves every Google Cloud tool, such as `google_bigquery`.
 
 | Tool | Provider ID | Token service | Client config service | Settings service | Google scopes |
 | --- | --- | --- | --- | --- | --- |
@@ -19320,7 +19793,7 @@ Google Cloud is the exception: one read-only provider serves every Google Cloud 
 | Google Calendar | `google_calendar` | `google_calendar_oauth` | `google_calendar_oauth_client` | `google_calendar` | `calendar.events`, `calendar.calendarlist.readonly`, `calendar.freebusy`, `calendar.settings.readonly` |
 | Google Sheets | `google_sheets` | `google_sheets_oauth` | `google_sheets_oauth_client` | `google_sheets` | `spreadsheets` |
 | Google Tasks | `google_tasks` | `google_tasks_oauth` | `google_tasks_oauth_client` | `google_tasks` | `tasks` |
-| Gmail | `google_gmail` | `google_gmail_oauth` | `google_gmail_oauth_client` | `gmail` | `gmail.modify` |
+| Gmail | `google_gmail` | `google_gmail_oauth` | `google_gmail_oauth_client` | `gmail` | `gmail.modify`, `gmail.settings.basic` (on demand) |
 | Google Cloud | `google_cloud` | `google_cloud_oauth` | `google_cloud_oauth_client` | Each tool's own name, such as `google_bigquery` | `cloud-platform.read-only` |
 
 Scope names are relative to `https://www.googleapis.com/auth/`.
@@ -19347,7 +19820,16 @@ MindRoom requests only the scopes needed for the operations it exposes to agents
 - `cloud-platform.read-only` lets Google Cloud tools such as `google_bigquery` read data and run read-only queries as the connected account.
   The account's own IAM roles still decide what it can read.
 - `gmail.modify` is the narrowest single Gmail scope that keeps mailbox search and reading, drafts and sending, replies, labels, archiving, and other organization.
+  It also allows `gmail_read(action="list_filters")`.
   It does not allow permanent deletion that bypasses the trash, and MindRoom does not request the full `mail.google.com` scope.
+- `gmail.settings.basic` lets an agent create and delete Gmail filters.
+  It also authorizes other basic mail settings, such as the vacation responder, IMAP and POP access, and display language, but the `gmail` tool changes only filters.
+  Direct Gmail API calls, including those made with Agent Keys, can use this scope to create filters that forward to an already-verified forwarding address; MindRoom's `gmail` tool never sets forwarding on filters.
+  Adding forwarding addresses, setting account-wide automatic forwarding, and managing delegates require `gmail.settings.sharing`.
+  Default Gmail sign-in and **Connect all** for a custom Workspace that includes Gmail request only `gmail.modify` for Gmail access.
+  For filter changes, open the upgrade link returned by `gmail_filters` to request `gmail.settings.basic` (`include_optional_scopes=true`).
+  If the grant lacks this scope, the connection stays usable for mail and listing filters and its status lists `Gmail filters` under `reconnect_to_enable`.
+  To offer filter changes with a custom OAuth client, add `gmail.settings.basic` to its consent screen scopes and update verification if required.
 - The OpenID email and profile scopes identify the connected account and enforce [account restrictions](#account-restrictions).
 
 Google API data is used only for the agent operation the user requested.
@@ -19411,22 +19893,24 @@ For non-interactive deployments, seed the shared client at startup with a [crede
 ## Service Account
 
 To use a Google Workspace service account instead of per-user OAuth, set `GOOGLE_SERVICE_ACCOUNT_FILE` to the service-account key file path in the environment or the config-adjacent `.env`; a relative path resolves from the config directory.
-Set `GOOGLE_DELEGATED_USER` to the account to impersonate through domain-wide delegation, and authorize the service account's client ID for the scopes in the [Providers](#providers) table in the Google Workspace Admin console.
+Set `GOOGLE_DELEGATED_USER` to the account to impersonate through domain-wide delegation, and authorize the service account's client ID in the Google Workspace Admin console for the relevant scopes in the [Providers](#providers) table, except for Gmail as described below.
+For Gmail, authorize `gmail.readonly`, `gmail.modify`, and `gmail.compose`; MindRoom's service-account setup requests only these mailbox scopes and does not offer `gmail_filters`.
 The service account then serves every Google tool on this page instead of stored user connections, and the dashboard shows these services as connected.
 Without `GOOGLE_DELEGATED_USER`, Google Cloud tools run as the service account itself, so grant it the IAM roles the tool needs, such as BigQuery Data Viewer and BigQuery Job User for `google_bigquery`.
 With `GOOGLE_DELEGATED_USER` set, Google Cloud tools also run as the impersonated user, so IAM is evaluated for that user rather than for the service account, and domain-wide delegation must authorize `https://www.googleapis.com/auth/cloud-platform.read-only`.
 
 ## Production Verification Follow-up
 
-Google classifies the `documents`, `tasks`, and `cloud-platform.read-only` scopes as sensitive and the `drive` scope as restricted.
-Until Google approves a sensitive scope on your production project, users can see an unverified-app warning and test-user limits still apply, so do not enable that provider for general users before approval.
+Google classifies the `documents`, `tasks`, and `cloud-platform.read-only` scopes as sensitive and `drive`, `gmail.modify`, and `gmail.settings.basic` as restricted.
+Until Google approves a new sensitive or restricted scope on your production project, users can see an unverified-app warning, be subject to test-user limits, or be blocked, so do not enable that provider for general users before approval.
+Default Gmail sign-in and **Connect all** omit `gmail.settings.basic` from the requested scopes, so an unverified-scope warning or block for it affects only the filter upgrade flow unless Google carries forward an earlier grant on the same Google Cloud project via `include_granted_scopes=true`.
 A project whose consent screen is **Internal** to your Google Workspace organization does not need verification.
-To add the Docs, Tasks, or Google Cloud provider to a project whose consent screen is already in verification:
+To add a sensitive or restricted scope to a project whose consent screen is already in verification:
 
 1. Do not add the new scope to the production consent configuration while another verification submission is under review, unless you intend to change that submission.
 2. Validate the integration in a separate Google Cloud testing project with test users: enable the API, add the scope, and register the callback.
 3. After the production review completes, add the API and scope to the production project's Data Access configuration.
-4. Submit the sensitive-scope verification follow-up with a scope justification and an end-to-end demo.
+4. Submit the verification follow-up with a scope justification and an end-to-end demo.
 
 ## Account Restrictions
 
@@ -19457,6 +19941,7 @@ If a finding contradicts an intentional behavior below, do not change the code; 
 ## Trust model
 
 A worker container, reached through the sandbox proxy, is the only security boundary between an agent and the MindRoom runtime.
+[AI Policy & Trust Zones](https://docs.mindroom.chat/ai-policy/#scope-boundaries) govern configured AI calls, not general network egress or access to stored data.
 
 Tools that run arbitrary programs cannot be confined inside their own process, because a program started by a shell or Python tool ignores any in-process path or command check.
 MindRoom therefore never filters the paths, commands, or imports of code-execution tools as a security measure; it isolates them only by routing them to a worker with `worker_tools`.
@@ -19501,6 +19986,7 @@ The config sent to runners with each request, and the config file projected into
 
 Of the agents' data, dedicated Docker and Kubernetes workers mount only workspaces and shared directories, never the agent state roots around them, so sessions, memory, Mem0 data, and private-instance identity records stay out of every worker.
 The Kubernetes `static_runner` sidecar still mounts `agents`, `private_instances`, and `shared_directories` read-write, so records the primary treats as authority live below the primary-only `tracking/` directory instead: the invited-room and pending-invite ledgers, personal-room records, conversation modes, auto-approve windows, the shared-directory membership ledger, the contacts store, and the primary's copy of each private-instance owner record, together with their locks.
+The static runner shares the pod network, but a native sidecar reserves the API port before the runner starts and across primary-container restarts; the primary borrows the TCP listener through a Unix control socket the runner cannot mount.
 Paused subagents' attachment grants and pending handoffs are stored in primary-only `subagent_sessions/`; worker-writable run metadata cannot grant access to an attachment.
 Agent and private-instance conversation databases stay in those directories, so opening a conversation store refuses a `sessions` directory or database file that is a link; the store's later operations do not check again (see [Known gaps](#known-gaps)).
 The runtime images link SQLite 3.53.3 or later instead of Debian's 3.46, which plays back a journal file planted beside a database and deletes whatever file the journal names as its super-journal; the newer library deletes only real super-journals, so a journal written beside a database the primary opens through Python's `sqlite3` cannot make the primary delete other files.
@@ -19551,7 +20037,7 @@ A user service can use a connected account only in a personal scope, and its pla
 `restrict_to_rules` is not a network boundary: under `passthrough` a worker can reach the same server by IP address through a tunnel the broker does not intercept, which carries no credential, so the real boundary stays the token's own permissions on the upstream side.
 The risks the broker cannot prevent (code in the primary process, write access to the config, agents with the `egress_credentials` tool acting with their scope's full keys and allowed accounts, hosts that echo requests, wildcard rules on shared hosting domains, keys that can create other keys, and shared workspaces on `user` and `user_agent` agents that are not `private`) are listed in [What the broker cannot protect against](https://docs.mindroom.chat/deployment/egress-broker/#what-the-broker-cannot-protect-against).
 
-The egress broker listener (when `MINDROOM_EGRESS_BROKER_PORT` is set) is a worker-reachable primary runtime surface: workers must reach it to make brokered requests, so it must be accessible from the worker network (Docker `docker0` interface or the Kubernetes broker Service).
+The egress broker listener (when `MINDROOM_EGRESS_BROKER_PORT` is set) is a worker-reachable primary runtime surface: workers must reach it to make brokered requests, so it must be accessible from the worker network (the runtime's Docker worker bridge or the Kubernetes broker Service).
 The hosted `static_runner` sidecar shares the primary pod's network instead, so there the broker binds only loopback (`127.0.0.1`) and is reachable from no other pod.
 The broker port must not be published beyond the worker network, because a leaked token could otherwise be used from arbitrary network locations until it expires; expired tokens get 407.
 Firewall rules and network policies confine the broker port to worker-originated connections only.
@@ -19800,6 +20286,9 @@ Such a page can also replace the saved token, so later calls go out as the accou
 The route's own log lines name the method, the path's kind (such as `/repos/{owner}/{repo}/pulls`), and GitHub's status, never the token or a body; httpx and httpcore may log the full URL, including the repository and query, as they do for every outbound call.
 `github_pr` reactive triggers created with `triggers_write(action="watch_pr", ...)`—whether poll-backed or webhook-nudged—reuse the same owner-scoped credential resolution on the primary: they authenticate with the trigger owner's own `github_user_token` or GitHub App OAuth connection—never another user's credentials or a process environment token—fail closed when a saved personal access token is unreadable, and fall back to anonymous public requests only when neither is configured.
 Their outbound ETag REST polls stay pinned to `https://api.github.com` with at most 3 same-host redirects (no userinfo or non-default port), webhook-nudged watches recheck their bound webhook source grant fail-closed without falling back to periodic polling, and observed PR facts are delivered inside `<untrusted_event_data>` boundaries only to Matrix rooms and agents the trigger owner is authorized to address.
+Background-job follow-ups keep the watch restrictions of the jobs that prompted them, even when a replay runs after those jobs were collected.
+Slack provenance takes precedence when jobs are combined, and distinct watch sources fail closed on the same-thread GitHub `watch_pr` exception.
+The exception requires GitHub verification recorded before queueing and an authorized YAML GitHub source at delivery and tool use, so changing a source's kind cannot upgrade queued events or older turns.
 
 A plugin's `origin_module` router answers every request on its hosts, `<label>.<plugin>.<MINDROOM_PLUGIN_ORIGIN_DOMAIN>`, on the listener `MINDROOM_PLUGIN_ORIGIN_PORT` turns on, beside the API; MindRoom adds no authentication there, only the API's request body limit, so the plugin's router decides who sees each page, and a plugin reaches only hosts with its own name, which comes from the host, never from the request's path or query.
 Each host is an origin of its own, so its pages share no origin with the dashboard, the API's client routes, or another plugin's hosts; they do share a site with every other host of the domain, which is why the docs put the domain on a registrable domain of its own, and MindRoom's cookie-authenticated API changes require the API's own `Origin`.
@@ -19947,6 +20436,7 @@ Do not report or "fix" these; they are deliberate.
 - A worker service that presents its running instance's secret may watch the agent's Computer browser page through the agent's browser bridge and, while it holds the Computer's control, act on it with input, navigation to `http`, `https`, or `about:blank` under the browser's own request checks, and viewport changes, never script, cookies, storage, or other targets; the worker trusts the service, so the plugin's route decides who may watch or take control through it, and the desktop's viewers share the same single control.
 - After an upgrade from workers that mounted whole state roots, startup stops those workers before serving, failing until none remain, and warns; it does not scan for or repair links they may have planted above workspaces, because a scan on every start is costly and an automatic repair could itself follow a planted entry, so an operator runs the [upgrade check](https://docs.mindroom.chat/deployment/upgrades/#workspace-only-worker-mounts).
 - Conversation OAuth connect and reset links for shared-scope credentials work without a dashboard login; the short-lived single-use link and the recheck of the issuing requester's credential-management permission authorize them, because some deployments give users no dashboard access.
+- When a standalone dashboard uses an API key, browser sign-in stores a signed session, not the key; the session expires after 12 hours, on key rotation, or when the primary restarts.
 - Anyone who can use an agent may connect or reset their own requester-owned OAuth connection (user or user-agent credential scope) through its chat links, as on the Connections portal; the browser must authenticate as the link's requester, and shared-scope connections still require an administrator or credential manager.
 - The Connections portal signs users in either through trusted upstream auth or through a Matrix OpenID token that MindRoom Chat hands to the portal window, from the origins `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` lists or, unset, from MindRoom's hosted Chat and, for a portal on a local address, any Chat on a local address.
   Under the default list, MindRoom accepts that sign-in only while the homeserver binds tokens, because otherwise any backend a user opens from Chat could replay their token to it, and request headers cannot show that a portal is out of such a backend's reach; an explicit list is the operator's choice.
@@ -19979,7 +20469,8 @@ Do not report or "fix" these; they are deliberate.
 - A Slack message wakes a project agent as the MindRoom account that its author's confirmed Slack email maps to through `slack.email_domain` and `slack.matrix_user_id_template`, still subject to the agent's `access`, so whoever can set that email on a full member account of the workspace can act as that MindRoom account; guests, bots, other workspaces, and emails that map to one of MindRoom's own accounts or to a configured `bot_accounts` entry never map.
   Slack text is delivered as a fenced block that is never parsed for Matrix mentions, so it cannot wake other agents.
   Only messages in the agent's listed channels wake it, and only while Slack confirms at that moment that the app is still a member there, never in a direct message.
-- A personal Slack watch delivers only into a room where the owner is the only human, nobody is invited, and people who join later cannot read earlier messages; the turn runs as the owner, and the toolkit refuses Slack writes in it, but work that turn schedules or delegates still runs as the owner, so `tool_approval` rules for Slack's write functions (`slack_send` and `slack_manage`) are the boundary for those.
+- A personal Slack watch delivers only into a room where the owner is the only human, nobody is invited, and people who join later cannot read earlier messages; the turn runs as the owner, and the toolkit refuses Slack writes in it.
+  Delegated children and automatic background-job follow-ups inherit the watch restrictions on Slack writes, trigger changes, scheduled work, and callback minting.
 - The MCP gateway runs an agent's tools without its instructions, so it withholds agents whose worker scope is `shared` or unset unless `mcp_gateway_shared_credentials` opts one in; an opted-in agent's users can call its tools directly with its shared accounts and worker, and the shared workspace and browser profiles of a non-private `user` or `user_agent` agent stay reachable through the gateway as they are in chat.
 
 ## Reviewing security findings
@@ -20525,6 +21016,7 @@ See [Security Posture](https://docs.mindroom.chat/architecture/security-posture/
 | `setup_type` | `SetupType` | `NONE` | `NONE`, `API_KEY`, `OAUTH`, or `SPECIAL`; which setup flow the dashboard shows |
 | `config_fields` | list of `ConfigField` | `None` | Constructor parameters configurable through the dashboard (see [ConfigField](#configfield)) |
 | `agent_override_fields` | list of `ConfigField` | `None` | Constructor parameters an agent can set in its own `tools:` entry but `defaults.tools` cannot |
+| `ai_service_tool` | bool | `False` | Whether the tool calls an external AI service and must follow `ai_policy`; plugins setting this field need `"mindroom_plugin_api": "1.49"` |
 | `dependencies` | list of strings | `None` | Python packages the tool requires (see [Dependencies](#dependencies)) |
 | `docs_url` | string | `None` | Link to external documentation |
 | `icon` | string | `None` | Dashboard icon name, such as `"FaGoogle"` or `"Home"` |
@@ -23414,6 +23906,9 @@ triggers:
       allowed_events:
         - pull_request
         - pull_request_review
+        - pull_request_review_comment
+        - issue_comment
+        - check_run
         - check_suite
         - release
         - issues
@@ -23569,6 +24064,10 @@ Set `triggers.script_check_runtime` to choose how new checks run.
 Monty checks cannot access the host filesystem or network directly; use permitted `tool()` calls instead.
 The runtime is saved when the watch is created and never changed during a tick; existing watches without a saved runtime keep using CPython.
 
+`watch_script` and [`watch_pr`](#watching-github-pull-requests-actionwatch_pr) post one passive notice on the first poll failure in a streak and one on the next successful poll.
+Failure details are redacted. Notices go to the configured thread or, with `new_thread=True`, the room timeline.
+They don't wake agents, reopen threads, or count as firings. Deferred checks, access denials, and GitHub rate limits don't start or end a failure streak.
+
 ```python
 import json
 
@@ -23637,7 +24136,7 @@ Users normally describe what they want in plain language in chat and let the age
 
 - **Entry point:** Provide exactly one of `source` or `path` (`<= 64 KiB` UTF-8). The module must parse cleanly and define a top-level synchronous `def check():` taking no required or positional arguments (`async def check()` is rejected).
 - **Pre-bound globals:**
-  - `tool(toolkit_name, function_name, **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
+  - `tool(toolkit_name, function_name, **arguments)` or `tool("toolkit.function", **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
     Calls during module import/load outside `check()` are rejected.
   - `state` persists a strict finite-JSON object (`<= 32 KiB` UTF-8, string keys) across ticks via `state.get(key, default=None)`, `state.set(key, value)`, `state.delete(key)`, `state.pop(key, default=...)`, `state.clear()`, and `state.keys()`. Mutations during module load outside `check()` are rejected.
   - `agent(...)` is blocked and raises `RuntimeError`; return a `dict` from `check()` to wake the target agent (or attach optional cheap triage).
@@ -23654,6 +24153,7 @@ Users normally describe what they want in plain language in chat and let the age
 - **Private checkpoint storage and redaction:** Snapshotted source (`source_utf8`), captured execution identity (`identity_json`), and persisted `state_json` are stored only in the primary-only `script_check_checkpoints` table inside `<control_state>/reactive_triggers.db` and never returned by `triggers_read(action="list")`, `/api/rooms/{room_id}/triggers`, or `GET /api/client/triggers`. `action="update"` is metadata-only for `script_check` triggers (updating `poll_interval_seconds` bumps the checkpoint revision atomically so in-flight ticks cannot overwrite the new schedule; delete and re-create with `watch_script` to replace script code). Disabling and re-enabling preserves `state`, resets error counters, bumps the revision, and rechecks policy, capability, placement, and quota.
 - **Worker requirements:** CPython on Docker needs `MINDROOM_SCRIPT_GATEWAY_URL` or `MINDROOM_PUBLIC_URL`; Kubernetes needs an isolated gateway (`MINDROOM_SCRIPT_GATEWAY_ISOLATED=true` plus `MINDROOM_SCRIPT_GATEWAY_URL`).
   CPython on workers does not support the shared `static_runner` backend or `private.per: user` agents.
+- **Tick health:** Only the owner can see the last run time, consecutive errors, `last_error_code`, and the bounded, redacted `last_error_message` (when available) in `triggers_read` (`list` or `test`) and the room/client trigger listings.
 
 ### Cheap tool-less triage
 
@@ -23715,6 +24215,9 @@ triggers:
       allowed_events:
         - pull_request
         - pull_request_review
+        - pull_request_review_comment
+        - issue_comment
+        - check_run
         - check_suite
         - release
         - issues
@@ -23723,6 +24226,8 @@ triggers:
         - "@alice:example.org"
       max_body_bytes: 262144
 ```
+
+Subscribe to the same events in GitHub's webhook delivery settings; `allowed_events` only controls what MindRoom accepts.
 
 | Field | Default | Valid values | Meaning |
 | --- | --- | --- | --- |
@@ -23922,11 +24427,24 @@ Use `triggers_write(action="watch_pr", repo="owner/repo", number=..., events=...
 - **Delivery modes (`delivery_mode`):**
   - **`"webhook"`:** Selected automatically at creation when an authorized shared `github` webhook event source covers `repo` **and** its `allowed_events` covers every requested category (`"pull_request"` always; `"issue_comment"`, `"pull_request_review"`, and `"pull_request_review_comment"` when `"activity"` is watched; at least one of `"check_run"` or `"check_suite"` when `"ci"` is watched).
     Webhook-backed watches do not poll while idle and check the PR immediately when an in-scope webhook other than `ping` arrives for `repo`.
+    On service startup or restart, idle webhook-backed watches make one ETag catch-up check to recover changes from webhooks missed during downtime; config hot reload does not trigger this check.
     Later revocation fails closed without falling back to periodic polling.
   - **`"poll"`:** Selected at creation when no covering webhook source exists and `triggers.github_pr_polling_enabled` is `true` (interval clamped to `min_github_pr_poll_interval_seconds..86400`, default `300s`).
+    If an authorized source covers the repository but lacks required events, the success result includes `webhook_fallback_hint`; when polling is disabled, the error includes the same hint.
 - **CI scope (`"ci"`):** Tracks GitHub Check Runs (fail-fast on failed runs and one all-green notification when every Check Run passes); legacy GitHub Commit Statuses are not tracked.
+  Creating a watch returns the seeded baseline in `ci`, plus an actionable `note` when checks already failed, passed, or completed without all passing, when the check list was truncated, or when `head_sha` was unavailable.
+  CI notifications fire only for subsequent transitions, not for the seeded baseline.
 - **Auth modes (`auth_mode`):** Uses the watch owner's connected GitHub credentials (`"app"` or `"token"`), falling back to `"anonymous"` only when no owner credentials exist. Unreadable owner credential stores fail closed and never downgrade to anonymous requests.
+- **Health notices:** Both delivery modes post passive failure and recovery notices for GitHub poll errors, even when the successful poll closes the watch.
 - **Auto-disable (`pr_closed`):** When `auto_disable_on_close=True` (default), closing or merging the PR disables the watch with `disabled_reason="pr_closed"` once any terminal firing settles (or immediately if close/merge is not subscribed). Retired `pr_closed` watches do not consume `max_reactive_triggers_per_owner` or `max_github_pr_watches_per_owner`, and re-enabling enforces both quotas and silently re-seeds the checkpoint.
+
+External event-source watch turns cannot change triggers, create or change scheduled tasks, run pre-approved scheduled calls, or mint callbacks; they can still list schedules.
+The exception is `watch_pr` in a non-delegated turn from a configured GitHub event source the requester may subscribe to: the repository must be on that source's allowlist, the watch must stay with the current agent in the same room and thread, expire within 720 hours, and auto-disable on close.
+Leave `target_thread_id` unset or use the current thread's root event ID, not a reply event ID.
+Both webhook and poll deliveries from `watch_pr` are leaf watch turns (`github_pr:*`), so they cannot create another watch.
+Delegated children, including workflow agent turns, keep the write restrictions and cannot use the GitHub exception.
+Automatic follow-ups to background jobs keep watch restrictions, even when they also report jobs from a human turn; jobs from distinct watch sources do not inherit the GitHub exception.
+Scripts and workflows started or resumed from a watch turn also keep its write restrictions, without the GitHub exception; read-only trigger and schedule calls remain available if granted.
 
 ## Sending Events
 
@@ -25842,8 +26360,9 @@ Because worker code can reach the host network, `mindroom run` adds a generated 
 
 ### Kubernetes shared sidecar (`workerBackend: static_runner`)
 
-In Kubernetes the shared runner runs as a second container in the MindRoom pod and is reached over `localhost`.
+In Kubernetes the shared runner runs in the MindRoom pod and is reached over `localhost`.
 This is the default `static_runner` mode of both Helm charts; see [Kubernetes Deployment](https://docs.mindroom.chat/deployment/kubernetes/#shared-sidecar-mode) for the chart values and `cluster/k8s/instance/templates/deployment-mindroom.yaml` for the manifest.
+This mode requires Kubernetes native sidecars (enabled by default in 1.29+) so the runner can reach, but cannot take over, the API port when the primary container restarts; the sidecar reserves the port without proxying traffic.
 
 The sidecar mounts only these parts of the storage PVC:
 
@@ -26117,7 +26636,12 @@ Unsupported resources or oversized results produce a tool error.
   Shared `static_runner` sidecars and the Compose runner keep a writable image.
 - Kubernetes worker containers drop all capabilities, disable privilege escalation, and use the pod's `RuntimeDefault` seccomp profile.
   Runtimes that block Chromium's namespace sandbox need the profile described in [Worker Computer](https://docs.mindroom.chat/tools/worker-computer/#browser-and-container-sandboxing).
-- Dedicated Docker workers can use the hardened `MINDROOM_DOCKER_WORKER_SECURITY_POLICY=computer`, which Worker Computer requires; see [Browser and container sandboxing](https://docs.mindroom.chat/tools/worker-computer/#browser-and-container-sandboxing).
+- All dedicated Docker workers drop all Linux capabilities (`cap_drop=ALL`) and set `no-new-privileges`.
+  They share one bridge per runtime with direct container-to-container traffic disabled; the primary still uses published ports.
+  If your host firewall only allows workers through `docker0`, update it to allow the [stable worker bridge interface](https://docs.mindroom.chat/deployment/egress-broker/#docker-workers) instead.
+  Worker Computer additionally requires `MINDROOM_DOCKER_WORKER_SECURITY_POLICY=computer`; see [Browser and container sandboxing](https://docs.mindroom.chat/tools/worker-computer/#browser-and-container-sandboxing).
+- Dedicated runners refuse to start as root on POSIX. Run the primary as a non-root user that owns its storage so the default worker UID can access bind-mounted files, including credentials in `0700` directories.
+  `MINDROOM_DOCKER_WORKER_USER` can override the worker user; set it explicitly empty to use the image's non-root default. This does not change ownership of existing host files.
 - Dedicated Docker workers share the host kernel, so a kernel bug can let worker code escape its container.
   To keep worker code off the host kernel, install a sandboxed runtime for the Docker daemon and set `MINDROOM_DOCKER_WORKER_RUNTIME` to it, such as `runsc` for gVisor or `io.containerd.kata.v2` for Kata Containers, which runs each worker in its own virtual machine and needs KVM.
   With gVisor 20261005 or earlier, do not register `runsc` with `--oci-seccomp`, because workers then cannot start threads and fail to start.
@@ -26163,7 +26687,7 @@ To deploy that backend without Helm, see [Worker settings](https://docs.mindroom
 | `MINDROOM_DOCKER_WORKER_NAME_PREFIX` | Prefix for worker container names, which use it lowercased, with each run of characters other than letters, digits, and `-` replaced by one `-`, and cut to 38 characters; a longer prefix logs a warning | `mindroom-worker` |
 | `MINDROOM_DOCKER_WORKER_PUBLISH_HOST` | Host interface for published worker ports | `127.0.0.1` |
 | `MINDROOM_DOCKER_WORKER_ENDPOINT_HOST` | Hostname the primary runtime uses to reach published worker ports | Value of `MINDROOM_DOCKER_WORKER_PUBLISH_HOST` |
-| `MINDROOM_DOCKER_WORKER_USER` | Container user, or empty for the image default | Current host uid:gid on POSIX, image default otherwise |
+| `MINDROOM_DOCKER_WORKER_USER` | Non-root container user, or empty for the image default (which must be non-root) | Current host uid:gid on POSIX, image default otherwise |
 | `MINDROOM_DOCKER_WORKER_ENV_JSON` | JSON object of extra environment variables for each worker container | `{}` |
 | `MINDROOM_DOCKER_WORKER_LABELS_JSON` | JSON object of extra Docker labels for each worker container | `{}` |
 
@@ -26630,7 +27154,7 @@ The broker reads the list for each request, so a change to `config.yaml` applies
 
 > [!WARNING]
 > Under `unmatched_hosts: passthrough`, a listed range opens every port on every address in it to every agent with the [`egress_credentials` tool](#agent-tool), including the primary's own address in that range.
-> With Docker workers, a range that covers the `docker0` gateway (typically `172.17.0.1`) then reaches every port of the primary host, which the `docker0` firewall rule otherwise keeps closed.
+> With Docker workers, a range that covers the `docker0` gateway (typically `172.17.0.1`) then reaches ports of the primary host that the worker-bridge firewall rule otherwise keeps closed.
 > On Kubernetes, a range that covers the pod or Service network lets workers reach whatever the primary pod can, which their NetworkPolicy otherwise blocks.
 > Under `unmatched_hosts: deny`, a listed range opens only the hosts and ports the services' rules name.
 > List only the networks agents need, as narrowly as you can.
@@ -27106,7 +27630,7 @@ It can also give the `url` of the page where the user gets or creates the key an
 
 ### Docker workers
 
-Set the environment variables on the primary runtime and open the broker port on `docker0` only so workers can reach it while the host network cannot:
+Set the environment variables on the primary runtime and allow the broker port only from the runtime's worker bridge:
 
 ```bash
 export MINDROOM_EGRESS_BROKER_PORT=8768
@@ -27115,12 +27639,10 @@ export MINDROOM_EGRESS_BROKER_URL=http://host.docker.internal:8768
 export MINDROOM_EGRESS_BROKER_TOKEN_TTL_SECONDS=604800
 ```
 
-On the firewall, allow TCP 8768 from `docker0` to the primary, or workers cannot reach the broker and brokered calls time out:
-
-```bash
-# NixOS example
-networking.firewall.interfaces.docker0.allowedTCPPorts = [ 8768 ];
-```
+On Linux, find the worker network (`<worker-prefix>-net-<runtime-namespace>`) in `docker network ls` after the first worker starts.
+Run `docker network inspect` on that network and read `Options["com.docker.network.bridge.name"]` to find its host interface.
+The `mr-<12-hex>` interface name is derived from the network name, so it stays stable across clean restarts and network recreation.
+Allow TCP 8768 only from that interface, not `docker0`.
 
 The broker port must not be published beyond the worker network.
 Do not add it to a published ports list in `docker run -p` or Docker Compose `ports:`, because that would let any code on the host network use a leaked token until it expires.
@@ -27253,7 +27775,7 @@ Each of these is a choice you make, so make it on purpose.
 
 ## Troubleshooting
 
-**Workers time out when calling brokered services.** Check that the broker port is open on the interface workers reach it through (`docker0` for Docker workers, the broker Service for Kubernetes workers).
+**Workers time out when calling brokered services.** Check that the broker port is open to the runtime's worker bridge for Docker workers, or reachable through the broker Service for Kubernetes workers.
 Verify with `curl -v -x "$HTTPS_PROXY" https://example.com` from the `shell` tool call of an agent with the [`egress_credentials` tool](#agent-tool), whose environment carries the broker URL and token.
 A shell opened with `docker exec` does not have that per-call environment.
 
@@ -27510,7 +28032,9 @@ MINDROOM_TRUSTED_UPSTREAM_JWT_MATRIX_USER_ID_CLAIM=matrix_user_id
 | `MINDROOM_TRUSTED_UPSTREAM_EMAIL_TO_MATRIX_USER_ID_TEMPLATE` | Optional; derives the Matrix ID from the email localpart and must contain exactly one `{localpart}` placeholder |
 | `MINDROOM_TRUSTED_UPSTREAM_EMAIL_DOMAIN` | The single email domain allowed for template derivation; required with the template |
 
-MindRoom verifies the signature, expiry, issuer, audience, and every configured claim, and picks up gateway key rotation without a restart.
+MindRoom verifies the signature, expiry, issuer, audience, and every configured claim.
+It caches JWKS signing keys for 60 seconds and picks up gateway key rotation without a restart.
+A token with a new key ID (`kid`) can trigger a refresh once the 30-second cooldown after the last fetch attempt has elapsed.
 
 ## Matrix Identity
 
@@ -29126,13 +29650,16 @@ On a hosted install, the dashboard becomes available after pairing is approved.
 │                               sessions, tracking)                                      │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Dashboard ────────────────────────────────────────────────────────────────────────────╮
-│ --api         --no-api             Start the bundled dashboard/API server alongside    │
-│                                    the bot                                             │
-│                                    [default: api]                                      │
-│ --api-port                INTEGER  Port for the bundled dashboard/API server           │
-│                                    [default: 8765]                                     │
-│ --api-host                TEXT     Host for the bundled dashboard/API server           │
-│                                    [default: 0.0.0.0]                                  │
+│ --api                  --no-api             Start the bundled dashboard/API server     │
+│                                             alongside the bot                          │
+│                                             [default: api]                             │
+│ --api-port                         INTEGER  Port for the bundled dashboard/API server  │
+│                                             [default: 8765]                            │
+│ --api-host                         TEXT     Host for the bundled dashboard/API server  │
+│                                             [default: 0.0.0.0]                         │
+│ --api-socket-holder                PATH     Borrow the API TCP listeners from a socket │
+│                                             holder at this Unix control socket.        │
+│                                             [env var: MINDROOM_API_SOCKET_HOLDER]      │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Deployment ───────────────────────────────────────────────────────────────────────────╮
 │ --bootstrap-config-bundle                 PATH  Initialize the selected config         │
@@ -29204,6 +29731,7 @@ Create, view, edit, and validate `config.yaml`.
 ╭─ Inspect ──────────────────────────────────────────────────────────────────────────────╮
 │ show              Display the current config file with syntax highlighting.            │
 │ validate          Validate config.yaml and check for common issues.                    │
+│ ai-policy         Audit configured AI destinations offline.                            │
 │ resolve           Print the fully merged config YAML with all !include tags resolved.  │
 │ path              Show the resolved config file path and search locations.             │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
@@ -29285,6 +29813,46 @@ Open `config.yaml` in your editor, chosen from `$EDITOR`, then `$VISUAL`, then `
 
 Check `config.yaml` against the schema, report errors readably, and warn about missing provider API keys.
 It also loads the configured plugins and fails on [automation](https://docs.mindroom.chat/scheduling/#automations) names no loaded plugin provides or that two register.
+
+### config ai-policy
+
+Audit configured AI destinations without contacting providers or reading credentials.
+Use `--strict` to exit with status 1 if the [offline audit](https://docs.mindroom.chat/ai-policy/#auditing-offline-mindroom-config-ai-policy) reports a `BLOCK` row, or `--blocked-only` to show only blocked primaries and excluded fallbacks.
+If `.env` sets your storage or control-state path, pass `--control-state-path` with the control-state directory so the audit can include persisted reactive trigger judgments.
+
+<!-- CODE:START -->
+<!-- from mindroom.cli.main import app -->
+<!-- from typer.testing import CliRunner -->
+<!-- runner = CliRunner() -->
+<!-- result = runner.invoke(app, ["config", "ai-policy", "--help"]) -->
+<!-- print("```") -->
+<!-- print(result.output) -->
+<!-- print("```") -->
+<!-- CODE:END -->
+<!-- OUTPUT:START -->
+<!-- ⚠️ This content is auto-generated by `markdown-code-runner`. -->
+```
+
+ Usage: root config ai-policy [OPTIONS]
+
+ Audit configured AI destinations offline.
+
+╭─ Options ──────────────────────────────────────────────────────────────────────────────╮
+│ --path                -p      PATH  Override auto-detection and use this config file   │
+│                                     path.                                              │
+│ --control-state-path          PATH  Control-state directory to read for reactive       │
+│                                     triggers, relative to the config.                  │
+│ --json                              Print the audit as JSON.                           │
+│ --strict                            Exit 1 if any active primary destination is        │
+│                                     blocked.                                           │
+│ --blocked-only                      Show blocked primaries and excluded fallbacks.     │
+│ --help                -h            Show this message and exit.                        │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+
+
+```
+
+<!-- OUTPUT:END -->
 
 ### config path
 
@@ -29381,7 +29949,7 @@ When the installed service would serve the dashboard without a credential, insta
 After editing `.env`, run `mindroom service restart`.
 
 On first run in a terminal, a plain `mindroom run` offers to install the service after pairing; answering yes starts the service instead of running MindRoom in that terminal, and a failed installation falls back to the terminal.
-The offer is skipped when a MindRoom service is already installed, when systemd is not running (for example in containers), with `--no-service`, and when `run` was given `--config`, `--storage-path`, `--no-api`, `--api-host`, or `--api-port`, because the service runs a plain `mindroom run`.
+The offer is skipped when a MindRoom service is already installed, when systemd is not running (for example in containers), with `--no-service`, and when `run` was given `--config`, `--storage-path`, `--no-api`, `--api-host`, `--api-port`, or `--api-socket-holder`, because the service runs a plain `mindroom run`.
 To install later, run `mindroom service install` or `mindroom run --service`.
 `mindroom run --service` installs without asking, replaces an installed service, refuses those options, and exits with an error when the service cannot be installed.
 
@@ -30640,7 +31208,7 @@ Support is provided on a best-effort basis.
 
 # Privacy Policy
 
-Last updated: 2026-10-11
+Last updated: 2026-12-01
 
 This Privacy Policy explains how MindRoom and related MindRoom clients/services handle information.
 
@@ -30650,7 +31218,7 @@ This policy applies to:
 
 - MindRoom software running in local, self-hosted, or hosted installations
 - MindRoom services and documentation operated by MindRoom
-- MindRoom client applications (including the iOS app)
+- MindRoom client applications (including the iOS and Android apps)
 
 ## Who Can Access Your Information
 
@@ -30695,6 +31263,21 @@ MindRoom is built on Matrix.
 - Message content, media, and account data are primarily stored and processed by the Matrix homeserver you choose so chats can work.
 - If you use a third-party or self-hosted homeserver, that server's privacy policy also applies.
 - This is protocol-level message delivery/storage behavior, not hidden background monitoring.
+
+## Push Notifications
+
+Mobile clients use MindRoom's open-source push gateway at `https://push.mindroom.chat/_matrix/push/v1/notify` unless push is disabled or configured to use a self-hosted gateway.
+
+- **Data in transit**: The gateway is a stateless relay with no database; it forwards delivery payloads and device push tokens to Apple Push Notification service (APNs) or Google Firebase Cloud Messaging (FCM), which process notifications under Apple's and Google's respective privacy policies.
+  To render notifications with the default `full` format, the gateway can receive unencrypted event content and details such as room and event IDs, unread counts, and sender or room information; it does not receive plaintext for encrypted messages.
+  The `event_id_only` format, used when iOS registers push after discovering a homeserver's Cloudflare Access advert, omits message content, sender display names, and room names.
+- **Logging and retention**: Starting with the 2026-12-01 logging cutover, HTTP access and per-push delivery logging are disabled, and push payloads are not stored.
+  Unexpected service or upstream dispatch errors may still be logged at `ERROR` level, with best-effort scrubbing of recognized tokens, Matrix identifiers, and IP addresses.
+  Pre-cutover logs age out under existing log and backup retention schedules, but manually retained backups persist until removed.
+- **Aggregate metrics**: Error tracking and request tracing are disabled, and the gateway provides non-public health and usage metrics such as push totals, status codes, and process metrics without exposing device tokens or user identifiers.
+  The metrics include rolling 24-hour and 7-day estimates of distinct device registrations targeted, computed in memory with an ephemeral key discarded on restart.
+
+The [public gateway page](https://push.mindroom.chat/) and [`mindroom-sygnal` source](https://github.com/mindroom-ai/mindroom-sygnal) are available for independent review.
 
 ## Open Source Transparency
 
@@ -30774,6 +31357,7 @@ The MindRoom software's use and transfer of information received from Google API
 Retention depends on the system component:
 
 - data stored on Matrix homeservers is retained according to the homeserver operator's policies
+- starting with the 2026-12-01 cutover, the MindRoom push gateway (push.mindroom.chat) keeps no HTTP access logs, no per-push delivery logs, and no stored push payloads; scrubbed error logs and ephemeral in-memory aggregate metrics are used for operations, while pre-cutover logs follow existing archive and backup retention
 - local app data remains on your device until you remove it or delete the app
 - runtime sessions, credentials, workspaces, files, and persistent volumes are retained until the installation operator removes them or applies its own retention policy, except where component-specific cleanup applies
 - attachment metadata and eligible managed `incoming_media/` files older than 30 days are pruned opportunistically during new attachment registration

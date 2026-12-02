@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from mindroom.agent_cli.session import CONFIG_RELOAD_CALL
-from mindroom.agent_loop.model_loop import SendRequest
+from mindroom.agent_loop.model_loop import ContinueText, PassText, SendRequest, StopText
+from mindroom.ai_policy import team_ai_policy_scope
 from mindroom.ai_run_metadata import model_payload, prior_usage_by_run, prompt_input_tokens, turn_usage
 from mindroom.authorization import ReplyMembershipPendingError, is_sender_allowed_for_responder
 from mindroom.background_tasks import run_coroutine_until_complete
@@ -80,7 +81,7 @@ if TYPE_CHECKING:
 
     import nio
 
-    from mindroom.agent_loop.model_loop import BeforeRequestHook, ContinueAfterTextHook, LoopState
+    from mindroom.agent_loop.model_loop import BeforeRequestHook, ContinueAfterTextHook, LoopState, TextContinuation
     from mindroom.agent_modes import AgentMode
     from mindroom.bot import AgentBot
     from mindroom.budgets.monitor import BudgetMonitor
@@ -91,6 +92,7 @@ if TYPE_CHECKING:
     from mindroom.delegation.steering import SteeringChannel
     from mindroom.event_journal import ApprovalCall
     from mindroom.llm.events import RunEvent
+    from mindroom.llm.provider import TurnCompleted
     from mindroom.llm.runs import AnyRunRecord
     from mindroom.llm.usage import ProviderCall
     from mindroom.session_storage.store import ConversationStore
@@ -257,19 +259,7 @@ async def reserve_child_turn(
     """Claim a turn and adopt an exact retained attempt if its parent snapshot is stale."""
     retained = await reserve_subagent_turn(child, owner=owner, runtime_paths=runtime_paths)
     if retained is not None:
-        if (
-            retained.dedicated_worker,
-            retained.worker_resource_profile,
-            retained.worker_sandbox,
-        ) != (
-            child.dedicated_worker,
-            child.worker_resource_profile,
-            child.worker_sandbox,
-        ):
-            msg = "Delegation worker placement no longer matches its retained session"
-            raise RuntimeError(msg)
-        child.run_id = retained.run_id
-        child.model_name = retained.model_name
+        child.adopt_retained_attempt(retained)
 
 
 def note_child_run_id(
@@ -296,9 +286,9 @@ async def start_child_turn(
     config: Config,
     runtime_paths: RuntimePaths,
     caller_execution_identity: ToolExecutionIdentity | None,
-    parent_delegation_id: str | None = None,
 ) -> None:
     """Create and bind the audit record before startup cancellation can propagate."""
+    parent_delegation_id = running_child_id()
 
     async def create_record() -> None:
         locator = await start_child_record(
@@ -501,14 +491,14 @@ def child_steering_before_request_hook() -> BeforeRequestHook:
 def child_steering_continue_hook() -> ContinueAfterTextHook:
     """Continue for pending steering, or atomically stop accepting it when the child is done."""
 
-    def continue_after_text(state: LoopState, can_request: bool) -> bool:
+    async def continue_after_text(state: LoopState, _turn: TurnCompleted) -> TextContinuation:
         observation = _CHILD_RUN.get()
         if observation is None or not observation.owns(state.record) or observation.steering is None:
-            return False
-        if not can_request:
+            return PassText()
+        if not state.can_request:
             observation.steering.seal()
-            return False
-        return not observation.steering.try_close_if_empty()
+            return StopText()
+        return StopText() if observation.steering.try_close_if_empty() else ContinueText()
 
     return continue_after_text
 
@@ -644,11 +634,13 @@ async def child_run_context(
     cancelled, reason = False, "Delegated run ended without a retained terminal outcome."
     try:
         # The operator's current setting decides, not the snapshot the parent's response started with.
-        placement = child_placement(child, live_delegation_config(config), runtime_paths)
+        live = live_delegation_config(config)
+        placement = child_placement(child, live, runtime_paths)
         # The child's run collects what its subagents cost, a resumed run too, which has no turn of its own.
         # A parent's structured result request is for the delegation call, not the child's tools.
         async with shell_background_scope():
             with (
+                team_ai_policy_scope(live, (child.caller_agent_name, child.child_agent_name)),
                 dedicated_worker_placement(child.session_id, placement),
                 receiving_subagent_cost(observation.subagent_cost),
                 structured_tool_result(enabled=False),
@@ -970,17 +962,18 @@ def prepare_child_turn(
         )
         title = previous.title
     # Each turn checks the budget against the requested model, so a follow-up recovers once spend is under the cap.
-    turn_model = resolve_turn_model(
-        config,
-        runtime_paths,
-        ModelScope(
-            entity=agent_name,
-            room_id=identity.room_id,
-            thread_id=identity.resolved_thread_id,
-            explicit=model,
-        ),
-        TurnBudget(monitor=budget_monitor, requester_id=owner.requester_id),
-    )
+    with team_ai_policy_scope(live_delegation_config(config), (caller_name, agent_name)):
+        turn_model = resolve_turn_model(
+            config,
+            runtime_paths,
+            ModelScope(
+                entity=agent_name,
+                room_id=identity.room_id,
+                thread_id=identity.resolved_thread_id,
+                explicit=model,
+            ),
+            TurnBudget(monitor=budget_monitor, requester_id=owner.requester_id),
+        )
     return DelegationChild(
         delegation_id=delegation_id,
         parent_tool_call_id=parent_tool_call_id,

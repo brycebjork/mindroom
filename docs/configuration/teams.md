@@ -6,9 +6,8 @@ icon: lucide/users
 
 A team lets several agents answer one request together, either as a named team under `teams:` that has its own Matrix account, or as an ad hoc team formed when a message involves several agents.
 
-<video controls playsinline preload="metadata" aria-label="Mentioning two agents forms a team that answers together" style="width: 100%" poster="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-light="https://github.com/user-attachments/assets/a892a233-6585-4156-932f-8addb1409879" data-poster-dark="https://github.com/user-attachments/assets/613f4f1e-cae4-4e82-a082-282fbbf2d73b">
-  <source src="https://github.com/user-attachments/assets/fc66ec35-de5f-4a4e-9494-5bb1f361973a" type="video/mp4" media="(prefers-color-scheme: dark)">
-  <source src="https://github.com/user-attachments/assets/0fc87c04-06ed-4508-bc4f-f461720218dc" type="video/mp4">
+<video controls playsinline preload="metadata" aria-label="Tagging two agents makes them answer as a team with one plan" style="width: 100%" poster="https://github.com/user-attachments/assets/eb2cf3b4-219c-4ded-828d-3ea324d89d4b">
+  <source src="https://github.com/user-attachments/assets/73c37299-bb41-4092-921f-8d81248a880f" type="video/mp4">
 </video>
 
 ## Team Modes
@@ -65,15 +64,16 @@ Private agents, and agents that can reach a private agent through `delegate_to`,
 
 MindRoom forms a team without any `teams:` entry when:
 
-1. **Several agents are tagged in one message**, for example `@code @research analyze this`.
+1. **At least two distinct agents are tagged in one message**, for example `@code @research analyze this`.
 2. **An untagged follow-up in a single-person thread** where multiple eligible agents have participated, if the room steward selects a team rather than one responder.
 3. **An untagged message in the main timeline of a DM room** that contains several agents.
 
-Tagging exactly one agent gets a reply from that agent alone.
+Tagging exactly one joined agent asks that agent alone to reply.
 Earlier mentions alone do not count as participation, and the steward can choose to continue the last ad hoc team without adding other participants.
 Threads where two or more people have posted never form a team from earlier thread context; tag the agents again in the current message (see [Multi-Human Thread Protection](threads.md#multi-human-thread-protection)).
 
-If any tagged agent cannot take part, for example because it is not in the room or not available to you, MindRoom replies with the reason instead of forming a partial team, such as `Team request includes agent 'code' that is not available to you in this room.`
+An off-room agent counts toward an explicit request only if you can address it outside this room.
+If any agent in the request cannot take part, for example because it is not in the room or not available to you, MindRoom replies with the reason instead of forming a partial team, such as `Team request includes agent 'code' that is not available to you in this room.`
 For untagged messages in a thread or a DM room, unavailable agents are left out, and if only one eligible participant remains it answers alone.
 
 The configured [router judgment](judgments.md#where-judgments-are-used), or `router.model` if no judgment is configured, tries to pick `coordinate` for distinct subtasks and `collaborate` for shared work or multiple perspectives.

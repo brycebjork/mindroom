@@ -1,7 +1,7 @@
 # Configuration
 
 MindRoom is configured through one `config.yaml` file, optionally split across included files, plus environment variables.
-This page covers where the file lives, a minimal working configuration, which page owns each top-level section, splitting the file, built-in prompt overrides, and the environment variable reference.
+This page covers where the file lives, a minimal working configuration, which page owns each top-level section, AI policy, splitting the file, built-in prompt overrides, and the environment variable reference.
 
 ## Configuration File
 
@@ -56,6 +56,7 @@ Keep `models.default` configured, because room topic generation and automatic th
 | --- | --- | --- |
 | `agents` | Individual AI agents | [Agents](https://docs.mindroom.chat/configuration/agents/) |
 | `models` | Model providers and IDs | [Models](https://docs.mindroom.chat/configuration/models/) |
+| `ai_policy` | Allow AI destinations by trust tag and purpose | [AI Policy & Trust Zones](https://docs.mindroom.chat/ai-policy/) |
 | `teams` | Multi-agent collaboration | [Teams](https://docs.mindroom.chat/configuration/teams/) |
 | `router` | Message routing | [Router](https://docs.mindroom.chat/configuration/router/) |
 | `judgments` | Named decision backends shared by routing, agent features, contact checks, and trigger triage | [Judgments & Decisions](https://docs.mindroom.chat/configuration/judgments/) |
@@ -92,6 +93,14 @@ Keep `models.default` configured, because room topic generation and automatic th
 | `mindroom_user` | Internal MindRoom user account | [Internal User](https://docs.mindroom.chat/matrix/#internal-user) |
 
 Tools that stay out of the model's context until the agent searches for them are configured as described in [Dynamic Tools](https://docs.mindroom.chat/tools/dynamic-tools/), and skills in [Skills](https://docs.mindroom.chat/skills/).
+
+## AI Policy (`ai_policy`)
+
+Use [`ai_policy`](https://docs.mindroom.chat/ai-policy/#instance-policy-ai_policy) to limit which configured AI destinations MindRoom can use by purpose and trust tag.
+
+### Agent trust zones (`allow_ai_tags`)
+
+Use [`allow_ai_tags`](https://docs.mindroom.chat/ai-policy/#agent-trust-zones-allow_ai_tags) to restrict AI destinations for one agent, even when no instance-wide policy is configured.
 
 ## Splitting the Configuration Into Multiple Files
 

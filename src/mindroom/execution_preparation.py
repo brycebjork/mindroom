@@ -394,6 +394,7 @@ def _messages_with_current_prompt(
     *,
     context_messages: Sequence[Message] = (),
     transient_context_messages: Sequence[Message] = (),
+    prompt_meta: MessageMeta = EMPTY_META,
     current_sender_id: str | None = None,
     current_timestamp_ms: float | None = None,
     current_event_id: str | None = None,
@@ -414,10 +415,16 @@ def _messages_with_current_prompt(
         member_display_names=member_display_names,
     )
     return TurnMessages(
-        prompt=Message(role="user", content=current_prompt),
+        prompt=Message(role="user", content=current_prompt, meta=prompt_meta),
         context=tuple(deepcopy(message) for message in context_messages),
         transient=tuple(deepcopy(message) for message in transient_context_messages),
     )
+
+
+def transient_turn_messages(ctx: ResponseTurnContext, standing: str) -> tuple[Message, ...]:
+    """Place standing context before the runtime's separate turn-start messages."""
+    stem = (Message(role="user", content=standing, is_turn_context=True),) if standing else ()
+    return (*stem, *ctx.runtime_context_messages)
 
 
 def render_prepared_messages_text(messages: Sequence[Message]) -> str:
@@ -430,6 +437,7 @@ def _build_unseen_context_messages(
     thread_history: Sequence[ResolvedVisibleMessage],
     *,
     transient_context_messages: Sequence[Message],
+    prompt_meta: MessageMeta = EMPTY_META,
     seen_event_ids: set[str],
     current_event_id: str,
     active_event_ids: Collection[str],
@@ -469,6 +477,7 @@ def _build_unseen_context_messages(
             prompt,
             context_messages=context_messages,
             transient_context_messages=transient_context_messages,
+            prompt_meta=prompt_meta,
             current_sender_id=current_sender_id,
             current_timestamp_ms=current_timestamp_ms,
             current_event_id=prompt_event_id,
@@ -489,6 +498,7 @@ def _build_thread_history_messages(
     thread_history: Sequence[ResolvedVisibleMessage] | None,
     *,
     transient_context_messages: Sequence[Message],
+    prompt_meta: MessageMeta = EMPTY_META,
     response_sender_id: str | None,
     current_sender_id: str | None,
     member_display_names: Mapping[str, str],
@@ -512,6 +522,7 @@ def _build_thread_history_messages(
             prompt,
             context_messages=context_messages,
             transient_context_messages=transient_context_messages,
+            prompt_meta=prompt_meta,
             current_sender_id=current_sender_id,
             current_timestamp_ms=current_timestamp_ms,
             current_event_id=current_event_id,
@@ -884,6 +895,7 @@ async def _prepare_execution_context_common(
             return _messages_with_current_prompt(
                 prompt,
                 transient_context_messages=transient_context_messages,
+                prompt_meta=ctx.prompt_meta,
                 current_sender_id=current_sender_id,
                 current_timestamp_ms=current_timestamp_ms,
                 current_event_id=current_event_id,
@@ -896,6 +908,7 @@ async def _prepare_execution_context_common(
             prompt,
             thread_history,
             transient_context_messages=transient_context_messages,
+            prompt_meta=ctx.prompt_meta,
             seen_event_ids=seen_event_ids,
             current_event_id=history_boundary_event_id,
             active_event_ids=active_event_ids,
@@ -981,6 +994,7 @@ async def _prepare_execution_context_common(
             prompt,
             fallback_thread_history,
             transient_context_messages=transient_context_messages,
+            prompt_meta=ctx.prompt_meta,
             response_sender_id=response_sender_id,
             current_sender_id=current_sender_id,
             current_timestamp_ms=current_timestamp_ms,
@@ -1044,7 +1058,7 @@ async def prepare_agent_execution_context(
     if not outside_matrix:
         response_sender_id = entity_identity_registry(config, runtime_paths).current_ids.get(agent_name)
         response_sender = response_sender_id.full_id if response_sender_id is not None else None
-    offered = PreparedTools(functions=build.spec.functions).specs()
+    offered = PreparedTools(functions=build.spec.model_functions).specs()
     tools = offered_definitions(build.tool_jobs, offered) if build.tool_jobs is not None else offered
     frame = partial(RequestFrame, replace(build.request_template, tools=tools), tuple(system_messages))
     sizer = request_sizer(build.spec.model, config, resolved_runtime_model.model_name)

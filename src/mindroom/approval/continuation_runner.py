@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from mindroom import reply_lifecycle as rl
 from mindroom.agent_cli.cli_approval_waits import CliApprovalWaits, CliWaiters
+from mindroom.ai_policy import entity_ai_policy_scope, with_ai_policy_scope
 from mindroom.ai_run_metadata import model_payload, streaming_ai_run_content
 from mindroom.approval import manager as approval_manager
 from mindroom.approval.continuation_rules import (
@@ -59,6 +60,7 @@ from mindroom.constants import (
     STREAM_STATUS_KEY,
     STREAM_STATUS_PENDING,
 )
+from mindroom.contacts.turns import contact_admission
 from mindroom.delegation.recovery import cancel_approval_delegations
 from mindroom.delivery_gateway import (
     EditTextRequest,
@@ -929,6 +931,7 @@ class ApprovalContinuationRunner:
                 show_tool_calls=claimed.show_tool_calls,
                 extra_content=merge_response_extra_content(provisional_ai_run, claimed.attachment_ids),
                 visible_progress_callback=self.lifecycle_coordinator.visible_progress_callback(target),
+                pending_mid_turn_callback=self.lifecycle_coordinator.pending_mid_turn_callback(target),
             )
             if not request.quiet
             and await should_use_streaming(
@@ -995,6 +998,13 @@ class ApprovalContinuationRunner:
             current,
         )
 
+    @with_ai_policy_scope(
+        lambda *, self, claimed, **_: entity_ai_policy_scope(
+            self.deps.runtime.config,
+            claimed.entity_name,
+            claimed.team_member_names,
+        ),
+    )
     async def _run_claimed_approval_lifecycle(
         self,
         claimed: ApprovalContinuation,
@@ -1142,6 +1152,13 @@ class ApprovalContinuationRunner:
             interactive_metadata=interactive_metadata,
         )
 
+    @with_ai_policy_scope(
+        lambda *, self, continuation, **_: entity_ai_policy_scope(
+            self.deps.runtime.config,
+            continuation.entity_name,
+            continuation.team_member_names,
+        ),
+    )
     async def _finalize_frozen_final(
         self,
         continuation: ApprovalContinuation,
@@ -1479,16 +1496,21 @@ class ApprovalContinuationRunner:
             if not isinstance(step, Resume):
                 await self._run_step(owned, step, target=target)
                 return
-            if not is_sender_allowed_for_entity_replies_in_room(
+            config, paths = self.deps.runtime.config, self.deps.runtime_paths
+            admission = contact_admission(
+                config,
+                paths,
+                room_id=owned.room_id,
+                agent_name=self.deps.agent_name,
+                sender_ids=filter(None, (owned.requester_id, request.response_envelope.origin.transport_sender_id)),
+            )
+            contact_refused = admission is not None and admission.requester_id is None
+            if contact_refused or not is_sender_allowed_for_entity_replies_in_room(
                 owned.requester_id,
-                reply_authorization_entity_names(
-                    self.deps.runtime.config,
-                    owned.entity_name,
-                    owned.team_member_names,
-                ),
-                self.deps.runtime.config,
+                reply_authorization_entity_names(config, owned.entity_name, owned.team_member_names),
+                config,
                 owned.room_id,
-                self.deps.runtime_paths,
+                paths,
                 self.deps.runtime.agent_reply_memberships,
                 require_resolved_membership=True,
             ):

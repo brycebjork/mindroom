@@ -95,7 +95,7 @@ async def bind_turn_rerunner(
         if record is None:
             return TurnRerunResult("unsupported_target")
         try:
-            async with bot.admission_fence():
+            async with bot.new_work_admission_fence():
                 return await _schedule_rerun(
                     bot,
                     room,
@@ -204,6 +204,7 @@ async def _prepare_rerun(  # noqa: C901, PLR0911 - one status per refusal
         thread_history=(),
         member_display_names=room_member_display_names(room),
         prompt=prompt,
+        disposition=record.disposition_for(),
         response_envelope=MessageEnvelope(
             source_event_id=rerun_id,
             target=replace(target, reply_to_event_id=target_id),
@@ -236,6 +237,7 @@ async def _prepare_rerun(  # noqa: C901, PLR0911 - one status per refusal
         turn_id=rerun_id,
         scheduled_model=model_name,
         rerun_of_event_id=target_id,
+        visible_event_ids=(),
         current_prompt_is_structured=structured,
         prepare_source_turn=prepare,
     )

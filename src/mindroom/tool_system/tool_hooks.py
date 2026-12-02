@@ -10,15 +10,24 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import reduce
+from itertools import islice
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
+from mindroom.ai_policy import (
+    agent_ai_policy_scope,
+    refresh_active_ai_policy_scope,
+    require_tags_allowed,
+    restricted_ai_policy_scope,
+    with_ai_policy_scope,
+)
 from mindroom.background_tasks import wait_for_future_until_complete
+from mindroom.config.resolution import authored_tool_entries
 from mindroom.egress_broker.env import egress_broker_enabled
 from mindroom.hooks import (
     EVENT_TOOL_AFTER_CALL,
@@ -43,15 +52,21 @@ from mindroom.oauth.providers import (
     is_oauth_connection_required_result,
     oauth_connection_required_payload,
 )
-from mindroom.redaction import REDACTED
+from mindroom.redaction import REDACTED, redact_agent_cli_tokens
 from mindroom.secret_requests import secret_holder, temporary_secrets
 from mindroom.timing import elapsed_ms_since, emit_timing_event
 from mindroom.tool_jobs.control import job_checkpoint
 from mindroom.tool_jobs.execution_authority import check_current_execution_authority
 from mindroom.tool_system.call_record import record_call, tool_call_summary, tool_call_summary_only
+from mindroom.tool_system.declarations import is_ai_service_tool
 from mindroom.tool_system.plugins import config_plugins
 from mindroom.tool_system.progress import tool_progress_through
-from mindroom.tool_system.runtime_context import current_execution_identity, get_tool_runtime_context
+from mindroom.tool_system.runtime_context import (
+    current_execution_identity,
+    current_plugins,
+    get_tool_runtime_context,
+    live_runtime_config,
+)
 from mindroom.tool_system.tool_calls import ToolCallTiming, record_tool_failure, record_tool_success
 from mindroom.tool_system.tool_environment import (
     ToolEnvironment,
@@ -64,6 +79,7 @@ from mindroom.tool_system.worker_proxy_client import to_json_compatible
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
     from concurrent.futures import Executor
+    from contextlib import AbstractContextManager
 
     from mindroom.approval.tool_approval import BackgroundScriptToolOrigin, ToolApprovalDecision
     from mindroom.config.main import Config
@@ -210,6 +226,11 @@ class _ResolvedToolContext:
     shown: bool = False
     turn_id: str | None = None
     parent_turn_id: str | None = None
+
+    @property
+    def current_config(self) -> Config:
+        """Read the live runtime config, or fall back to the resolved snapshot when detached."""
+        return live_runtime_config() or self.config
 
     @property
     def agent_name(self) -> str | None:
@@ -586,9 +607,7 @@ def _record_answer(
             **resolved_context.record_kwargs(),
         )
         return
-    runtime_context = get_tool_runtime_context()
-    log_config = runtime_context.current_config if runtime_context is not None else resolved_context.config
-    if not log_config.debug.log_llm_requests:
+    if not resolved_context.current_config.debug.log_llm_requests:
         return
     record_tool_success(
         tool_name=tool_name,
@@ -605,6 +624,8 @@ def _record_failure(
     error: BaseException,
     timing: ToolCallTiming,
     resolved_context: _ResolvedToolContext,
+    *,
+    text_mask: Callable[[str], str],
 ) -> None:
     """Record and log a failed call; a record that cannot be written never masks the tool's own error."""
     summary_only = tool_call_summary_only()
@@ -614,6 +635,7 @@ def _record_failure(
             arguments={} if summary_only else args,
             error=tool_call_summary(failed=True) if summary_only else error,
             timing=timing,
+            text_mask=text_mask,
             **resolved_context.record_kwargs(),
         )
     except Exception:
@@ -627,7 +649,7 @@ def _record_failure(
         "tool_call_failed",
         tool_name=tool_name,
         agent_name=resolved_context.agent_name,
-        error_type=failure_record.error_type,
+        error_type=type(error).__name__ if summary_only else failure_record.error_type,
         error_message=failure_record.error_message,
         duration_ms=failure_record.duration_ms,
         correlation_id=resolved_context.correlation_id,
@@ -635,6 +657,72 @@ def _record_failure(
     )
 
 
+def _authored_tool_overrides(config: Config, agent_name: str | None, toolkit: str) -> dict[str, object] | None:
+    """Return the effective overrides of an offered toolkit, or None if it is no longer configured."""
+    if agent_name is not None and agent_name not in config.agents:
+        return None
+    entries = (
+        ((entry.name, entry.overrides) for entry in config.defaults.tools)
+        if agent_name is None
+        else ((entry.name, entry.tool_config_overrides) for entry in authored_tool_entries(config, agent_name))
+    )
+    expanded: dict[str, object] | None = None
+    for name, overrides in entries:
+        if name == toolkit:
+            return overrides
+        if toolkit in config.expand_tool_names([name]):
+            expanded = {}  # An implied or preset toolkit does not inherit its owner's overrides.
+    return expanded
+
+
+def _require_live_ai_tool_policy(
+    resolved_context: _ResolvedToolContext,
+    registered_toolkit: str | None,
+    construction_config: Config,
+    live: Config,
+) -> None:
+    """Check live policy against the registered toolkit and its retained endpoint's tags."""
+    policy = live.ai_policy
+    if registered_toolkit is None or (policy is None and restricted_ai_policy_scope() is None):
+        return
+    tools = current_plugins(resolved_context.config, resolved_context.runtime_paths).tools
+    if not is_ai_service_tool(registered_toolkit, tools.get(registered_toolkit)):
+        return
+    tags = policy.tool_tags.get(registered_toolkit, ()) if policy is not None else ()
+    if live is not construction_config:
+        old_policy = construction_config.ai_policy
+        old_tags = old_policy.tool_tags.get(registered_toolkit, ()) if old_policy is not None else ()
+        settings = _authored_tool_overrides(live, resolved_context.agent_name, registered_toolkit)
+        unchanged = settings is not None and settings == _authored_tool_overrides(
+            construction_config,
+            resolved_context.agent_name,
+            registered_toolkit,
+        )
+        tags = tuple(tag for tag in tags if tag in old_tags) if unchanged else ()
+    require_tags_allowed(
+        policy,
+        purpose="ai_tool",
+        destination=f"tools.{registered_toolkit}",
+        tags=tags,
+        site="ai_tool",
+    )
+
+
+@contextmanager
+def _tool_ai_policy_scope(config: Config, agent_name: str | None) -> Iterator[None]:
+    with (
+        refresh_active_ai_policy_scope(config),
+        agent_ai_policy_scope(config, agent_name) if agent_name else nullcontext(),
+    ):
+        yield
+
+
+def _live_tool_ai_policy_scope(config: Config) -> AbstractContextManager[object]:
+    identity = current_execution_identity()
+    return _tool_ai_policy_scope(live_runtime_config() or config, identity.agent_name if identity else None)
+
+
+@with_ai_policy_scope(lambda *, config, **_: _live_tool_ai_policy_scope(config))
 async def _execute_bridge(  # noqa: C901, PLR0915
     tool_name: str,
     func: Callable[..., Awaitable[_ToolHookResult]],
@@ -656,6 +744,8 @@ async def _execute_bridge(  # noqa: C901, PLR0915
         runtime_paths=runtime_paths,
         origin=origin,
     )
+    admitted_config = resolved_context.current_config
+    _require_live_ai_tool_policy(resolved_context, registered_toolkit, config, admitted_config)
     hook_registry = resolved_context.hooks.registry
     has_before_hooks = hook_registry.has_hooks(EVENT_TOOL_BEFORE_CALL)
     has_after_hooks = hook_registry.has_hooks(EVENT_TOOL_AFTER_CALL)
@@ -745,7 +835,7 @@ async def _execute_bridge(  # noqa: C901, PLR0915
     # What the requester gave this conversation goes over the hooks' variables: it is the person's own answer.
     # Only a shell command gets it. A terminal started with it would keep it past its lifetime, for everyone who
     # types there.
-    given = await _given_secrets(resolved_context)
+    given = await _given_secrets(resolved_context.execution_identity, resolved_context.runtime_paths)
     if given and (registered_toolkit, tool_name) in _SHELL_COMMANDS:
         environment = environment.then(ToolEnvironment(values=given))
     # The egress broker's env goes over everything else, as the sandbox proxy puts it over a worker call's own.
@@ -763,10 +853,18 @@ async def _execute_bridge(  # noqa: C901, PLR0915
         await finish("blocked_before_body", timing.result_ready(), error=stopped, blocked=True)
         raise
 
-    masked = _without_given_secrets(func, given)
+    masked_text = _given_secret_masker(given)
+    masked = _without_given_secrets(func, masked_text, mask_structured=bool(given))
 
     async def tool(**kwargs: Any) -> _ToolHookResult:  # noqa: ANN401 - the tool's own arguments
-        with collected_tool_environment(environment), collected_primary_shell_broker_environment(broker_env):
+        live, agent_name = resolved_context.current_config, resolved_context.agent_name
+        with (
+            _tool_ai_policy_scope(live, agent_name),
+            collected_tool_environment(environment),
+            collected_primary_shell_broker_environment(broker_env),
+        ):
+            if live is not admitted_config:
+                _require_live_ai_tool_policy(resolved_context, registered_toolkit, config, live)
             return await masked(**kwargs)
 
     # The result-transform hooks check the masked result outside the call's environment, and the record gets what
@@ -786,7 +884,7 @@ async def _execute_bridge(  # noqa: C901, PLR0915
     except BaseException as error:
         timing.tool_body_ms = elapsed_ms_since(tool_body_started_at, clock=time.perf_counter, ndigits=2)
         ready = timing.result_ready()
-        _record_failure(tool_name, args, error, ready, resolved_context)
+        _record_failure(tool_name, args, error, ready, resolved_context, text_mask=masked_text)
         await finish("error", ready, error=error)
         raise
     timing.tool_body_ms = elapsed_ms_since(tool_body_started_at, clock=time.perf_counter, ndigits=2)
@@ -814,70 +912,159 @@ async def _primary_shell_broker_environment(resolved_context: _ResolvedToolConte
     )
 
 
-async def _given_secrets(resolved_context: _ResolvedToolContext) -> dict[str, str]:
+async def _given_secrets(identity: ToolExecutionIdentity | None, runtime_paths: RuntimePaths) -> dict[str, str]:
     """Return the temporary secrets the call's requester gave its conversation, by variable name.
 
     Every call reads the store, so the read here touches no file; the store's first read after a start and the
     deletion of an expired value's file run in a thread.
     """
-    holder = secret_holder(resolved_context.execution_identity)
+    holder = secret_holder(identity)
     if holder is None:
         return {}
     store = temporary_secrets()
-    storage_root = resolved_context.runtime_paths.storage_root
+    storage_root = runtime_paths.storage_root
     given = store.values_in_memory(holder, storage_root=storage_root)
     if given is None:
         given = await asyncio.to_thread(store.values, holder, storage_root=storage_root)
     return given
 
 
+def _given_secret_masker(given: Mapping[str, str]) -> Callable[[str], str]:
+    if not given:
+        return redact_agent_cli_tokens
+    # Longest first, so a value that holds another leaves no tail beside the shorter one's mask.
+    values = sorted((value for value in given.values() if value), key=len, reverse=True)
+
+    def masked_text(text: str) -> str:
+        # Recognize CLI capabilities before an exact temporary value can break up a token's spelling.
+        return reduce(lambda current, value: current.replace(value, REDACTED), values, redact_agent_cli_tokens(text))
+
+    return masked_text
+
+
+async def mask_given_secret_text(text: str, identity: ToolExecutionIdentity, runtime_paths: RuntimePaths) -> str:
+    """Mask prefixed CLI credentials and exact copies of active secrets."""
+    return _given_secret_masker(await _given_secrets(identity, runtime_paths))(text)
+
+
+def _mask_tool_value(value: ToolValue, mask: Callable[[str], str], *, mask_structured: bool) -> ToolValue:
+    content = mask(value.content)
+    structured = _mask_tool_result(value.structured_content, mask, structured=True, mask_structured=mask_structured)
+    if (
+        isinstance(value, ToolOutcome)
+        and (saved := _mask_tool_result(value.saved_output, mask, mask_structured=mask_structured))
+        is not value.saved_output
+    ):
+        return replace(
+            value,
+            content=mask(str(saved)),
+            saved_output=cast("dict[str, object]", saved),
+            structured_content=structured,
+        )
+    if content is not value.content or structured is not value.structured_content:
+        return replace(value, content=content, structured_content=structured)
+    return value
+
+
+def _mask_tool_mapping(
+    result: dict[object, object],
+    mask: Callable[[str], str],
+    *,
+    structured: bool,
+    mask_structured: bool,
+) -> dict[object, object]:
+    # Copy only after the first change; clean JSON results keep their original containers.
+    masked_key = mask if structured else redact_agent_cli_tokens
+    updated = None
+    for index, (key, item) in enumerate(result.items()):
+        safe_key = masked_key(key) if isinstance(key, str) else masked_key(str(key)) if structured else key
+        safe_item = _mask_tool_result(item, mask, structured=structured, mask_structured=mask_structured)
+        if updated is None and (safe_key is not key or safe_item is not item):
+            updated = dict(islice(result.items(), index))
+        if updated is not None:
+            updated[safe_key] = safe_item
+    return result if updated is None else updated
+
+
+def _mask_tool_sequence(
+    result: list[object] | tuple[object, ...],
+    mask: Callable[[str], str],
+    *,
+    structured: bool,
+    mask_structured: bool,
+) -> list[object] | tuple[object, ...]:
+    items = None
+    for index, item in enumerate(result):
+        safe_item = _mask_tool_result(item, mask, structured=structured, mask_structured=mask_structured)
+        if safe_item is not item:
+            if items is None:
+                items = list(result)
+            items[index] = safe_item
+    if items is not None:
+        return tuple(items) if isinstance(result, tuple) and not structured else items
+    if structured and mask_structured and isinstance(result, tuple):
+        return list(result)
+    return result
+
+
+def _mask_tool_result(
+    result: object,
+    mask: Callable[[str], str],
+    *,
+    mask_structured: bool,
+    structured: bool = False,
+) -> object:
+    """Mask result text and, with given secrets, also treat explicit JSON numbers as potential credentials."""
+    if isinstance(result, str):
+        return mask(result)
+    if isinstance(result, ToolValue):
+        return _mask_tool_value(result, mask, mask_structured=mask_structured)
+    if isinstance(result, dict):
+        return _mask_tool_mapping(result, mask, structured=structured, mask_structured=mask_structured)
+    if isinstance(result, list | tuple):
+        return _mask_tool_sequence(result, mask, structured=structured, mask_structured=mask_structured)
+    if structured:
+        if type(result) in (int, float) and mask_structured:
+            text = str(result)
+            redacted = mask(text)
+            if redacted != text:
+                result = redacted
+        elif result is not None and not isinstance(result, (bool, int, float)):
+            result = _mask_tool_result(
+                to_json_compatible(result),
+                mask,
+                structured=True,
+                mask_structured=mask_structured,
+            )
+    return result
+
+
 def _without_given_secrets(
     func: Callable[..., Awaitable[_ToolHookResult]],
-    given: Mapping[str, str],
+    masked_text: Callable[[str], str],
+    *,
+    mask_structured: bool,
 ) -> Callable[..., Awaitable[_ToolHookResult]]:
-    """Return the tool with the exact copies of the conversation's given secrets removed from what it shows.
+    """Mask the conversation's secrets and CLI credentials in what the tool shows, even across replies.
 
     Every call in the conversation is covered, since a later call may read what a command wrote. The call record,
     tool trace, hooks, and callers see masked text and results. Explicit structured results also mask keys and
     numbers; live reply frames see masked progress. Encoded secrets and files written in the workspace are not masked.
     """
-    if not given:
-        return func
-    # The longest first, so a value that holds another leaves no tail beside the shorter one's mask.
-    values = sorted(given.values(), key=lambda value: -len(value))
-
-    def masked_text(text: str) -> str:
-        return reduce(lambda current, value: current.replace(value, REDACTED), values, text)
-
-    def masked(result: object, *, structured: bool = False) -> object:
-        if isinstance(result, str) or (structured and type(result) in (int, float)):
-            text = str(result)
-            redacted = masked_text(text)
-            return result if redacted == text else redacted
-        if isinstance(result, ToolValue):
-            structured_content = masked(to_json_compatible(result.structured_content), structured=True)
-            if isinstance(result, ToolOutcome) and result.saved_output is not None:
-                masked_saved = cast("dict[str, object]", masked(result.saved_output))
-                return replace(
-                    result,
-                    content=masked_text(str(masked_saved)),
-                    saved_output=masked_saved,
-                    structured_content=structured_content,
-                )
-            return replace(result, content=masked_text(result.content), structured_content=structured_content)
-        if isinstance(result, dict):
-            return {
-                (masked_text(key) if structured and isinstance(key, str) else key): masked(item, structured=structured)
-                for key, item in result.items()
-            }
-        if isinstance(result, list):
-            return [masked(item, structured=structured) for item in result]
-        return result
 
     async def without_given_secrets(**arguments: Any) -> _ToolHookResult:  # noqa: ANN401 - the tool's own arguments
-        with tool_progress_through(masked_text):
-            result = await func(**arguments)
-        return masked(result)
+        try:
+            with tool_progress_through(masked_text):
+                result = await func(**arguments)
+        except OAuthConnectionRequired:
+            raise
+        except Exception as error:
+            text = str(error)
+            redacted = masked_text(text)
+            if redacted != text:
+                raise RuntimeError(redacted) from None
+            raise
+        return _mask_tool_result(result, masked_text, mask_structured=mask_structured)
 
     return without_given_secrets
 

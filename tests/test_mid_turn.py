@@ -53,7 +53,7 @@ from mindroom.redaction import redact_sensitive_text
 from mindroom.response_lifecycle import QueuedHumanNoticeReservation, ResponseLifecycleCoordinator, _Conversation
 from mindroom.session_storage.agent_storage import create_session_storage
 from mindroom.tool_jobs.consumption import set_consumption_storage
-from mindroom.tool_jobs.conversation import ConversationKey
+from mindroom.tool_jobs.conversation_key import ConversationKey
 from mindroom.tool_jobs.execution_scope import owned_tool_execution
 from mindroom.tool_jobs.follow_ups import follow_up_envelope, follow_up_jobs
 from mindroom.tool_jobs.instances import pin_background_tool_jobs
@@ -1577,8 +1577,10 @@ async def test_acknowledging_a_queued_message_is_one_best_effort_attempt_per_eve
     with capture_logs() as logs:
         await gate.acknowledge_queued(QueuedMessage("$queued", "Later, please"))
         await gate.acknowledge_queued(QueuedMessage("$queued", "Later, please, edited"))
-        await gate.acknowledge_queued(QueuedMessage("$other", "Also later"))
-    assert attempts == ["$queued", "$other"]
+        await gate.acknowledge_queued(QueuedMessage("$route", "Also later", visible_event_ids=("$photo", "$caption")))
+        await gate.acknowledge_queued(QueuedMessage("$route", "Also later, edited", visible_event_ids=("$revised",)))
+        await gate.acknowledge_queued(QueuedMessage("$hidden", None, visible_event_ids=()))
+    assert attempts == ["$queued", "$caption"]
     assert [log["event"] for log in logs] == ["mid_turn_reaction_failed"] * 2
 
 
@@ -1617,7 +1619,11 @@ async def test_report_stop_preserves_as_read_one_sender_and_previously_deferred_
     gate.report_stop()
     (stopping,) = published
     assert {message.event_id for message in stopping} == {"$stop", "$edited"}
-    assert queue.stopped_reply_event_ids == {"$stop"}
+    assert {
+        message.event_id
+        for message in queue.pending_message_snapshot()
+        if QueuedHumanNoticeReservation(queue, message.event_id).stopped_reply
+    } == {"$stop"}
 
 
 async def _wraps_up_after_tool_batch(queue: _Conversation) -> bool:
@@ -1729,11 +1735,17 @@ async def test_only_messages_the_judge_did_not_let_wait_count_as_stopping_the_re
     stop = QueuedHumanNoticeReservation(queue, "$stop")
     assert await _wraps_up_after_tool_batch(queue)
     assert (remark.stopped_reply, stop.stopped_reply) == (False, True)
+    changed = queue._changed
     stop.release()
     remark.release()
+    assert changed.is_set()
+    assert queue.pending_mid_turn_snapshot() == ()
     assert (remark.stopped_reply, stop.stopped_reply) == (False, True)
     queue.add_waiting_human_message("$stop", text="Stop, wrong file", requester_id=_OTHER, mentions_nobody=True)
-    assert not QueuedHumanNoticeReservation(queue, "$stop").stopped_reply
+    stop.release()  # The old handle cannot close the newly admitted entry.
+    new_notice = QueuedHumanNoticeReservation(queue, "$stop")
+    assert new_notice.active
+    assert not new_notice.stopped_reply
 
 
 @pytest.mark.asyncio
@@ -1770,13 +1782,13 @@ async def test_an_edit_counts_only_with_a_verdict_on_its_new_text(edit: str) -> 
 
 
 @pytest.mark.asyncio
-async def test_an_edit_after_release_drops_the_kept_verdict() -> None:
-    """A correction whose notice a requester split released, then edited, has no verdict on its edited text."""
+async def test_an_edit_of_a_held_correction_drops_the_kept_verdict_without_signaling() -> None:
+    """The judge's stop keeps a held correction visible only until an edit invalidates the verdict."""
 
     async def evaluate(_request: JudgmentRequest) -> bool | None:
         return False
 
-    queue = _Conversation()
+    queue = _Conversation(active_requester_id=_REQUESTER)
     queue.mid_turn_gate = MidTurnGate(
         active_text="Do the task",
         evaluate=evaluate,
@@ -1786,11 +1798,56 @@ async def test_an_edit_after_release_drops_the_kept_verdict() -> None:
     queue.add_waiting_human_message("$stop", text="Stop, wrong file", requester_id=_OTHER, mentions_nobody=True)
     notice = QueuedHumanNoticeReservation(queue, "$stop")
     assert await _wraps_up_after_tool_batch(queue)
-    notice.release()
+    changed = queue._changed
+    notice.disarm()
+    assert changed.is_set()
     assert notice.stopped_reply
+    assert queue.pending_mid_turn_snapshot() == ({"event_id": "$stop", "state": "queued"},)
+    changed = queue._changed
+    queue.calls.on_change()
     notice.update(request_envelope(reply_to_event_id="$stop", prompt="Thanks, carry on"), mentions_nobody=True)
     assert not notice.stopped_reply
     assert not queue.has_pending_human_messages()
+    assert queue.pending_mid_turn_snapshot() == ()
+    notice.release()
+    assert not changed.is_set()
+
+
+def test_binding_a_new_requester_does_not_adopt_a_held_steer() -> None:
+    """A held Steer cannot stop a later reply, even one answering the sender of the Steer."""
+    queue = _Conversation(active_requester_id=_REQUESTER)
+    queue.add_waiting_human_message("$held", requester_id=_OTHER, mentions_nobody=True, mode=MidTurnMode.STEER)
+    notice = QueuedHumanNoticeReservation(queue, "$held")
+    notice.disarm()
+    assert queue.pending_mid_turn_snapshot() == ()
+    queue.bind_active_requester(_OTHER)
+    assert not notice.stopped_reply
+    assert queue.requester_steer_snapshot() == queue.interrupting_snapshot() == ()
+    assert not queue.has_interrupting_messages()
+    assert queue.pending_mid_turn_snapshot() == ({"event_id": "$held", "state": "queued"},)
+    queue.bind_active_requester(_REQUESTER)
+    assert queue.pending_mid_turn_snapshot() == ()
+
+
+def test_conversation_eviction_keeps_a_held_follow_up_until_it_closes() -> None:
+    """A badge-only entry keeps its conversation alive, even without a turn, lock waiter, or activity watcher."""
+    lifecycle = ResponseLifecycleCoordinator()
+    target = MessageTarget.resolve("!room:localhost", "$thread", "$active")
+    queue = lifecycle._conversation_for(target)
+    queue.add_waiting_human_message("$held", mode=MidTurnMode.QUEUE)
+    notice = QueuedHumanNoticeReservation(queue, "$held")
+    notice.disarm()
+    assert not queue.has_pending_human_messages()
+    assert queue.queued_snapshot() == ()
+
+    for index in range(100):  # Fill the coordinator's soft conversation cap.
+        lifecycle._conversation_for(MessageTarget.resolve("!room:localhost", f"$thread-{index}", "$active"))
+    assert lifecycle._conversation_for(target) is queue
+    assert queue.pending_mid_turn_snapshot() == ({"event_id": "$held", "state": "queued"},)
+
+    notice.release()
+    lifecycle._conversation_for(MessageTarget.resolve("!room:localhost", "$new-thread", "$active"))
+    assert lifecycle.pending_mid_turn_callback(target) is None
 
 
 @pytest.mark.asyncio
@@ -1810,7 +1867,97 @@ async def test_one_verdict_for_several_peoples_new_messages_marks_none() -> None
     queue.add_waiting_human_message("$remark", text="Lunch anyone?", requester_id=_OTHER, mentions_nobody=True)
     queue.add_waiting_human_message("$stop", text="Stop, wrong file", requester_id=_REQUESTER, mentions_nobody=True)
     assert await _wraps_up_after_tool_batch(queue)
-    assert queue.stopped_reply_event_ids == set()
+    assert not any(QueuedHumanNoticeReservation(queue, event_id).stopped_reply for event_id in ("$remark", "$stop"))
+
+
+@pytest.mark.asyncio
+async def test_pending_mid_turn_snapshot_tracks_admission_verdict_and_consumption() -> None:
+    """A bystander's remark stays hidden; the judge's verdict appears before it is reported for handoff."""
+    lifecycle = ResponseLifecycleCoordinator()
+    target = MessageTarget.resolve("!room:localhost", "$thread", "$active")
+    assert lifecycle.pending_mid_turn_callback(target) is None
+    queue = lifecycle._conversation_for(target)
+    queue.bind_active_requester(_REQUESTER)
+    snapshot = lifecycle.pending_mid_turn_callback(target)
+    assert snapshot is not None  # Explicit Queue and Steer do not need a configured judge.
+    queue.add_waiting_human_message("$queue", requester_id=_OTHER, mentions_nobody=True, mode=MidTurnMode.QUEUE)
+    queue.add_waiting_human_message("$remark", requester_id=_OTHER, mentions_nobody=True)
+    queue.add_waiting_human_message("$auto", text="Wrong file", requester_id=_REQUESTER)
+    queue.add_waiting_human_message("$steer", requester_id=_REQUESTER, mode=MidTurnMode.STEER)
+    queued = {"event_id": "$queue", "state": "queued"}
+    auto = {"event_id": "$auto", "state": "queued"}
+    steer = {"event_id": "$steer", "state": "steering"}
+    assert snapshot() == (queued, auto, steer)
+    queue.consume_waiting_human_message("$steer")
+
+    async def cannot_wait(_request: JudgmentRequest) -> bool:
+        return False
+
+    gate = MidTurnGate(active_text="Do the task", evaluate=cannot_wait, on_stop=queue.mark_stopped_reply)
+    queue.mid_turn_gate = gate
+    pending = tuple(message for message in queue.pending_message_snapshot() if message.event_id == "$auto")
+    assert (await gate.decide(pending, current=lambda: True)) is MidTurnOutcome.CANNOT_WAIT
+    assert not QueuedHumanNoticeReservation(queue, "$auto").stopped_reply
+    judged = {**auto, "state": "steering"}
+    assert snapshot() == (queued, judged)
+
+    gate.report_stop()
+    queue.mid_turn_gate = None
+    assert snapshot() == (queued, judged)
+    queue.consume_waiting_human_message("$auto")
+    queue.consume_waiting_human_message("$queue")
+    assert snapshot() == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [MidTurnMode.AUTO, MidTurnMode.STEER])
+async def test_pending_mid_turn_shows_a_bystanders_judged_correction_but_not_their_small_talk(
+    mode: MidTurnMode,
+) -> None:
+    """A correction judged urgent shows as steering even when it did not mention the agent."""
+    verdicts = iter((True, False))
+
+    async def evaluate(_request: JudgmentRequest) -> bool:
+        return next(verdicts)
+
+    gate = MidTurnGate(active_text="Update the report", evaluate=evaluate, requester_id=_REQUESTER)
+    queue = _Conversation(active_requester_id=_REQUESTER, mid_turn_gate=gate)
+    queue.add_waiting_human_message(
+        "$remark",
+        text="Lunch anyone?",
+        requester_id=_OTHER,
+        mentions_nobody=True,
+        mode=mode,
+    )
+    assert await gate.decide(queue.interrupting_snapshot(), current=lambda: True) is MidTurnOutcome.WAIT
+    assert queue.pending_mid_turn_snapshot() == ()
+
+    queue.add_waiting_human_message(
+        "$fix",
+        text="That report is for May",
+        requester_id=_OTHER,
+        mentions_nobody=True,
+        mode=mode,
+    )
+    assert queue.pending_mid_turn_snapshot() == ()
+    assert await gate.decide(queue.interrupting_snapshot(), current=lambda: True) is MidTurnOutcome.CANNOT_WAIT
+    assert queue.pending_mid_turn_snapshot() == ({"event_id": "$fix", "state": "steering"},)
+
+
+def test_active_requesters_queue_badge_survives_rebinding_before_release() -> None:
+    """A queued remark previously made for the active reply stays visible without steering the next one."""
+    queue = _Conversation(active_requester_id=_REQUESTER)
+    queue.add_waiting_human_message("$next", requester_id=_REQUESTER, mentions_nobody=True)
+    queue.bind_active_requester(_OTHER)
+    assert queue.pending_mid_turn_snapshot() == ({"event_id": "$next", "state": "queued"},)
+
+
+def test_pending_mid_turn_omits_synthetic_rerun_ids() -> None:
+    """A rerun waiting for the lock still queues internally but cannot receive a Matrix badge."""
+    queue = _Conversation()
+    queue.add_waiting_human_message("rerun:$reaction", visible_event_ids=())
+    assert queue.pending_human_messages == 1
+    assert queue.pending_mid_turn_snapshot() == ()
 
 
 @pytest.mark.asyncio
@@ -2517,8 +2664,12 @@ async def test_requester_steer_releases_wait_during_an_unresolved_auto_judgment(
     assert [task for task in asyncio.all_tasks() if "_Conversation" in task.get_coro().__qualname__] == []
     answer_judgment.set()
     gate.report_stop()
-    assert queue.stopped_reply_event_ids == set()
-    assert queue.requester_steer_event_ids == {"$steer"}
+    assert not any(entry.stopped_reply for entry in queue._waiting_entries.values())
+    assert {
+        message.event_id
+        for message in queue.pending_message_snapshot()
+        if QueuedHumanNoticeReservation(queue, message.event_id).stopped_reply
+    } == {"$steer"}
 
 
 @pytest.mark.asyncio
@@ -2560,14 +2711,14 @@ async def test_a_judgment_that_absorbs_its_steer_cancellation_leaves_no_evidence
     assert absorbed.is_set()
     assert [task for task in asyncio.all_tasks() if "_Conversation" in task.get_coro().__qualname__] == []
     gate.report_stop()
-    assert queue.stopped_reply_event_ids == set()
+    assert not QueuedHumanNoticeReservation(queue, "$bob-auto").stopped_reply
     steer = QueuedHumanNoticeReservation(queue, "$alice-steer")
     steer.release()
     assert steer.stopped_reply
     # The judge is asked again, and its "cannot wait" names Bob's message, which no cancelled verdict let wait.
     assert await _wraps_up_after_tool_batch(queue)
     assert judgments == 2
-    assert queue.stopped_reply_event_ids == {"$bob-auto"}
+    assert QueuedHumanNoticeReservation(queue, "$bob-auto").stopped_reply
 
 
 @pytest.mark.asyncio
@@ -2599,7 +2750,8 @@ async def test_other_requesters_steer_uses_auto_wait_policy() -> None:
     assert not waiter.done()
     assert len(judged) == 1
     assert queue.requester_steer_snapshot() == ()
-    assert queue.requester_steer_event_ids == set()
+    assert not bob.stopped_reply
+    assert not QueuedHumanNoticeReservation(queue, "$later").stopped_reply
     queue.mid_turn_gate.report_stop()
     assert not bob.stopped_reply
     bob.release()
@@ -2614,15 +2766,16 @@ def test_binding_a_requester_latches_only_their_waiting_steers() -> None:
     queue.add_waiting_human_message("$mine", text="Use X", requester_id=_REQUESTER, mode=MidTurnMode.STEER)
     queue.add_waiting_human_message("$theirs", text="Use Y", requester_id=_OTHER, mode=MidTurnMode.STEER)
     queue.add_waiting_human_message("$auto", text="Use Z", requester_id=_REQUESTER)
+    notices = [QueuedHumanNoticeReservation(queue, event_id) for event_id in ("$mine", "$theirs", "$auto")]
     # Admitted while no reply holds the lock, a Steer is not yet anyone's direct one.
-    assert queue.requester_steer_event_ids == set()
+    assert not any(notice.stopped_reply for notice in notices)
     assert queue.requester_steer_snapshot() == ()
     queue.bind_active_requester(_REQUESTER)
-    assert queue.requester_steer_event_ids == {"$mine"}
+    assert [notice.stopped_reply for notice in notices] == [True, False, False]
     assert [message.event_id for message in queue.requester_steer_snapshot()] == ["$mine"]
     queue.bind_active_requester(None)
     assert queue.requester_steer_snapshot() == ()
-    assert QueuedHumanNoticeReservation(queue, "$mine").stopped_reply
+    assert [notice.stopped_reply for notice in notices] == [True, False, False]
 
 
 async def _steers_after_tool_batch(queue: _Conversation) -> tuple[bool | None, list[Message]]:
@@ -2631,6 +2784,114 @@ async def _steers_after_tool_batch(queue: _Conversation) -> tuple[bool | None, l
     with queued_message_signal_context(queue, mid_turn_gate=queue.mid_turn_gate):
         ended = await queued_notice_after_tool_batch(_NOTICE, steering=True)(messages, ())
     return ended, messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "stopped_earlier", "stops_job", "cancel"),
+    [
+        pytest.param(MidTurnMode.AUTO, True, False, False, id="keeps-earlier-stop"),
+        pytest.param(MidTurnMode.STEER, False, True, False, id="steers-job-at-batch"),
+        pytest.param(MidTurnMode.AUTO, False, True, False, id="keeps-new-judge-stop"),
+        pytest.param(MidTurnMode.AUTO, False, False, True, id="cancelled-lock-wait"),
+        pytest.param(MidTurnMode.AUTO, True, False, True, id="cancelled-lock-wait-keeps-stop"),
+    ],
+)
+async def test_held_follow_up_only_signals_again_when_its_own_dispatch_waits_for_the_lock(
+    mode: MidTurnMode,
+    *,
+    stopped_earlier: bool,
+    stops_job: bool,
+    cancel: bool,
+) -> None:
+    """A split holds Bob's notice through edits, but his dispatch can stop an intervening job reply."""
+    lifecycle = ResponseLifecycleCoordinator()
+    bob = request_envelope(thread_id="$thread", reply_to_event_id="$bob", user_id=_OTHER, prompt="Use the other file")
+    alice = request_envelope(thread_id="$thread", reply_to_event_id="$alice", user_id=_REQUESTER)
+    queue = lifecycle._conversation_for(bob.target)
+
+    queue.begin_response_turn()
+    notice = lifecycle.reserve_waiting_human_message(target=bob.target, response_envelope=bob, mode=mode)
+    assert notice is not None
+    if stopped_earlier:
+        queue.mark_stopped_reply(queue.interrupting_snapshot())
+    queue.finish_response_turn()
+    notice.disarm()
+
+    async def split_reply() -> None:
+        changed = queue._changed
+        assert lifecycle.reserve_waiting_human_message(target=bob.target, response_envelope=bob, mode=mode) is None
+        if not stopped_earlier:
+            notice.update(replace(bob, body="Use the other file, please"), mentions_nobody=True)
+        assert queue.pending_human_messages == 0
+        assert not changed.is_set()
+
+    await lifecycle.run_locked_response(
+        target=alice.target,
+        response_envelope=alice,
+        pipeline_timing=None,
+        locked_operation=split_reply,
+    )
+
+    job = follow_up_envelope(
+        ConversationKey("test_agent", bob.target.room_id, "$thread", _OTHER, silent=False),
+        follow_up_id="job-follow-up:1",
+        sender_id="@test_agent:localhost",
+        prompt="Background job finished",
+    )
+    job_running, finish_batch = asyncio.Event(), asyncio.Event()
+
+    async def can_wait(_request: JudgmentRequest) -> bool:
+        return not stops_job
+
+    async def job_reply() -> None:
+        job_running.set()
+        await finish_batch.wait()
+        ended, _ = await _steers_after_tool_batch(queue)
+        assert (ended is True) is stops_job
+        assert queue.pending_mid_turn_snapshot() == (
+            () if cancel else ({"event_id": "$bob", "state": "steering" if stops_job else "queued"},)
+        )
+
+    async def bobs_reply() -> None:
+        assert not queue._waiting_entries
+        assert notice.stopped_reply is (stopped_earlier or stops_job)
+
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(
+            lifecycle.run_locked_response(
+                target=job.target,
+                response_envelope=job,
+                pipeline_timing=None,
+                locked_operation=job_reply,
+                mid_turn_gate=MidTurnGate(active_text=job.body, evaluate=can_wait, requester_id=_OTHER),
+            ),
+        )
+        await asyncio.wait_for(job_running.wait(), JOB_TEST_TIMEOUT)
+        assert queue.pending_human_messages == 0  # Bob's job can take the lock while his message is still in prep.
+        dispatch = replace(bob, body="Final prepared prompt")
+        waiting = tasks.create_task(
+            lifecycle.run_locked_response(
+                target=dispatch.target,
+                response_envelope=dispatch,
+                pipeline_timing=None,
+                locked_operation=bobs_reply,
+                notices=(notice,),
+                mid_turn_mode=mode,
+            ),
+        )
+        await asyncio.sleep(0)  # Give dispatch its first synchronous slice, which ends waiting for the busy lock.
+        assert queue.pending_human_messages == 1
+        (pending,) = queue.pending_message_snapshot()
+        assert pending.text == dispatch.body
+        assert queue.requester_steer_snapshot() == ((pending,) if mode is MidTurnMode.STEER else ())
+        if cancel:
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            assert not queue._waiting_entries
+            assert notice.stopped_reply is stopped_earlier
+        finish_batch.set()
 
 
 @pytest.mark.asyncio

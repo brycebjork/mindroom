@@ -33,18 +33,20 @@ from mindroom.entity_resolution import entity_identity_registry
 from mindroom.logging_config import get_logger
 from mindroom.matrix.event_info import EventInfo, reply_to_event_id_from_content
 from mindroom.matrix.guarded_rooms import guarded_room
+from mindroom.matrix.visible_body import visible_content_from_content
 from mindroom.requester_identity import (
     is_access_checked_requester_id,
     is_human_requester_id,
     resolve_human_requester_alias,
 )
-from mindroom.thread_utils import mentions_owner_alone
+from mindroom.thread_utils import explicit_mentioned_user_ids, mentions_owner_alone
 from mindroom.turn_origin import requester_id_from_trusted_original_sender
 from mindroom.turn_record import TurnRecord
 from mindroom.turns.facts import IngressFacts
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+    from contextlib import AbstractContextManager
 
     import nio
 
@@ -53,6 +55,7 @@ if TYPE_CHECKING:
     from mindroom.dispatch_handoff import DispatchEvent
     from mindroom.matrix.identity import MatrixID
     from mindroom.matrix.media import MatrixMediaEvent
+    from mindroom.turn_policy import TurnPolicy
     from mindroom.turn_store import TurnStore
 
 logger = get_logger(__name__)
@@ -61,24 +64,6 @@ logger = get_logger(__name__)
 # observer's sync applies their join. The first gate re-decides on each membership publication for this long; a
 # decision still unresolved then fails into the journal's retry, which also re-reads this bot's roster.
 _MEMBERSHIP_CATCH_UP_SECONDS = 1.0
-
-
-class _SenderReplyPolicy(Protocol):
-    """Minimal reply-permission surface needed at the ingress boundary."""
-
-    def can_reply_to_sender_in_room(
-        self,
-        sender_id: str,
-        room_id: str,
-        *,
-        observed_room: nio.MatrixRoom | None = None,
-    ) -> bool:
-        """Return whether this agent may reply to one requester in a room."""
-        ...
-
-    def routes_for_sender_in_room(self, sender_id: str, room_id: str) -> bool:
-        """Return whether this agent routes one requester's messages in a room, as its steward."""
-        ...
 
 
 @dataclass(frozen=True)
@@ -90,7 +75,7 @@ class IngressValidatorDeps:
     agent_name: str
     matrix_id: MatrixID
     turn_store: TurnStore
-    turn_policy: _SenderReplyPolicy
+    turn_policy: TurnPolicy
     # Settles sources nothing will answer, as the room's lane does for an event it ignores.
     settle_ignored_sources: Callable[[tuple[str, ...]], Awaitable[None]]
 
@@ -164,17 +149,17 @@ class IngressValidator:
         lane_requester_id = self._resolve_alias(promoted_requester or sender)
         sender_replies = self._sender_replies(sender)
         acting_requester_id = self._acting_requester_id(sender_replies, trusted_content, content_source_kind)
-        # The agent's own messages never start a contact turn, so its replies written for the owner stay its echo.
-        contact = (
-            None
-            if sender == self.deps.matrix_id.full_id
-            else contact_admission(
-                self.deps.runtime.config,
-                self.deps.runtime_paths,
-                room_id=room_id,
-                agent_name=self.deps.agent_name,
-                sender_ids=filter(None, (sender, lane_requester_id, acting_requester_id)),
-            )
+        contact = contact_admission(
+            self.deps.runtime.config,
+            self.deps.runtime_paths,
+            room_id=room_id,
+            agent_name=self.deps.agent_name,
+            sender_ids=filter(None, (sender, lane_requester_id, acting_requester_id)),
+            # Preserve the party's own echo without skipping the non-party room check.
+            self_echo=(
+                sender == lane_requester_id == self.deps.matrix_id.full_id
+                and not source_kind_allows_self_authored_ingress(resolved_source_kind)
+            ),
         )
         if contact is not None and contact.requester_id is not None:
             # Every turn of an agent party in its contact room runs as its owner; anyone else stays the speaker.
@@ -205,6 +190,8 @@ class IngressValidator:
         )
         return IngressFacts(
             physical_sender=sender,
+            physical_sender_is_human=sender_entity_name is None
+            and is_human_requester_id(sender, self.deps.runtime.config, self.deps.runtime_paths),
             source_kind=resolved_source_kind,
             lane_requester_id=lane_requester_id,
             original_sender=original_sender,
@@ -219,21 +206,20 @@ class IngressValidator:
             or _final_reply_original_event_id(sender_replies, source_dict),
             sender_entity_name=sender_entity_name,
             requester_entity_name=self.managed_entity_name_for_sender(acting_requester_id or lane_requester_id),
-            mention_names=self._mention_names(content.get("m.mentions")),
+            mention_names=self._mention_names(content),
             aimed_at_owner=mentions_owner_alone(content, self.deps.runtime.config, self.deps.runtime_paths),
             contact_refused=contact is not None and contact.requester_id is None,
         )
 
-    def _mention_names(self, mentions: object) -> tuple[str, ...]:
+    def _mention_names(self, content: Mapping[str, object]) -> tuple[str, ...]:
         """Return the display name, entity name and Matrix ID of each agent and team an event's pills mention."""
         config = self.deps.runtime.config
-        user_ids = cast("dict[str, object]", mentions).get("user_ids") if isinstance(mentions, dict) else None
+        user_ids = explicit_mentioned_user_ids(visible_content_from_content(content)) or ()
         registry = entity_identity_registry(config, self.deps.runtime_paths)
         return tuple(
             name
-            for user_id in (user_ids if isinstance(user_ids, list) else ())
-            if isinstance(user_id, str)
-            and (entity := registry.current_entity_name_for_user_id(user_id, include_router=False)) is not None
+            for user_id in user_ids
+            if (entity := registry.current_entity_name_for_user_id(user_id, include_router=False)) is not None
             for name in (config.entity_display_name(entity), entity, user_id[1:], user_id[1:].partition(":")[0])
         )
 
@@ -330,14 +316,16 @@ class IngressValidator:
 
         # The first gate is where a newcomer's first message meets an observer that has not seen the join yet.
         # A steward takes a message it may not answer itself, to route it.
-        if not (
-            await self._can_reply_once_membership_resolves(facts.run_requester_id, room)
-            or self.deps.turn_policy.routes_for_sender_in_room(facts.run_requester_id, room.room_id)
-        ):
+        if not await self._admits_once_membership_resolves(facts.run_requester_id, room):
             await self.deps.turn_store.record_turn(TurnRecord.create([event.event_id]), room_id=room.room_id)
             return False
 
         return True
+
+    def room_send_guard(self, room_id: str) -> AbstractContextManager[None]:
+        """Keep sends into this agent's current or former contact room behind its message policy."""
+        contact = contact_room(self.deps.runtime.config, self.deps.runtime_paths, room_id, self.deps.agent_name)
+        return guarded_room(room_id) if contact is not None else nullcontext()
 
     @asynccontextmanager
     async def admitted_reply_decision(
@@ -365,15 +353,14 @@ class IngressValidator:
             if self.deps.turn_policy.can_reply_to_sender_in_room(requester_id, room_id) or (
                 or_routed and self.deps.turn_policy.routes_for_sender_in_room(requester_id, room_id)
             ):
-                contact = contact_room(self.deps.runtime.config, self.deps.runtime_paths, room_id, self.deps.agent_name)
-                with guarded_room(room_id) if contact is not None else nullcontext():
+                with self.room_send_guard(room_id):
                     yield True
                 return
             await self.deps.settle_ignored_sources(unanswered)
             yield False
 
-    async def _can_reply_once_membership_resolves(self, sender_id: str, room: nio.MatrixRoom) -> bool:
-        """Decide reply access, deciding again on each membership publication while it stays unresolved.
+    async def _admits_once_membership_resolves(self, sender_id: str, room: nio.MatrixRoom) -> bool:
+        """Decide reply then routing access, retrying on publication while either decision stays unresolved.
 
         Only the room observer's published membership grants. The message itself proves only that its sender was joined
         when sending it, not that they still are, so waiting changes when the decision settles, never what it allows.
@@ -384,6 +371,10 @@ class IngressValidator:
                 while True:
                     try:
                         return self.deps.turn_policy.can_reply_to_sender_in_room(
+                            sender_id,
+                            room.room_id,
+                            observed_room=room,
+                        ) or self.deps.turn_policy.routes_for_sender_in_room(
                             sender_id,
                             room.room_id,
                             observed_room=room,

@@ -7,13 +7,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from mindroom.ai_policy import require_tags_allowed, restricted_ai_policy_scope, retained_destination
 from mindroom.knowledge.collection_lifetime import read_collection
 from mindroom.knowledge.vector_store import KnowledgeCollection
+from mindroom.tool_system.runtime_context import live_runtime_config
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
+    from mindroom.config.memory import MemoryConfig
     from mindroom.embeddings.base import Embedder
     from mindroom.knowledge.indexing_config import IndexingSettings
     from mindroom.knowledge.read_protocol import SearchHit
@@ -31,6 +34,7 @@ class PublishedIndexReader:
     path: Path
     embedder: Embedder
     settings: IndexingSettings
+    memory_config: MemoryConfig
     #: The most bytes of vectors a search may load, or None for no limit.
     max_matrix_bytes: int | None = None
 
@@ -42,6 +46,12 @@ class PublishedIndexReader:
         """
         embedded_query = query[: int(self.settings.chunk_size)] if self.settings.chunk_size else query
         async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
+            embedder = self.memory_config.embedder
+            live = live_runtime_config()
+            policy = live.ai_policy if live is not None else None
+            if live is not None and (policy is not None or restricted_ai_policy_scope() is not None):
+                embedder = retained_destination(embedder, live.memory.embedder)
+            require_tags_allowed(policy, purpose="embedding", destination="memory.embedder", tags=embedder.tags)
             embedding = (await self.embedder.aembed([embedded_query], purpose="query"))[0]
             return await asyncio.get_running_loop().run_in_executor(
                 _search_threads,

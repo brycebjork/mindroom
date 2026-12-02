@@ -10,6 +10,7 @@ from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
+from mindroom.ai_policy import entity_ai_policy_scope, with_ai_policy_scope
 from mindroom.background_tasks import SupervisedLoop, run_blocking_until_complete
 from mindroom.history.compaction import ConversationChangedError, SummaryBudgetExceededError
 from mindroom.history.idle_compaction import (
@@ -279,7 +280,12 @@ class IdleCompactionService:
                 return
 
         def before_request() -> None:
-            if self._pending.get(key) is not candidate or _enabled_history(self.config_provider(), entity) is None:
+            # The provider is bound to this config, including its AI policy and model destination.
+            if (
+                self._pending.get(key) is not candidate
+                or self.config_provider() is not config
+                or _enabled_history(config, entity) is None
+            ):
                 raise ConversationChangedError
 
         if self.clock() >= warm_expires_at:
@@ -301,6 +307,7 @@ class IdleCompactionService:
             turn_id=correlation_id,
         )
 
+        @with_ai_policy_scope(lambda **_: entity_ai_policy_scope(config, entity))
         async def compact(guard: CompactionCommitGuard) -> CompactionOutcome | None:
             model = await asyncio.to_thread(
                 provider_registry.build_model_provider,
@@ -308,6 +315,7 @@ class IdleCompactionService:
                 paths,
                 model_name,
                 execution_identity=identity,
+                purpose="chat",
             )
             with tool_runtime_context(tool_context):
                 return await compact_idle_scope(

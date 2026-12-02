@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from threading import Event
 from typing import TYPE_CHECKING, Any, Protocol
 
+from mindroom.ai_policy import agent_ai_policy_scope
 from mindroom.approval.tool_approval import (
     BackgroundScriptToolOrigin,
     ToolApprovalDecision,
@@ -21,6 +22,7 @@ from mindroom.approval.tool_approval import (
 from mindroom.background_tasks import create_background_task, run_coroutine_until_complete
 from mindroom.failure_text import failure_text
 from mindroom.runtime_resolution import resolve_agent_execution
+from mindroom.script_runs.faults import hold
 from mindroom.script_runs.launch_contract import digest_arguments
 from mindroom.script_runs.models import (
     ScriptCallClaim,
@@ -73,7 +75,6 @@ from mindroom.tool_system.worker_routing import (
     durable_conversation_scope,
     parse_tool_execution_identity_payload,
 )
-from mindroom.workflow_runs.faults import hold
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
@@ -114,9 +115,10 @@ _INDETERMINATE_ERROR = {
     "message": "The call was accepted, but its terminal result cannot be determined safely.",
     "retryable": False,
 }
+_REVOKED_GRANT_MESSAGE = "The requested tool is no longer available to this script run."
 _REVOKED_GRANT_ERROR = {
     "kind": "capability_revoked",
-    "message": "The requested tool is no longer available to this script run.",
+    "message": _REVOKED_GRANT_MESSAGE,
     "retryable": False,
 }
 _INVALID_RESULT_ERROR = {
@@ -244,6 +246,7 @@ class ScriptCheckTickSlot:
     error: str | None = None
     approval_denied: bool = False
     tool_denied: bool = False
+    denial_error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -541,8 +544,8 @@ class ScriptToolBroker:
             raise ScriptBrokerAuthenticationError(_CALL_UNAVAILABLE)
         try:
             return await self._execute_trusted_call(ScriptToolCallRequest(run.run_id, call_id, grant, arguments))
-        except (ScriptCapabilityError, ScriptBrokerAuthenticationError):
-            self._mark_script_check_tool_denied(run.run_id)
+        except (ScriptCapabilityError, ScriptBrokerAuthenticationError) as exc:
+            self._mark_script_check_tool_denied(run.run_id, reason=str(exc))
             raise
 
     async def _execute_trusted_call(self, request: ScriptToolCallRequest) -> ScriptCallRecord:
@@ -596,12 +599,14 @@ class ScriptToolBroker:
         """Return whether an active script_check tick runner currently owns *run_id*."""
         return run_id in self._check_ticks
 
-    def _mark_script_check_tool_denied(self, run_id: str, *, when: bool = True) -> None:
+    def _mark_script_check_tool_denied(self, run_id: str, *, when: bool = True, reason: str | None = None) -> None:
         if not when:
             return
         slot = self._check_ticks.get(run_id)
         if slot is not None and not slot.approval_denied:
             slot.tool_denied = True
+            if reason is not None and slot.denial_error is None:
+                slot.denial_error = reason
 
     def _authenticate_script_check(self, run_id: str, authorization: str | None) -> ScriptCheckTickSlot:
         run = self.authenticate(run_id, authorization)
@@ -683,7 +688,7 @@ class ScriptToolBroker:
                 try:
                     durable_run = await asyncio.to_thread(self.store.require_call_dispatch_allowed, call.run_id)
                 except ScriptCapabilityError:
-                    self._mark_script_check_tool_denied(call.run_id)
+                    self._mark_script_check_tool_denied(call.run_id, reason=_REVOKED_GRANT_MESSAGE)
                     return await self._publish_async(
                         call,
                         state=ScriptCallState.FAILED,
@@ -715,19 +720,20 @@ class ScriptToolBroker:
                 call,
                 correlation_id,
             )
-            # A failed connect raises before the call starts; the close finishes before its receipt is published.
-            async with toolkit_call_lifetime(prepared.toolkit, self._cleanups):
-                execution_started = True
-                # Workflows store whole results and their metadata; the shared shell SDK also needs the exit code.
-                structured = workflow or structured_shell
-                with structured_tool_result() if structured else nullcontext() as metadata:
-                    result = await self._run_prepared_execution(
-                        prepared,
-                        run=run,
-                        call=call,
-                        origin=origin,
-                        arguments=request.arguments,
-                    )
+            with agent_ai_policy_scope(prepared.context.current_config, run.agent_name):
+                # A failed connect raises before the call starts; the close finishes before its receipt is published.
+                async with toolkit_call_lifetime(prepared.toolkit, self._cleanups):
+                    execution_started = True
+                    # Workflows and the shared shell SDK use structured results.
+                    structured = workflow or structured_shell
+                    with structured_tool_result() if structured else nullcontext() as metadata:
+                        result = await self._run_prepared_execution(
+                            prepared,
+                            run=run,
+                            call=call,
+                            origin=origin,
+                            arguments=request.arguments,
+                        )
             if workflow:
                 # The tool's effect happened and its receipt is not saved yet: where a crash test stops MindRoom.
                 await hold("before_receipt")
@@ -737,10 +743,11 @@ class ScriptToolBroker:
                     or isinstance(result.error, ToolApprovalScriptError)
                     or (isinstance(result.value, ToolOutcome) and result.value.refused_by is not None)
                 )
-                self._mark_script_check_tool_denied(run.run_id, when=tool_refused)
+                message = sanitize_failure_text(result.failure_text)
+                self._mark_script_check_tool_denied(run.run_id, when=tool_refused, reason=message)
                 error = {
                     "kind": "approval_denied" if result.status == "denied" else "tool_failure",
-                    "message": sanitize_failure_text(result.failure_text),
+                    "message": message,
                     "retryable": False,
                 }
                 if metadata is not None and metadata.get("not_started") is True:
@@ -748,13 +755,12 @@ class ScriptToolBroker:
                     error["not_started"] = True
                 return await self._publish_async(call, state=ScriptCallState.FAILED, error=error, metadata=metadata)
             exit_code = (metadata or {}).get("exit_code") if structured_shell else None
-            with structured_tool_result(enabled=structured):
-                value = _strict_json_result(result.value, exit_code=exit_code)
+            value = _strict_json_result(result.value, structured=structured, exit_code=exit_code)
             return await self._publish_async(call, state=ScriptCallState.COMPLETED, result=value, metadata=metadata)
         except asyncio.CancelledError:
             raise
         except _CurrentGrantRevokedError:
-            self._mark_script_check_tool_denied(run.run_id)
+            self._mark_script_check_tool_denied(run.run_id, reason=_REVOKED_GRANT_MESSAGE)
             return await self._publish_async(call, state=ScriptCallState.FAILED, error=_REVOKED_GRANT_ERROR)
         except _InvalidToolResultError:
             return await self._publish_async(
@@ -764,13 +770,15 @@ class ScriptToolBroker:
                 metadata=metadata,
             )
         except (TypeError, ValueError) as exc:
-            self._mark_script_check_tool_denied(run.run_id, when=isinstance(exc, _AuthorityMismatchError))
+            message = sanitize_failure_text(failure_text(exc))
+            authority_mismatch = isinstance(exc, _AuthorityMismatchError)
+            self._mark_script_check_tool_denied(run.run_id, when=authority_mismatch, reason=message)
             return await self._publish_async(
                 call,
                 state=ScriptCallState.FAILED,
                 error={
                     "kind": "call_rejected",
-                    "message": sanitize_failure_text(failure_text(exc)),
+                    "message": message,
                     "retryable": False,
                 },
             )
@@ -910,12 +918,13 @@ class ScriptToolBroker:
         source_config = context.current_config
         if not self._live_authorization(run, config=source_config) or not run.launch_allows(call.grant):
             raise _CurrentGrantRevokedError
-        resolved = resolve_current_script_tool(
-            context,
-            call.grant,
-            run_kind=run.run_kind,
-            rejected_toolkit_cleanup=self._close_rejected_toolkit,
-        )
+        with agent_ai_policy_scope(source_config, run.agent_name):
+            resolved = resolve_current_script_tool(
+                context,
+                call.grant,
+                run_kind=run.run_kind,
+                rejected_toolkit_cleanup=self._close_rejected_toolkit,
+            )
         if resolved is None:
             raise _CurrentGrantRevokedError
         worker_authority = self.runtime_resolver.resolve_worker_authority(run, context=context)
@@ -1070,8 +1079,9 @@ async def _request_approval(runtime_resolver: ScriptRuntimeResolver, **request: 
 
 
 def _deny_script_check_approval(tick_slot: ScriptCheckTickSlot | None, reason: str) -> ToolApprovalDecision:
-    if tick_slot is not None:
+    if tick_slot is not None and not tick_slot.approval_denied:
         tick_slot.approval_denied = True
+        tick_slot.denial_error = reason
     return ToolApprovalDecision(approved=False, reason=reason)
 
 
@@ -1213,8 +1223,8 @@ def _shell_exit_completes(
     return not structured or type(code) is int
 
 
-def _strict_json_result(result: object, *, exit_code: object = None) -> object:
-    normalized = to_json_compatible(client_tool_result(result))
+def _strict_json_result(result: object, *, structured: bool, exit_code: object = None) -> object:
+    normalized = to_json_compatible(client_tool_result(result, structured=structured))
     if type(exit_code) is int:
         normalized = {"output": normalized, "exit_code": exit_code}
     try:

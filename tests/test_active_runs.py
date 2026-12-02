@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -15,6 +15,7 @@ import pytest
 from mindroom import interactive
 from mindroom.active_runs import _CURRENT_LEASE, ActiveRunPublisher, pause_current_active_run
 from mindroom.agent_cli.cli_approval_waits import CliApprovalWaits, CliWaiters
+from mindroom.agent_reply_membership import AgentReplyMembershipIndex
 from mindroom.coalescing.ingress_lanes import IngressRetryError
 from mindroom.config.participation import ParticipationConfig
 from mindroom.constants import ROUTER_AGENT_NAME
@@ -39,6 +40,7 @@ from mindroom.secret_request_cards import _job_awaits_requester
 from mindroom.tool_jobs.control import JobControl, job_control_context
 from mindroom.tool_jobs.runtime import BackgroundOutcome, ToolJobRuntime
 from mindroom.tool_system.worker_routing import ToolExecutionIdentity
+from mindroom.turn_record import FixedReply
 from mindroom.turns.facts import IngressFacts
 from mindroom.turns.interactive_selection import InteractiveSelections, InteractiveSelectionsDeps
 from mindroom.voice import ingress as voice_ingress_module
@@ -705,7 +707,7 @@ async def _admit_voice(
         {"can_publish_active_run": can_publish_active_run} if can_publish_active_run is not None else {}
     )
     deps = VoiceIngressDeps(
-        runtime=cast("Any", SimpleNamespace(config=config)),
+        runtime=cast("Any", SimpleNamespace(config=config, agent_reply_memberships=AgentReplyMembershipIndex())),
         logger=get_logger("test.voice_active_runs"),
         runtime_paths=test_runtime_paths(tmp_path),
         matrix_id=MatrixID.parse("@bot:localhost"),
@@ -714,6 +716,7 @@ async def _admit_voice(
         delivery_gateway=cast("Any", SimpleNamespace()),
         readiness=cast("Any", readiness),
         turn_policy=cast("Any", SimpleNamespace(not_for_this_agent=lambda *_a: not may_be_for_me)),
+        room_send_guard=lambda _room_id: nullcontext(),
         active_runs=active_runs,
         **extra_deps,
     )
@@ -1041,14 +1044,14 @@ async def test_response_runner_active_run_from_placeholder_through_finalization(
     assert _threads_of(client.puts[-1]) == []
 
     before_team = len(client.puts)
-    team_req = _TeamResponseRequest(member_names=("general",), team_mode="coordinate", rejection_message="rejected")
+    team_req = _TeamResponseRequest(member_names=("general",), team_mode="coordinate")
 
     async def check_team(*_a: object, **_kw: object) -> None:
         await _wait_for_puts(client, before_team + 1)
         assert _threads_of(client.puts[-1]) == ["$root"]
 
-    with _patch_turn_prep(runner, req, _settle_team_rejection=check_team):
-        assert await runner._run_locked_turn(req, team=team_req, participation=None) == Owned()
+    with _patch_turn_prep(runner, req, _settle_fixed_reply=check_team):
+        assert await runner._run_locked_turn(req, team=team_req, fixed_reply=FixedReply("rejected")) == Owned()
     await _wait_workers_done(publisher)
     assert _threads_of(client.puts[-1]) == []
 

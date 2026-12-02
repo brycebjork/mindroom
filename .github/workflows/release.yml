@@ -156,6 +156,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          MACOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MACOS_PROVISIONING_PROFILE_BASE64 }}
           APP_VERSION: ${{ inputs.release_ref }}
           BUILD_VERSION: ${{ github.run_number }}
           SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
@@ -165,6 +166,25 @@ jobs:
             echo "SPARKLE_PUBLIC_ED_KEY repository variable is required to enable Sparkle updates." >&2
             exit 1
           fi
+          if [[ -z "${MACOS_PROVISIONING_PROFILE_BASE64:-}" ]]; then
+            echo "MACOS_PROVISIONING_PROFILE_BASE64 repository secret is required for macOS Full Control." >&2
+            exit 1
+          fi
+          export PROVISIONING_PROFILE="$RUNNER_TEMP/mindroom.provisionprofile"
+          python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+
+          encoded_profile = "".join(os.environ["MACOS_PROVISIONING_PROFILE_BASE64"].split())
+          try:
+              profile = base64.b64decode(encoded_profile, validate=True)
+          except ValueError:
+              raise SystemExit("MACOS_PROVISIONING_PROFILE_BASE64 must be valid base64.") from None
+          if not profile:
+              raise SystemExit("MACOS_PROVISIONING_PROFILE_BASE64 decoded to an empty provisioning profile.")
+          Path(os.environ["PROVISIONING_PROFILE"]).write_bytes(profile)
+          PY
           NOTARIZE=1 macos/build-macos-app.sh --dmg
           ditto -c -k --keepParent dist/macos/MindRoom.app dist/macos/MindRoom.zip
       # Notarizing MindRoom.dmg notarizes every nested Mach-O binary by CDHash,

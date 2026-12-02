@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 import nio
 
-from mindroom.constants import ROUTE_EVENT_TYPE, ROUTE_REVISION_KEY, ROUTE_TEAM_OWNER_KEY, SILENT_SCHEDULE_EVENT_TYPE
+from mindroom.constants import ROUTE_EVENT_TYPE, ROUTE_REVISION_KEY, SILENT_SCHEDULE_EVENT_TYPE
 from mindroom.event_journal import (
     EventClass,
     EventKind,
@@ -33,7 +33,8 @@ from mindroom.matrix.media import (
     parse_matrix_media_event_source,
 )
 from mindroom.matrix.transport_progress import is_transport_progress_revision, is_unfinished_reply
-from mindroom.matrix_identifiers import has_agent_username
+from mindroom.matrix_identifiers import has_agent_username, storable_matrix_id
+from mindroom.router.route_event import ROUTE_CONTENT_FORBIDDEN_KEYS, ROUTE_SOURCE_MARKS
 from mindroom.tool_system.events import tool_markers_in_text
 
 if TYPE_CHECKING:
@@ -276,8 +277,7 @@ def _projected_event(
         return None
     content = event.source.get("content")
     content = content if isinstance(content, dict) else {}
-    # nio's schema requires a redaction to name its target, so a redaction that
-    # reaches here always has one. Room version 11 moved `redacts` into
+    # _ingested_kind checked the redaction target. Room version 11 moved `redacts` into
     # content, but servers still serve the top-level key over the
     # client-server API, which is what nio parses.
     redacts = event.redacts if isinstance(event, nio.RedactionEvent) else None
@@ -302,8 +302,8 @@ def _ingested_kind(parsed: nio.Event, sender_is_managed: Callable[[str], bool]) 
     if parsed.decrypted and (isinstance(parsed, nio.RedactionEvent) or "state_key" in parsed.source):
         # Redactions and state are never encrypted, so a decrypted one is a sender's claim the homeserver never checked.
         return None
-    if isinstance(parsed, nio.RedactionEvent) and not parsed.redacts:
-        # Nio's schema accepts an empty target, which deletes nothing and which batch validation would reject.
+    if isinstance(parsed, nio.RedactionEvent) and storable_matrix_id(parsed.redacts) is None:
+        # Nio can parse a target that batch validation would reject.
         return None
     kind = _event_kind(parsed)
     if kind in _MANAGED_SENDER_KINDS and not sender_is_managed(parsed.sender):
@@ -360,11 +360,10 @@ def parse_journal_event(stored: JournalEvent) -> nio.Event:
     security_metadata = source.pop(_SECURITY_METADATA_KEY, None)
     # What marks a message as a route is written only by the dispatch of a route event, so no stored event keeps a
     # mark of its own: not beside its content, and not in the content of anything but a route.
-    route_markers = {ROUTE_EVENT_TYPE, ROUTE_TEAM_OWNER_KEY}
-    for marker in route_markers:
+    for marker in ROUTE_SOURCE_MARKS:
         source.pop(marker, None)
     if stored.kind is not EventKind.ROUTE and isinstance(content := source.get("content"), dict):
-        source["content"] = {key: value for key, value in content.items() if key not in route_markers}
+        source["content"] = {key: value for key, value in content.items() if key not in ROUTE_CONTENT_FORBIDDEN_KEYS}
     event = parse_matrix_media_event_source(source) if stored.kind is EventKind.MEDIA else nio.Event.parse_event(source)
     if not isinstance(event, nio.Event) or event.event_id != stored.event_id:
         msg = f"Journal event {stored.event_id!r} does not replay as itself"

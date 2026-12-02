@@ -47,14 +47,17 @@ from mindroom.dispatch_source import (
     VOICE_SOURCE_KIND,
     source_kind_bypasses_coalescing,
 )
+from mindroom.event_journal.approval_signals import PausedReply
 from mindroom.execution_preparation import _messages_with_current_prompt
 from mindroom.matrix.segmented_messages import SEGMENT_COUNT_KEY
-from mindroom.mid_turn import MID_TURN_MODE_KEY
+from mindroom.message_target import MessageTarget
+from mindroom.mid_turn import MID_TURN_MODE_KEY, MidTurnGate, MidTurnMode, MidTurnOutcome
 from mindroom.model_selection import THREAD_MODEL_CONTENT_KEY
-from mindroom.response_lifecycle import QueuedHumanNoticeReservation
+from mindroom.response_lifecycle import QueuedHumanNoticeReservation, ResponseLifecycleCoordinator
 from mindroom.runtime_shutdown import SYNC_RESTART_SHUTDOWN
 from mindroom.timestamp_formatting import format_timestamp_ms
-from tests.conftest import live_turn_claim, make_ingress_facts, make_pending_event, turn_claim_is_live
+from mindroom.turn_record import SourceDisposition
+from tests.conftest import live_turn_claim, make_ingress_facts, make_pending_event, request_envelope, turn_claim_is_live
 from tests.turn_dispatch_helpers import nothing_else_queued
 
 if TYPE_CHECKING:
@@ -338,6 +341,49 @@ def test_prepared_turn_keeps_physical_event_and_carries_logical_batch() -> None:
     assert turn.handled_turn.source_event_ids == ("$a1:localhost", "$a2:localhost")
     assert set(turn.handled_turn.source_event_metadata) == {"$a1:localhost", "$a2:localhost"}
     assert turn.current_prompt_is_structured is True
+
+
+def test_goal_in_voice_and_media_batch_keeps_raw_source_prompts() -> None:
+    """Recognize the human transcript before the batch wraps it with the upload."""
+    upload = _image_pending("$image", 1_000)
+    voice = _voice_pending("$voice", "🎤 /goal inspect this", 2_000)
+    voice.facts = replace(voice.facts, physical_sender_is_human=True)
+    turn = build_prepared_turn(
+        requester_coalescing_key(upload.room.room_id, "$thread", upload.facts.run_requester_id),
+        [upload, voice],
+        queues_other_run=nothing_else_queued,
+        timestamp_formatter=lambda _timestamp: None,
+    )
+
+    assert turn.handled_turn.disposition_for() is SourceDisposition.GOAL
+    assert "<![CDATA[🎤 /goal inspect this]]>" in turn.event.body
+    assert turn.handled_turn.source_event_prompts is not None
+    assert turn.handled_turn.source_event_prompts["$voice"] == "🎤 /goal inspect this"
+    assert turn.media_events == (upload.event.raw_event,)
+
+
+def test_bare_goal_uses_a_substantive_sibling_as_its_task() -> None:
+    """The batch keeps both the bare modifier and the separately authored task."""
+    room = nio.MatrixRoom("!room:localhost", "@mindroom:localhost")
+    report = make_pending_event(
+        _text_event("$report", "Summarize the report", 1000),
+        room,
+        source_kind=MESSAGE_SOURCE_KIND,
+    )
+    bare = make_pending_event(_text_event("$goal", "/goal", 2000), room, source_kind=MESSAGE_SOURCE_KIND)
+    bare.facts = replace(bare.facts, physical_sender_is_human=True)
+    turn = build_prepared_turn(
+        requester_coalescing_key(room.room_id, None, report.facts.run_requester_id),
+        [report, bare],
+        queues_other_run=nothing_else_queued,
+        timestamp_formatter=lambda _timestamp: None,
+    )
+
+    assert turn.handled_turn.disposition_for() is SourceDisposition.GOAL
+    assert turn.current_prompt_is_structured
+    assert "<![CDATA[Summarize the report]]>" in turn.event.body
+    assert "<![CDATA[/goal]]>" in turn.event.body
+    assert turn.handled_turn.source_event_ids == ("$report", "$goal")
 
 
 def test_active_follow_up_prompt_renders_timestamp_attributes() -> None:
@@ -2461,8 +2507,111 @@ async def test_active_follow_up_turn_carries_the_notices_of_follow_ups_still_que
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "addressing", "active_requester_id"),
+    [
+        pytest.param(MidTurnMode.QUEUE, None, "@bob:localhost", id="unmentioned-queue"),
+        pytest.param(MidTurnMode.STEER, None, "@alice:localhost", id="explicit-steer"),
+        pytest.param(MidTurnMode.AUTO, None, "@bob:localhost", id="judged-correction"),
+        pytest.param(MidTurnMode.AUTO, True, "@bob:localhost", id="admitted-team-request"),
+        pytest.param(MidTurnMode.AUTO, None, "@alice:localhost", id="active-requesters-auto"),
+        pytest.param(MidTurnMode.AUTO, None, None, id="approval-hold-auto"),
+    ],
+)
+async def test_held_follow_ups_keep_their_indicators_and_fifo_order_across_requesters(
+    mode: MidTurnMode,
+    addressing: bool | None,
+    active_requester_id: str | None,
+) -> None:
+    """A handoff disarms still-queued follow-ups without clearing their live indicators."""
+    room = nio.MatrixRoom("!room:localhost", "@mindroom:localhost")
+    key = active_follow_up_coalescing_key(room.room_id, "$thread")
+    target = MessageTarget.resolve(room.room_id, key.thread_id, "$active")
+    alice, bob = "@alice:localhost", "@bob:localhost"
+    lifecycle = ResponseLifecycleCoordinator()
+    conversation = lifecycle._conversation_for(target)
+    conversation.bind_active_requester(active_requester_id)
+    lifecycle._hold_for_approval(PausedReply("principal", "approval", room.room_id, key.thread_id))
+    during_bob: list[tuple[dict[str, str], ...]] = []
+
+    async def dispatch_batch(batch: PreparedTurn) -> None:
+        for notice in batch.queued_follow_up_notices:
+            notice.disarm()
+        for notice in batch.notices:
+            notice.release()
+        if batch.handled_turn.source_event_ids == ("$bob",):
+            conversation.bind_active_requester(bob)
+            assert conversation.pending_message_snapshot() == ()
+            during_bob.append(snapshot())
+
+    gate = CoalescingGate(
+        dispatch_turn=dispatch_batch,
+        debounce_seconds=lambda: 0.0,
+        is_shutting_down=lambda: False,
+        wait_for_thread_response_idle=lifecycle.wait_for_thread_idle,
+    )
+    snapshot = lifecycle.pending_mid_turn_callback(target)
+    assert snapshot is not None
+    for event_id, requester, send_mode, mentions in (
+        ("$bob", bob, MidTurnMode.QUEUE, False),
+        ("$alice", alice, mode, addressing),
+        ("$later", alice, MidTurnMode.QUEUE, None),
+    ):
+        event = _text_event(event_id, "Update the report for May", 1_000_000)
+        event.source["content"][MID_TURN_MODE_KEY] = send_mode.value
+        envelope = request_envelope(target=target, reply_to_event_id=event_id, prompt=event.body, user_id=requester)
+        notice = lifecycle.reserve_waiting_human_message(
+            target=target,
+            response_envelope=envelope,
+            mentions_nobody=mentions is None,
+            mode=send_mode,
+        )
+        assert notice is not None
+        pending = make_pending_event(
+            event,
+            room,
+            source_kind=MESSAGE_SOURCE_KIND,
+            requester_user_id=requester,
+            notice=notice,
+        )
+        pending.event = replace(pending.event, for_another_participant=mentions)
+        await _admit_ready(gate, key, pending)
+
+    if active_requester_id is None:
+        # Alice resumes the approval after both people queued messages; her requester was unbound on admission.
+        conversation.bind_active_requester(alice)
+    judge = None
+    if mode is MidTurnMode.AUTO and addressing is None and active_requester_id == bob:
+        judge = MidTurnGate(
+            active_text="Update the report for April",
+            evaluate=AsyncMock(return_value=False),
+            on_stop=conversation.mark_stopped_reply,
+        )
+        conversation.mid_turn_gate = judge
+        outcome = await judge.decide(conversation.interrupting_snapshot(), current=lambda: True)
+        assert outcome is MidTurnOutcome.CANNOT_WAIT
+    before_handoff = snapshot()
+    if judge is not None:
+        judge.report_stop()
+    conversation.mid_turn_gate = None
+    conversation.bind_active_requester(None)  # The active reply clears this before dispatch disarms notices.
+    lifecycle._release_approval_hold("approval")
+    await gate.drain_all()
+
+    alice_queued = {"event_id": "$alice", "state": "queued"}
+    later_queued = {"event_id": "$later", "state": "queued"}
+    assert during_bob == [(alice_queued, later_queued)]
+    assert before_handoff == (
+        {"event_id": "$bob", "state": "queued"},
+        {**alice_queued, "state": "steering" if judge is not None or mode is MidTurnMode.STEER else "queued"},
+        later_queued,
+    )
+    assert snapshot() == ()
+
+
+@pytest.mark.asyncio
 async def test_requester_turn_carries_no_queued_follow_up_notices() -> None:
-    """Only an active response's follow-up batch releases the notices of what still waits behind it."""
+    """Only an active response's follow-up batch disarms notices of what still waits behind it."""
     key = CoalescingKey("!room:localhost", "$thread:localhost", RequesterCoalescingOwner("@alice:localhost"))
     room = nio.MatrixRoom("!room:localhost", "@mindroom:localhost")
     flushed: list[tuple[QueuedHumanNoticeReservation, ...]] = []

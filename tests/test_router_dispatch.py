@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import nio
 import pytest
@@ -39,6 +39,7 @@ from tests.access_schema_support import with_current_room_member_access
 from tests.bot_helpers import (
     AgentBotTestBase,
     _attachment_record_stub,
+    _matrix_room,
     _room_send_response,
     _runtime_bound_config,
     _wrap_extracted_collaborators,
@@ -123,6 +124,14 @@ def mock_agent_user() -> AgentMatrixUser:
     return make_mock_agent_user()
 
 
+def _router_room(router_id: str) -> nio.MatrixRoom:
+    return _matrix_room(
+        "!test:localhost",
+        router_id,
+        user_ids=(router_id, "@mindroom_calculator:localhost", "@mindroom_general:localhost", "@user:localhost"),
+    )
+
+
 class TestAgentBot(AgentBotTestBase):
     """Bot behavior tests moved verbatim from tests/test_multi_agent_bot.py."""
 
@@ -188,17 +197,17 @@ class TestAgentBot(AgentBotTestBase):
             requester_user_id="@user:localhost",
             extra_content={"com.mindroom.original_sender": "@user:localhost"},
             media_events=[event],
-            handled_turn=None,
+            handled_turn=ANY,
             prompt_is_structured=False,
             mid_turn_mode=MidTurnMode.AUTO,
         )
 
     @pytest.mark.asyncio
-    async def test_a_turn_whose_one_source_is_its_routed_media_hands_the_relay_no_record(
+    async def test_a_turn_whose_one_source_is_its_routed_media_passes_its_record(
         self,
         tmp_path: Path,
     ) -> None:
-        """A one-source turn routed as its media event needs no tracked record, even when its text event differs."""
+        """A one-source turn routed as its media event still carries its prepared source record."""
         config = self._config_for_storage(tmp_path)
         bot = make_test_agent_bot(make_mock_agent_user(), config=config, runtime_paths=runtime_paths_for(config))
         room = nio.MatrixRoom(room_id="!test:localhost", own_user_id=bot.agent_user.user_id)
@@ -234,7 +243,7 @@ class TestAgentBot(AgentBotTestBase):
             await bot._turn_dispatcher._execute_route_plan(prepared, None)
 
         assert relay.await_args.args[2] is image
-        assert relay.await_args.kwargs["handled_turn"] is None
+        assert relay.await_args.kwargs["handled_turn"] == turn.handled_turn
 
     @pytest.mark.asyncio
     async def test_a_turn_that_is_no_route_needs_no_content_to_pass_the_route_reader(self, tmp_path: Path) -> None:
@@ -710,16 +719,7 @@ class TestAgentBot(AgentBotTestBase):
         _wrap_extracted_collaborators(bot)
         bot.client = AsyncMock()
 
-        room = MagicMock(spec=nio.MatrixRoom)
-        room.room_id = "!test:localhost"
-        room.members_synced = True
-        room.canonical_alias = None
-        room.users = {
-            "@mindroom_router:localhost": MagicMock(),
-            "@mindroom_calculator:localhost": MagicMock(),
-            "@mindroom_general:localhost": MagicMock(),
-            "@user:localhost": MagicMock(),
-        }
+        room = _router_room(bot.matrix_id.full_id)
 
         text_event = self._make_handler_event("message", sender="@user:localhost", event_id="$route_text")
         text_event.body = "help me"
@@ -766,16 +766,7 @@ class TestAgentBot(AgentBotTestBase):
         _wrap_extracted_collaborators(bot)
         bot.client = AsyncMock()
 
-        room = MagicMock(spec=nio.MatrixRoom)
-        room.room_id = "!test:localhost"
-        room.members_synced = True
-        room.canonical_alias = None
-        room.users = {
-            "@mindroom_router:localhost": MagicMock(),
-            "@mindroom_calculator:localhost": MagicMock(),
-            "@mindroom_general:localhost": MagicMock(),
-            "@user:localhost": MagicMock(),
-        }
+        room = _router_room(bot.matrix_id.full_id)
         event = self._make_handler_event(
             "message",
             sender="@mindroom_router:localhost",

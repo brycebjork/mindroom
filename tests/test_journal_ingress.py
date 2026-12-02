@@ -20,6 +20,7 @@ from mindroom.constants import (
     HOOK_SOURCE_KEY,
     ORIGINAL_SENDER_KEY,
     ROUTE_EVENT_TYPE,
+    ROUTE_HAS_MEDIA_KEY,
     ROUTE_PROMPT_FILE_KEY,
     ROUTE_REVISION_KEY,
     ROUTE_TEAM_OWNER_KEY,
@@ -5452,8 +5453,8 @@ class TestRouteDispatch:
     ) -> None:
         """The responder answers the event the route names, in the thread it names, and reads no text for people.
 
-        Only the relay context a responder reads comes along: a route cannot make its message a hook's, a
-        finished reply, or one written for somebody else.
+        Only the relay context a responder reads comes along: a route cannot make its message an arbitrary
+        hook's, a finished reply, or one written for somebody else.
         """
         event = route_event(
             "$route",
@@ -5499,6 +5500,36 @@ class TestRouteDispatch:
         # What makes the message a route is outside its content, where only this dispatch writes.
         assert delivered.source[ROUTE_EVENT_TYPE] == ["$earlier", "$question"]
 
+    @pytest.mark.parametrize(
+        ("hook_source", "preserved"),
+        [
+            pytest.param("event_source:slack", True, id="slack-watch"),
+            pytest.param("event_source:github:gh", True, id="github-watch"),
+            pytest.param("github_pr:poll", True, id="pr-watch"),
+            pytest.param("plugin/hook", False, id="arbitrary-hook"),
+            pytest.param(["github_pr:poll"], False, id="non-string"),
+        ],
+    )
+    async def test_route_normalization_preserves_only_watch_hook_provenance(
+        self,
+        alice: PrincipalStore,
+        hook_source: object,
+        preserved: bool,
+    ) -> None:
+        """Watch restrictions survive routing, but arbitrary hooks do not gain ownership of the message."""
+        event = route_event(
+            "$route",
+            extra_content={HOOK_SOURCE_KEY: hook_source},
+        )
+
+        [delivered] = await self._delivered(alice, event)
+
+        content = delivered.source["content"]
+        if preserved:
+            assert content[HOOK_SOURCE_KEY] == hook_source
+        else:
+            assert HOOK_SOURCE_KEY not in content
+
     async def test_a_message_that_carries_the_mark_of_a_route_reaches_its_callback_without_it(
         self,
         alice: PrincipalStore,
@@ -5507,6 +5538,8 @@ class TestRouteDispatch:
         event = text_event("$message", "an ordinary message", sender="@mindroom_other:example.org")
         event.source[ROUTE_EVENT_TYPE] = ["$question"]
         event.source[ROUTE_TEAM_OWNER_KEY] = BOT
+        event.source[ROUTE_HAS_MEDIA_KEY] = True
+        event.source["content"][ROUTE_HAS_MEDIA_KEY] = True
         event.source["content"][ROUTE_EVENT_TYPE] = {"entity": BOT, "event_ids": ["$question"]}
         event.source["content"][ROUTE_TEAM_OWNER_KEY] = BOT
 
@@ -5516,6 +5549,26 @@ class TestRouteDispatch:
         route_markers = {ROUTE_EVENT_TYPE, ROUTE_TEAM_OWNER_KEY}
         assert route_markers.isdisjoint(delivered.source)
         assert route_markers.isdisjoint(delivered.source["content"])
+        assert ROUTE_HAS_MEDIA_KEY not in delivered.source
+        assert delivered.source["content"][ROUTE_HAS_MEDIA_KEY] is True
+
+    @pytest.mark.parametrize("has_media", [None, False, True], ids=["legacy", "no-media", "media"])
+    async def test_only_wire_has_media_sets_the_normalized_route_mark(
+        self,
+        alice: PrincipalStore,
+        has_media: bool | None,
+    ) -> None:
+        """A route's own wire flag wins; a legacy route never inherits a normalized flag from storage."""
+        route: dict[str, object] = {"entity": BOT, "event_ids": ["$question"]}
+        if has_media is not None:
+            route["has_media"] = has_media
+        event = route_event("$route", route=route)
+        event.source[ROUTE_HAS_MEDIA_KEY] = not has_media
+
+        [delivered] = await self._delivered(alice, event)
+
+        assert (ROUTE_HAS_MEDIA_KEY in delivered.source) is (has_media is not None)
+        assert delivered.source.get(ROUTE_HAS_MEDIA_KEY) is has_media
 
     async def test_a_message_that_says_which_edit_its_text_is_reaches_its_callback_without_that(
         self,

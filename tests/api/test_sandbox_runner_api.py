@@ -447,6 +447,8 @@ def test_startup_manifest_rewritten_after_startup_changes_nothing(
 
     A Kubernetes primary rewrites the manifest for a replacement pod before the old pod stops serving.
     """
+    if os.name == "posix":
+        monkeypatch.setattr(os, "geteuid", lambda: 1000)
     payload_runtime = _dedicated_worker_manifest_runtime(tmp_path)
     manifest_path = _write_startup_manifest(runtime_paths=payload_runtime, public_runtime=True)
     _set_startup_manifest(monkeypatch, manifest_path=manifest_path)
@@ -566,6 +568,34 @@ def test_lifespan_scrubs_runner_token_before_loading_plugins(
 
     assert capture_path.read_text(encoding="utf-8") == ""
     assert sandbox_runner_module.app_runner_token(app) == "runner-secret"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX effective user check")
+@pytest.mark.parametrize("initialized", [False, True])
+def test_dedicated_lifespan_rejects_root_before_loading_config_or_plugins(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    initialized: bool,
+) -> None:
+    """Neither manifest startup nor explicit app initialization can run plugin code as root."""
+    paths = _dedicated_worker_manifest_runtime(tmp_path)
+    app = FastAPI(lifespan=sandbox_runner_app_module._lifespan)
+
+    def unexpected_load(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Root dedicated runner reached config or plugin loading")
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(sandbox_runner_module, "_runtime_config_or_empty", unexpected_load)
+    monkeypatch.setattr(sandbox_runner_module, "refresh_plugins", unexpected_load)
+    if initialized:
+        with pytest.raises(RuntimeError, match="non-root"):
+            sandbox_runner_module.initialize_sandbox_runner_app(app, paths, runner_token=SANDBOX_TOKEN)
+    else:
+        _set_startup_manifest(monkeypatch, manifest_path=_write_startup_manifest(runtime_paths=paths))
+        monkeypatch.setenv("MINDROOM_SANDBOX_PROXY_TOKEN", SANDBOX_TOKEN)
+        with pytest.raises(RuntimeError, match="non-root"), TestClient(app):
+            pass
 
 
 def test_lifespan_reuses_initialized_runner_context_without_reloading_disk_config(tmp_path: Path) -> None:
@@ -1987,6 +2017,41 @@ def test_subprocess_config_projection_keeps_effective_policy_and_omits_agents() 
             "tool_output_auto_save_threshold_bytes": 51200,
         },
     }
+
+
+def test_docker_policy_only_snapshot_keeps_projected_startup_paths(tmp_path: Path) -> None:
+    """A Docker request overlays AI policy without replacing its container-relative startup config."""
+    paths = resolve_runtime_paths(
+        config_path=tmp_path / "config.yaml",
+        process_env={"MINDROOM_SANDBOX_DEDICATED_WORKER_KEY": "v1:test:agent:code"},
+    )
+    startup = Config.model_validate(
+        {"agents": {"code": {"display_name": "Code"}}, "knowledge_bases": {"docs": {"path": "/projected/docs"}}},
+    )
+    app = FastAPI()
+    sandbox_runner_module.initialize_sandbox_runner_app(app, paths, config=startup)
+
+    config = sandbox_runner_module.request_runtime_config(app, {"ai_policy": {"default": []}})
+
+    assert config.agents == startup.agents
+    assert config.knowledge_bases == startup.knowledge_bases
+    assert config.ai_policy is not None
+    assert config.ai_policy.default == []
+    assert startup.ai_policy is None
+
+
+@pytest.mark.parametrize("tool_name", ["openai", "groq", "agentql"])
+def test_subprocess_config_projection_keeps_ai_policy_for_builtin_tools(tool_name: str) -> None:
+    """An AI-service toolkit's subprocess receives the same outbound policy as the runner."""
+    config = Config.model_validate(
+        {"ai_policy": {"default": ["trusted"], "purposes": {"ai_tool": []}, "tool_tags": {tool_name: ["trusted"]}}},
+    )
+
+    payload = yaml_io.safe_load(sandbox_runner_module._subprocess_config_yaml(config, tool_name))
+
+    assert config.ai_policy is not None
+    assert payload["ai_policy"] == config.ai_policy.model_dump()
+    assert Config.model_validate(payload).ai_policy == config.ai_policy
 
 
 def test_subprocess_config_projection_keeps_agent_file_access() -> None:

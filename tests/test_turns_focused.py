@@ -20,14 +20,16 @@ from dataclasses import dataclass, field, fields, replace
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
+import httpx
 import nio
 import pytest
 from pydantic import ValidationError
 from structlog.testing import capture_logs
 
 from mindroom import constants, interactive
+from mindroom.ai_policy import AIPolicyError
 from mindroom.ai_runtime import queued_message_signal_context, queued_notice_after_tool_batch
 from mindroom.attachments.storage import register_local_attachment
 from mindroom.authorization import ReplyMembershipPendingError
@@ -40,6 +42,7 @@ from mindroom.coalescing.batch import (
     RequesterCoalescingOwner,
     active_follow_up_coalescing_key,
     build_prepared_turn,
+    pending_event_addressing,
     requester_coalescing_key,
 )
 from mindroom.coalescing.gate import CoalescingGate, IngressAdmissionClosedError, ReadyPendingEvent
@@ -49,16 +52,20 @@ from mindroom.config.access import ResponderAccessConfig
 from mindroom.config.agent import AgentConfig
 from mindroom.config.judgment import LLMJudgmentConfig
 from mindroom.config.main import Config
-from mindroom.config.models import DefaultsConfig, ModelConfig
+from mindroom.config.models import DefaultsConfig, ModelConfig, RouterConfig
 from mindroom.config.participation import ParticipationConfig
+from mindroom.config.personal_agents import PersonalAgentRoster, PersonalAgentRosterEntry, personal_agent_roster_path
 from mindroom.config.plugin import PluginEntryConfig
+from mindroom.config.voice import VoiceSTTConfig
 from mindroom.constants import DURABLE_DELIVERY_ID_KEY, ROUTER_AGENT_NAME, WAKE_MENTIONED_KEY
+from mindroom.contacts.store import ContactParty, ContactRecord, ContactSide, update_contacts
 from mindroom.conversation_resolver import ConversationResolver, ConversationResolverDeps, MessageContext
 from mindroom.conversation_state_writer import ConversationStateWriter, ConversationStateWriterDeps
 from mindroom.credentials.manager import get_runtime_credentials_manager
 from mindroom.desktop.credentials import load_desktop_credentials, save_desktop_credentials
 from mindroom.dispatch_callback_outcome import TurnDispatchOutcome
 from mindroom.dispatch_handoff import PreparedIngress
+from mindroom.dispatch_recovery_context import turn_dispatch_recovery_scope
 from mindroom.dispatch_source import (
     EDIT_SOURCE_KIND,
     EXTERNAL_TRIGGER_SOURCE_KIND,
@@ -104,14 +111,17 @@ from mindroom.inbound_turn_normalizer import (
     InboundTurnNormalizer,
     InboundTurnNormalizerDeps,
     TextNormalizationRequest,
+    VoiceNormalizationRequest,
     _VoiceNormalizationResult,
 )
 from mindroom.ingress_validation import IngressValidator, IngressValidatorDeps
 from mindroom.interactive_models import InteractivePrompt, interactive_prompt_content
 from mindroom.journal_dispatch import JournalCallbacks, JournalDispatcher, _route_as_message
+from mindroom.llm.media import Audio
 from mindroom.llm.messages import Message
 from mindroom.logging_config import get_logger
 from mindroom.matrix.client_delivery import build_edit_event_content
+from mindroom.matrix.client_visible_messages import RawRoomEventResponse
 from mindroom.matrix.conversation_reads import ConversationReader  # noqa: TC001
 from mindroom.matrix.journal_ingress import _inbound_event, _projected_event
 from mindroom.matrix.large_messages import prepare_large_message
@@ -139,13 +149,12 @@ from mindroom.runtime_shutdown import ORDERLY_SHUTDOWN
 from mindroom.scheduling.executor import _prepare_scheduled_trigger
 from mindroom.scheduling.tasks import ScheduledWorkflow
 from mindroom.steward_duties import runs_room_hooks
-from mindroom.teams.spec import TeamMode
 from mindroom.thread_models import resolve_thread_model_override
-from mindroom.thread_utils import check_agent_mentioned
+from mindroom.thread_utils import analyze_message_mentions
 from mindroom.tool_system.runtime_context import ToolRuntimeSupport
 from mindroom.turn_origin import TurnIntent
 from mindroom.turn_policy import PreparedDispatch, ResponseAction, TurnPolicy
-from mindroom.turn_record import PreparedVoiceSource, TurnRecord
+from mindroom.turn_record import PreparedVoiceSource, SourceDisposition, TurnRecord
 from mindroom.turn_store import (
     ClaimContended,
     ClaimRefused,
@@ -163,10 +172,17 @@ from mindroom.turns.interactive_selection import (
 )
 from mindroom.turns.queued_notice import mark_waiting_for_approval
 from mindroom.visible_response_reconciliation import VisibleResponseReconciler, VisibleResponseReconcilerDeps
+from mindroom.voice import handler as voice_handler
 from mindroom.voice.ingress import VoiceIngress, VoiceIngressDeps
 from mindroom.voice.readiness import VoiceReadiness
 from mindroom.voice.visible_voice_echo import VisibleVoiceEchoLifecycle
-from tests.access_schema_support import refresh_memberships, with_responder_access
+from tests.access_schema_support import (
+    joined_members_response,
+    member_event,
+    refresh_memberships,
+    with_responder_access,
+)
+from tests.ai_policy_helpers import forbid_outbound_network as forbid_outbound_network  # noqa: PLC0414 - pytest fixture
 from tests.authorization_helpers import (
     make_test_turn_policy_deps,
 )
@@ -186,10 +202,11 @@ from tests.conftest import (
     test_runtime_paths,
 )
 from tests.fakes.scripted_model import ScriptedModel, answer
+from tests.identity_helpers import persist_entity_accounts
 from tests.journal_helpers import admit_dispatch_event
 from tests.reply_span_helpers import no_reply_jobs
 from tests.runtime_fakes import ReadyRuntime, ready_runtime
-from tests.turn_dispatch_helpers import make_test_turn, nothing_else_queued
+from tests.turn_dispatch_helpers import make_test_turn, mentioned_voice_event, nothing_else_queued
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping
@@ -205,6 +222,7 @@ if TYPE_CHECKING:
     from mindroom.matrix.thread_history_result import ThreadHistoryResult
     from mindroom.response_runner import ResponseRunner
     from mindroom.teams.formation import TeamResolution
+    from mindroom.turn_record import FixedReply
     from mindroom.turns.facts import IngressFacts
 
 _ROOM_ID = "!focused:localhost"
@@ -259,6 +277,7 @@ class _RecordingConversations:
         mentions_nobody: bool = False,  # noqa: ARG002
         transcript: str | None = None,  # noqa: ARG002
         mode: MidTurnMode = MidTurnMode.AUTO,  # noqa: ARG002
+        visible_event_ids: tuple[str, ...] | None = None,  # noqa: ARG002
     ) -> QueuedHumanNoticeReservation | None:
         """Reserve nothing, as a conversation with no running reply does, for a call the coordinator would accept."""
         assert target.lifecycle_key == response_envelope.target.lifecycle_key
@@ -286,6 +305,8 @@ class _RecordingResponseRunner:
     # Participation declined the turn before any reply existed, leaving its caller to record and settle it.
     complete_without_response: bool = False
     requests: list[ResponseRequest] = field(default_factory=list)
+    model_responses_started: int = 0
+    fixed_replies: list[tuple[ResponseRequest, FixedReply]] = field(default_factory=list)
     response_started: asyncio.Event = field(default_factory=asyncio.Event)
     inbox_tasks: list[asyncio.Task[None]] = field(default_factory=list)
     recovery_proof_checks: list[Callable[[], Awaitable[bool]]] = field(default_factory=list)
@@ -347,13 +368,23 @@ class _RecordingResponseRunner:
             request.on_lifecycle_lock_acquired()
         if (fate := await _suppressed_before_reply(request)) is not None:
             return fate
+        preparation = request.payload_preparation
+        if preparation is not None and preparation.on_model_response_selected is not None:
+            await preparation.on_model_response_selected()
         if self.complete_without_response:
             return Unclaimed(UnclaimedReason.DECLINED)
+        self.model_responses_started += 1
         if self.answers and self.answered is not None:
             await self.answered(request.sources.logical_source_event_ids)
         if self.deferred_sync_restart_error is not None:
             raise self.deferred_sync_restart_error
         # The reply's records own the sources, whether or not they answered them.
+        return Owned()
+
+    async def deliver_fixed_reply(self, request: ResponseRequest, reply: FixedReply) -> SourceFate:
+        self.fixed_replies.append((request, reply))
+        if request.on_lifecycle_lock_acquired is not None:
+            request.on_lifecycle_lock_acquired()
         return Owned()
 
     async def generate_team_response_helper(
@@ -369,6 +400,10 @@ class _RecordingResponseRunner:
             request.on_lifecycle_lock_acquired()
         if (fate := await _suppressed_before_reply(request)) is not None:
             return fate
+        preparation = request.payload_preparation
+        if preparation is not None and preparation.on_model_response_selected is not None:
+            await preparation.on_model_response_selected()
+        self.model_responses_started += 1
         if self.answers and self.answered is not None:
             await self.answered(request.sources.logical_source_event_ids)
         return Owned()
@@ -481,8 +516,14 @@ class _SpyTurnPolicy:
     def adaptive_participation(self, **kwargs: Any) -> Any:  # noqa: ANN401
         return self.inner.adaptive_participation(**kwargs)
 
-    def routes_for_sender_in_room(self, sender_id: str, room_id: str) -> bool:
-        return self.inner.routes_for_sender_in_room(sender_id, room_id)
+    def routes_for_sender_in_room(
+        self,
+        sender_id: str,
+        room_id: str,
+        *,
+        observed_room: nio.MatrixRoom | None = None,
+    ) -> bool:
+        return self.inner.routes_for_sender_in_room(sender_id, room_id, observed_room=observed_room)
 
     def is_room_steward(self, room_id: str) -> bool:
         return self.inner.is_room_steward(room_id)
@@ -832,6 +873,7 @@ def _build_harness(
             delivery_gateway=cast("DeliveryGateway", gateway),
             readiness=VoiceReadiness(normalizer=normalizer, turn_store=turn_store, logger=logger),
             turn_policy=cast("TurnPolicy", policy),
+            room_send_guard=ingress_validator.room_send_guard,
         ),
     )
     dispatcher = TurnDispatcher(
@@ -1517,20 +1559,29 @@ async def test_recovery_prefers_untracked_terminal_fallback_over_persisted_place
 ) -> None:
     """A hard crash after fallback send must adopt that terminal event, not its failed placeholder."""
     harness = _build_harness(config, tmp_path)
-    pending_turn = await harness.turn_store.record_pending_turn(
-        _in_room(TurnRecord.create([_EVENT_ID], response_event_id="$placeholder:localhost", completed=False)),
+    visible_responses = harness.dispatcher.deps.visible_responses
+    record = TurnRecord.create([_EVENT_ID], completed=False)
+    target = MessageTarget.resolve(_ROOM_ID, None, _EVENT_ID)
+    pending_turn, existing = await visible_responses.prepare_visible_delivery_turn(
+        record,
+        requester_id=_SENDER,
+        target=target,
     )
     assert pending_turn is not None
+    assert existing is None
+    await harness.turn_store.record_placeholder(pending_turn, "$placeholder:localhost")
 
     with patch(
         "mindroom.visible_response_reconciliation.find_response_event_ids_via_room_messages",
         return_value=frozenset({"$fallback:localhost"}),
     ) as find_response_event_ids:
-        recovered = await harness.dispatcher.deps.visible_responses.recovered_response_event_id(
-            pending_turn.record,
-            room_id=_ROOM_ID,
+        prepared, recovered = await visible_responses.prepare_visible_delivery_turn(
+            record,
+            requester_id=_SENDER,
+            target=target,
         )
 
+    assert prepared is not None
     assert recovered == "$fallback:localhost"
     response_filter = find_response_event_ids.await_args.kwargs["response_source_filter"]
     assert response_filter({"content": {constants.STREAM_STATUS_KEY: constants.STREAM_STATUS_COMPLETED}})
@@ -2303,26 +2354,155 @@ async def test_a_late_reply_denial_at_ingress_settles_its_event_inside_the_fence
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_not_ready_command_waits_for_reload_before_claiming_its_owner(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed lookup after precheck must wait for replacement access before saving a command owner."""
+    with_responder_access(config, "general", users=[_SENDER])
+    replacement = bind_runtime_paths(config.model_copy(deep=True), runtime_paths_for(config))
+    with_responder_access(replacement, "general", users=[_OWNER])
+    harness = _build_harness(config, tmp_path)
+    room = _joined_room(config, "general")
+    event = _text_event("!help", event_id="$unplaced-during-reload:localhost")
+    event.source["content"]["m.mentions"] = {"user_ids": [room.own_user_id]}
+    gate = harness.runtime.response_admission_gate
+    journal = harness.runtime.orchestrator.event_journal_store()
+
+    async def unresolved(*_args: object) -> str | None:
+        assert gate.close_if_idle()  # Precheck passed; reload starts before the notice decision.
+        raise ThreadMembershipLookupError
+
+    monkeypatch.setattr(harness.ingress.deps.resolver, "coalescing_thread_id", unresolved)
+    gate_wait_started = _observe_admission_wait(harness, monkeypatch)
+    delivery = asyncio.create_task(harness.ingress.handle_text_event(room, event))
+    try:
+        await asyncio.wait_for(gate_wait_started.wait(), timeout=3)
+        owner_while_closed = await journal.room_event_owner(room.room_id, event.event_id, "command")
+        harness.runtime.orchestrator.config = replacement
+    finally:
+        gate.reopen()
+        outcome = await asyncio.wait_for(delivery, timeout=3)
+
+    assert owner_while_closed is None
+    assert outcome is TurnDispatchOutcome.INTENTIONALLY_IGNORED
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") is None
+    assert harness.gateway.sent == []
+    assert harness.ignored_dispatch_sources == [(event.event_id,)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_not_ready_command_with_late_membership_uncertainty_is_not_settled(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An admitted bot leaves a command unsettled when ownership awaits another candidate's membership."""
+    with_responder_access(config, "general", users=[_SENDER])
+    with_responder_access(config, "research", current_room_members=True)
+    harness = _build_harness(config, tmp_path)
+    room = _joined_room(config, "general", "research", requester=_SENDER)
+    event = _text_event("!help", event_id="$unplaced-during-refresh:localhost")
+    observer = make_matrix_client_mock(user_id=_entity_user_id(config, ROUTER_AGENT_NAME))
+    observer.joined_rooms.return_value = nio.JoinedRoomsResponse(rooms=[room.room_id])
+    observer.joined_members.return_value = joined_members_response(room.room_id, _SENDER)
+    memberships = harness.runtime.agent_reply_memberships
+    runtime_paths = runtime_paths_for(config)
+    await refresh_memberships(memberships, config, runtime_paths, observer)
+    assert memberships.is_current_room_member(_SENDER, room.room_id, config, runtime_paths)
+
+    async def unresolved(*_args: object) -> str | None:
+        memberships.invalidate(config, reason="uncertain_sync_response")
+        assert harness.policy.can_reply_to_sender_in_room(_SENDER, room.room_id)
+        raise ThreadMembershipLookupError
+
+    aims_command_at_me = harness.policy.aims_command_at_me
+    admission_counts: list[int] = []
+
+    async def observe_ownership_decision(*args: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        admission_counts.append(harness.runtime.response_admission_gate.in_flight_response_count)
+        return await aims_command_at_me(*args, **kwargs)
+
+    monkeypatch.setattr(harness.ingress.deps.resolver, "coalescing_thread_id", unresolved)
+    monkeypatch.setattr(harness.policy, "aims_command_at_me", observe_ownership_decision)
+
+    with pytest.raises(ReplyMembershipPendingError):
+        await harness.ingress.handle_text_event(room, event)
+
+    assert admission_counts == [1]
+    journal = harness.runtime.orchestrator.event_journal_store()
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") is None
+    assert harness.gateway.sent == []
+    assert harness.ignored_dispatch_sources == []
+    assert not harness.turn_store.has_live_turn_claim(event.event_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("mentioned", [False, True], ids=["unmentioned", "mentioned"])
+async def test_not_ready_command_from_managed_speaker_needs_a_mention(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mentioned: bool,
+) -> None:
+    """A managed speaker writing for an admitted requester needs to name the responder, even on lookup failure."""
+    with_responder_access(config, "general", users=[_SENDER])
+    harness = _build_harness(config, tmp_path)
+    room = _joined_room(config, "general", "research")
+    event = _text_event("!help", sender=_entity_user_id(config, "research"))
+    event.source["content"][constants.ACTING_REQUESTER_KEY] = _SENDER
+    if mentioned:
+        event.source["content"]["m.mentions"] = {"user_ids": [room.own_user_id]}
+    monkeypatch.setattr(
+        harness.ingress.deps.resolver,
+        "coalescing_thread_id",
+        AsyncMock(side_effect=ThreadMembershipLookupError),
+    )
+
+    outcome = await harness.ingress.handle_text_event(room, event)
+
+    journal = harness.runtime.orchestrator.event_journal_store()
+    expected_owner = room.own_user_id if mentioned else None
+    assert outcome is TurnDispatchOutcome.INTENTIONALLY_IGNORED
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") == expected_owner
+    assert len(harness.gateway.sent) == int(mentioned)
+    assert harness.ignored_dispatch_sources == ([] if mentioned else [(event.event_id,)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_absent", [True, False])
 @pytest.mark.parametrize("agent_name", ["general", "research", ROUTER_AGENT_NAME])
 async def test_command_target_not_ready_notice_comes_from_the_commands_owner(
     config: Config,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     agent_name: str,
+    *,
+    target_absent: bool,
 ) -> None:
     """Only the bot a command is aimed at says its conversation is not resolved yet."""
     harness = _build_harness(config, tmp_path, agent_name=agent_name)
-    room = _room_with_members(config, "general", "research", ROUTER_AGENT_NAME)
+    names = ("general", ROUTER_AGENT_NAME) if target_absent else ("general", "research", ROUTER_AGENT_NAME)
+    room = _room_with_members(config, *names)
+    room.members_synced = True
+    event = _text_event("@Research !help" if target_absent else "!help", event_id="$unplaced:localhost")
+    if target_absent:
+        event.source["content"]["m.mentions"] = {"user_ids": [_entity_user_id(config, "research")]}
 
     async def unresolved(*_args: object) -> str | None:
         raise ThreadMembershipLookupError
 
     monkeypatch.setattr(harness.ingress.deps.resolver, "coalescing_thread_id", unresolved)
 
-    outcome = await harness.ingress.handle_text_event(room, _text_event("!help", event_id="$unplaced:localhost"))
+    outcome = await harness.ingress.handle_text_event(room, event)
 
     assert outcome is TurnDispatchOutcome.INTENTIONALLY_IGNORED
-    assert len(harness.gateway.sent) == (agent_name == "general")
+    assert len(harness.gateway.sent) == (agent_name == "general" and not target_absent)
 
 
 @pytest.mark.asyncio
@@ -2463,26 +2643,56 @@ async def test_two_bots_with_split_room_snapshots_answer_a_command_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
 @pytest.mark.parametrize("first", ["general", "research"])
+@pytest.mark.parametrize("managed_speaker", [False, True], ids=["human", "managed-speaker"])
 async def test_not_ready_notice_and_the_running_bot_give_a_command_one_outcome(
-    config: Config,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     journal_store: EventJournalStore,
     first: str,
+    *,
+    managed_speaker: bool,
 ) -> None:
-    """One bot cannot place a thread command and another runs it in its thread: the saved owner alone acts."""
+    """Only the saved owner acts, with the same requester even when it cannot place the thread."""
+    access = ResponderAccessConfig(users=[_SENDER], current_room_members=False)
+    config = bind_runtime_paths(
+        Config(
+            agents={
+                "general": AgentConfig(display_name="General", access=access),
+                "research": AgentConfig(display_name="Research", access=access),
+                "speaker": AgentConfig(display_name="Speaker", access=ResponderAccessConfig(users=[_OWNER])),
+            },
+            router=RouterConfig(access=access),
+        ),
+        test_runtime_paths(tmp_path / "runtime"),
+    )
+    thread = "$thread:localhost"
     history = thread_history_result(
         [
-            make_visible_message(sender=_SENDER, body="please help", event_id="$thread:localhost"),
+            make_visible_message(sender=_SENDER, body="please help", event_id=thread),
             make_visible_message(sender=_entity_user_id(config, "research"), body="sure", event_id="$a:localhost"),
         ],
         is_full_history=True,
     )
-    room = _room_with_members(config, "general", "research")
-    sent = 0
+    event = _text_event(
+        "!help",
+        thread_id=thread,
+        sender=_entity_user_id(config, "speaker") if managed_speaker else _SENDER,
+    )
+    if managed_speaker:
+        event.source["content"][constants.ACTING_REQUESTER_KEY] = _SENDER
+        event.source["content"]["m.mentions"] = {
+            "user_ids": [_entity_user_id(config, name) for name in ("general", "research")],
+        }
+
+    outcomes: list[tuple[str, str]] = []
     for agent_name in sorted(("general", "research"), key=lambda name: name != first):
+        # The running bot's sync has not seen general join, so each bot would elect itself without the saved claim.
+        peers = ("general", "research") if agent_name == "general" or not managed_speaker else ("research",)
+        room = _joined_room(config, *peers, "speaker", requester=_SENDER)
         harness = _build_harness(config, tmp_path / agent_name, agent_name=agent_name, thread_history=history)
+        assert isinstance(harness.runtime.orchestrator, ReadyRuntime)
         harness.runtime.orchestrator.journal_store = journal_store
         if agent_name == "general":
 
@@ -2490,10 +2700,22 @@ async def test_not_ready_notice_and_the_running_bot_give_a_command_one_outcome(
                 raise ThreadMembershipLookupError
 
             monkeypatch.setattr(harness.ingress.deps.resolver, "coalescing_thread_id", unresolved)
-        await harness.ingress.handle_text_event(room, _text_event("!help", thread_id="$thread:localhost"))
-        sent += len(harness.gateway.sent)
+        await harness.deliver(room, event)
+        await harness.deliver(room, event)
+        outcomes.extend((agent_name, send.response_text) for send in harness.gateway.sent)
+        if agent_name == first:
+            record = await harness.turn_store.get_turn_record(event.event_id)
+            assert record is not None
+            assert record.requester_id == _SENDER
 
-    assert sent == 1
+    [(owner, text)] = outcomes
+    assert owner == first
+    assert ("could not run that command" in text) == (first == "general")
+    suffix = " untargeted" if first == "general" and not managed_speaker else ""
+    assert (
+        await journal_store.room_event_owner(room.room_id, event.event_id, "command")
+        == _entity_user_id(config, first) + suffix
+    )
 
 
 @pytest.mark.asyncio
@@ -3404,6 +3626,317 @@ async def test_voice_message_is_routed_on_its_transcript(
     assert harness.gateway.sent == []
 
 
+@pytest.fixture
+def voice_config(tmp_path: Path) -> Config:
+    """Block speech independently from the permitted chat destination."""
+    return bind_runtime_paths(
+        Config.model_validate(
+            {
+                "agents": {"general": {"display_name": "General"}, "research": {"display_name": "Research"}},
+                "voice": {"enabled": True},
+                "ai_policy": {"default": ["local"], "purposes": {"chat": "any"}},
+            },
+        ),
+        test_runtime_paths(tmp_path),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room_zone", [False, True], ids=["global-policy", "room-zone"])
+async def test_voice_policy_notice_retries_without_dispatching_audio(
+    voice_config: Config,
+    tmp_path: Path,
+    forbid_outbound_network: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    room_zone: bool,
+) -> None:
+    """A blocked event retries two failed notice sends, then settles without a turn or audio fallback."""
+    if room_zone:
+        voice_config.ai_policy = None
+        voice_config.agents["general"].allow_ai_tags = ["local"]
+    harness = _build_harness(voice_config, tmp_path)
+    room = _room_with_members(voice_config, "general")
+    bot_id = _entity_user_id(voice_config, "general")
+    event = mentioned_voice_event(room, mention=bot_id)
+    send = AsyncMock(side_effect=[None, RuntimeError("Matrix reply lost"), "$notice:localhost"])
+    download = AsyncMock(return_value=Audio(content=b"audio", mime_type="audio/ogg"))
+    retry = Mock()
+    settle = AsyncMock()
+    monkeypatch.setattr(harness.gateway, "send_text", send)
+    monkeypatch.setattr(harness.gate, "_on_undelivered_source", retry)
+    monkeypatch.setattr(harness.gate, "_on_intentionally_ignored_sources", settle)
+    harness.runtime.orchestrator.journal_store = harness.journal_store
+    monkeypatch.setattr(voice_handler, "_download_audio", download)
+
+    for attempt in range(3):
+        assert await harness.ingress.handle_media_event(room, event) is TurnDispatchOutcome.DEFERRED
+        await harness.gate.drain_all()
+        assert retry.call_count == min(attempt + 1, 2)
+        assert settle.await_count == (attempt == 2)
+
+    settle.assert_awaited_once_with((event.event_id,))
+    assert await harness.journal_store.room_event_owner(room.room_id, event.event_id, "voice_policy_blocked") == bot_id
+    assert send.await_count == 3
+    first, *repeats = [call.args[0] for call in send.await_args_list]
+    assert first.transaction_id
+    assert all(request.transaction_id == first.transaction_id for request in repeats)
+    assert first.response_text == "Audio wasn't processed because voice.stt is blocked by AI policy (speech)."
+    assert first.extra_content == {"msgtype": "m.notice"}
+    download.assert_not_awaited()
+    assert not harness.gate_batches
+    assert await harness.turn_store.prepared_voice_for_source(event.event_id) is None
+    assert forbid_outbound_network == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("raw_fallback", [False, True], ids=["normalize", "raw-fallback"])
+async def test_room_voice_policy_blocks_before_download_or_attachment_registration(
+    voice_config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw_fallback: bool,
+) -> None:
+    """The room's zone gates both inbound preparation paths before they handle the audio bytes."""
+    voice_config.ai_policy = None
+    voice_config.agents["general"].allow_ai_tags = ["local"]
+    with_responder_access(voice_config, "general", users=[_SENDER])
+    harness = _build_harness(voice_config, tmp_path)
+    room = _room_with_members(voice_config, "general")
+    event = mentioned_voice_event(room, mention=_entity_user_id(voice_config, "general"))
+    download = AsyncMock(return_value=Audio(content=b"audio", mime_type="audio/ogg"))
+    register = AsyncMock(return_value=None)
+    monkeypatch.setattr(voice_handler, "_download_audio", download)
+    monkeypatch.setattr(voice_handler, "register_audio_attachment", register)
+    normalizer = harness.voice.deps.readiness.normalizer
+    prepare = normalizer.prepare_raw_voice_fallback_event if raw_fallback else normalizer.prepare_voice_event
+
+    with pytest.raises(AIPolicyError, match=r"voice\.stt"):
+        await prepare(VoiceNormalizationRequest(room=room, event=event, thread_id=None))
+
+    download.assert_not_awaited()
+    register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_voice_checkpoint_rechecks_room_zone_on_restart(voice_config: Config, tmp_path: Path) -> None:
+    """An enabled STT destination allowed when checkpointed can be blocked on replay."""
+    voice_config.ai_policy = None
+    with_responder_access(voice_config, "general", users=[_SENDER])
+    harness = _build_harness(voice_config, tmp_path)
+    room = _room_with_members(voice_config, "general")
+    event = mentioned_voice_event(room, mention=_entity_user_id(voice_config, "general"))
+    checkpoint = PreparedVoiceSource.from_content(
+        "A saved transcript",
+        {"msgtype": "m.text", "body": "A saved transcript", constants.VOICE_TRANSCRIPT_KEY: True},
+    )
+    assert await harness.turn_store.record_prepared_voice(room.room_id, event.event_id, checkpoint) == checkpoint
+    args = {
+        "room": room,
+        "event": event,
+        "target": MessageTarget.resolve(room.room_id, None, event.event_id),
+        "coalescing_thread_id": None,
+        "dispatch_timing": None,
+    }
+    assert (await harness.voice.deps.readiness.prepare(**args)).body == checkpoint.body
+
+    voice_config.agents["general"].allow_ai_tags = ["local"]
+    restarted = _build_harness(voice_config, tmp_path)
+    assert await restarted.turn_store.prepared_voice_for_source(event.event_id) == checkpoint
+    with pytest.raises(AIPolicyError, match=r"voice\.stt"):
+        await restarted.voice.deps.readiness.prepare(**args)
+
+
+@pytest.fixture
+def contact_voice(tmp_path: Path) -> tuple[Config, nio.MatrixRoom, nio.RoomMessageAudio]:
+    """A human contact can address an owner-only personal agent only in its contact room."""
+    paths = test_runtime_paths(tmp_path)
+    owner, contact = "@owner:localhost", "@contact:example.com"
+    roster = PersonalAgentRoster(
+        entries=[
+            PersonalAgentRosterEntry(
+                template="mind",
+                user_id=owner,
+                username="owner",
+                agent_name="mind_owner",
+                matrix_username=None,
+                user_display_name="Owner",
+                source_room_id="!lobby:localhost",
+            ),
+        ],
+    )
+    roster_path = personal_agent_roster_path(paths)
+    roster_path.parent.mkdir(parents=True, exist_ok=True)
+    roster_path.write_text(roster.model_dump_json(), encoding="utf-8")
+    config = bind_runtime_paths(
+        Config.model_validate(
+            {
+                "personal_agents": {
+                    "mind": {"agent": {"display_name": "Mind", "contacts": {}, "allow_ai_tags": ["local"]}},
+                },
+                "voice": {"enabled": True, "stt": {"api_key": "test-speech-key"}},
+            },
+        ),
+        paths,
+    )
+    room = _room_with_members(config, ROUTER_AGENT_NAME, "mind_owner", room_id="!contact:localhost")
+    room.add_member(contact, None, None)
+    record = ContactRecord(
+        id="c1",
+        status="active",
+        requester=ContactParty(kind="agent", id="mind_owner", owner=owner),
+        target=ContactParty(kind="person", id=contact, owner=contact),
+        reason="Plan dinner",
+        requester_side=ContactSide(),
+        target_side=ContactSide(),
+        origin_room_id="!origin:localhost",
+        origin_thread_id=None,
+        room_id=room.room_id,
+    )
+    update_contacts(paths, lambda book: book.contacts.append(record))
+    return config, room, mentioned_voice_event(room, sender=contact, mention=_entity_user_id(config, "mind_owner"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("path", ["prepare", "raw-fallback", "checkpoint-replay"])
+async def test_contact_voice_blocks_cloud_stt_before_download(
+    contact_voice: tuple[Config, nio.MatrixRoom, nio.RoomMessageAudio],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    """Honor the joined personal agent's zone even when the contact has no direct access grant."""
+    config, room, event = contact_voice
+    readiness = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME).voice.deps.readiness
+    download = AsyncMock(return_value=None)
+    monkeypatch.setattr(voice_handler, "_download_audio", download)
+    request = VoiceNormalizationRequest(room=room, event=event, thread_id=None)
+    operation: Awaitable[object]
+    if path == "checkpoint-replay":
+        checkpoint = PreparedVoiceSource.from_content(
+            "A saved transcript",
+            {"msgtype": "m.text", "body": "A saved transcript", constants.VOICE_TRANSCRIPT_KEY: True},
+        )
+        assert await readiness.turn_store.record_prepared_voice(room.room_id, event.event_id, checkpoint) == checkpoint
+        operation = readiness.prepare(
+            room=room,
+            event=event,
+            target=MessageTarget.resolve(room.room_id, None, event.event_id),
+            coalescing_thread_id=None,
+            dispatch_timing=None,
+        )
+    elif path == "raw-fallback":
+        operation = readiness.normalizer.prepare_raw_voice_fallback_event(request)
+    else:
+        operation = readiness.normalizer.prepare_voice_event(request)
+
+    with pytest.raises(AIPolicyError, match=r"voice\.stt"):
+        await operation
+
+    download.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_contact_voice_keeps_local_stt_transcript_when_cloud_normalization_is_blocked(
+    contact_voice: tuple[Config, nio.MatrixRoom, nio.RoomMessageAudio],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A contact's audio can reach local STT, but its text cannot reach the cloud normalizer."""
+    config, room, event = contact_voice
+    config.voice.stt = VoiceSTTConfig(provider="openai_compatible", host="http://localhost:10301", tags=["local"])
+    readiness = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME).voice.deps.readiness
+    monkeypatch.setattr(
+        voice_handler,
+        "_download_audio",
+        AsyncMock(return_value=Audio(content=b"audio", mime_type="audio/ogg")),
+    )
+    normalizer = ScriptedModel([answer("Normalized transcript.")])
+    requests: list[httpx.Request] = []
+
+    def transcribe(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"text": "raw transcript"})
+
+    stt_client = partial(httpx.AsyncClient, transport=httpx.MockTransport(transcribe))
+    with (
+        patch.object(voice_handler.httpx, "AsyncClient", side_effect=stt_client),
+        patch("mindroom.providers.registry._build_adapter", return_value=normalizer),
+    ):
+        prepared = await readiness.normalizer.prepare_voice_event(
+            VoiceNormalizationRequest(room=room, event=event, thread_id=None),
+        )
+
+    assert [str(request.url) for request in requests] == ["http://localhost:10301/v1/audio/transcriptions"]
+    assert normalizer.requests == []
+    assert prepared is not None
+    assert prepared.event.body == f"{constants.VOICE_PREFIX}raw transcript"
+
+
+@pytest.mark.asyncio
+async def test_voice_disabled_dispatches_real_raw_audio_and_replays_its_checkpoint(
+    voice_config: Config,
+    tmp_path: Path,
+    forbid_outbound_network: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat path gets audio with no STT notice when voice transcription is disabled."""
+    voice_config.voice.enabled = False
+    harness = _build_harness(voice_config, tmp_path)
+    harness.runner.answers = False  # Keep the checkpoint until the simulated replay.
+    room = _room_with_members(voice_config, "general")
+    event = mentioned_voice_event(room, mention=_entity_user_id(voice_config, "general"))
+    download = AsyncMock(return_value=Audio(content=b"audio", mime_type="audio/ogg"))
+    monkeypatch.setattr(voice_handler, "_download_audio", download)
+
+    await harness.ingress.handle_media_event(room, event)
+    await harness.gate.drain_all()
+
+    [batch] = harness.gate_batches
+    prepared = batch.event
+    assert prepared.source["content"][constants.VOICE_RAW_AUDIO_FALLBACK_KEY] is True
+    [request] = harness.runner.requests
+    assert request.payload_preparation is not None
+    inputs = request.payload_preparation.payload_inputs
+    assert inputs.raw_audio_fallback
+    assert inputs.trusted_attachment_ids == tuple(prepared.source["content"][constants.ATTACHMENT_IDS_KEY])
+    assert harness.gateway.sent == []
+    checkpoint = await harness.turn_store.prepared_voice_for_source(event.event_id)
+    assert checkpoint is not None
+    args = {
+        "room": room,
+        "event": event,
+        "target": MessageTarget.resolve(room.room_id, checkpoint.coalescing_thread_id, event.event_id).with_thread_root(
+            checkpoint.thread_id,
+        ),
+        "coalescing_thread_id": checkpoint.coalescing_thread_id,
+        "dispatch_timing": None,
+    }
+    assert (await harness.voice.deps.readiness.prepare(**args)).source["content"] == prepared.source["content"]
+    voice_config.voice.enabled = True
+    with pytest.raises(AIPolicyError, match=r"voice\.stt"):
+        await harness.voice.deps.readiness.prepare(**args)
+    download.assert_awaited_once()
+    assert forbid_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_voice_policy_notice_skips_unaddressed_ingress(
+    voice_config: Config,
+    tmp_path: Path,
+) -> None:
+    """An agent that was not addressed does not announce an STT refusal."""
+    harness = _build_harness(voice_config, tmp_path)
+    room = _room_with_members(voice_config, "general", "research")
+    elsewhere = mentioned_voice_event(room, mention=_entity_user_id(voice_config, "research"))
+    assert await harness.ingress.handle_media_event(room, elsewhere) is TurnDispatchOutcome.DEFERRED
+    await harness.gate.drain_all()
+    assert harness.gateway.sent == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("enforce_turn_authorization")
 @pytest.mark.parametrize("sender_name", [ROUTER_AGENT_NAME, "research"])
@@ -4068,11 +4601,11 @@ async def test_desktop_command_an_agent_wrote_for_a_human_is_refused(tmp_path: P
     credentials = get_runtime_credentials_manager(runtime_paths_for(config))
     save_desktop_credentials(credentials, {"device_id": "DEVICE"}, requester_id=_SENDER, agent_name="code")
 
-    def disconnect_event(sender: str, event_id: str) -> nio.RoomMessageText:
+    def disconnect_event(sender: str, event_id: str, *, named: bool = False) -> nio.RoomMessageText:
         return nio.RoomMessageText.from_dict(
             {
                 "content": {
-                    "body": "!desktop disconnect confirm",
+                    "body": "!desktop disconnect code confirm" if named else "!desktop disconnect confirm",
                     "msgtype": "m.text",
                     "m.mentions": {"user_ids": [_entity_user_id(config, "code")]},
                     constants.ACTING_REQUESTER_KEY: _SENDER,
@@ -4087,7 +4620,7 @@ async def test_desktop_command_an_agent_wrote_for_a_human_is_refused(tmp_path: P
 
     await harness.deliver(
         shared_room,
-        disconnect_event(_entity_user_id(config, "general"), "$agent-command:localhost"),
+        disconnect_event(_entity_user_id(config, "general"), "$agent-command:localhost", named=True),
     )
 
     assert harness.gateway.sent[-1].response_text == "❌ Agents cannot run this command for you. Send it yourself."
@@ -4384,7 +4917,7 @@ async def test_a_steward_runs_no_command_of_a_person_it_only_routes_for(
     room = _room_with_members(config, ROUTER_AGENT_NAME, "general")
     event = _text_event("!help", event_id="$routed-only-command:localhost")
     monkeypatch.setattr(harness.policy, "can_reply_to_sender_in_room", lambda *_args, **_kwargs: may_answer)
-    monkeypatch.setattr(harness.policy, "routes_for_sender_in_room", lambda *_args: True)
+    monkeypatch.setattr(harness.policy, "routes_for_sender_in_room", lambda *_args, **_kwargs: True)
 
     await harness.deliver(room, event)
 
@@ -4404,7 +4937,7 @@ async def test_a_steward_runs_none_of_its_hooks_on_a_message_it_only_routes(
     harness = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME)
     room = _room_with_members(config, ROUTER_AGENT_NAME, "general", "research")
     monkeypatch.setattr(harness.policy, "can_reply_to_sender_in_room", lambda *_args, **_kwargs: may_answer)
-    monkeypatch.setattr(harness.policy, "routes_for_sender_in_room", lambda *_args: True)
+    monkeypatch.setattr(harness.policy, "routes_for_sender_in_room", lambda *_args, **_kwargs: True)
     hooks = AsyncMock(return_value=False)
     monkeypatch.setattr(harness.dispatcher.deps.ingress_hook_runner, "emit_message_received_hooks", hooks)
     monkeypatch.setattr(
@@ -4910,11 +5443,25 @@ async def test_membership_uncertainty_does_not_complete_ingress(tmp_path: Path, 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("enforce_turn_authorization")
-async def test_first_message_after_joining_waits_for_the_router_to_apply_the_join(tmp_path: Path) -> None:
-    """A newcomer's first message must not be dropped because the router's sync is behind this agent's."""
+@pytest.mark.parametrize("steward", [None, ROUTER_AGENT_NAME, "general"], ids=["answerer", "owner", "candidate"])
+@pytest.mark.parametrize("joined", [True, False], ids=["join-published", "proven-denial"])
+async def test_first_message_after_joining_waits_for_the_router_to_apply_the_join(
+    tmp_path: Path,
+    steward: str | None,
+    *,
+    joined: bool,
+) -> None:
+    """An answering bot or routing steward cannot settle a denial before the observing bot catches up."""
     config = _membership_single_agent_config(tmp_path)
-    harness = _build_harness(config, tmp_path)
-    room = _room_with_members(config, "general")  # this agent's sync already shows the join
+    if steward is not None:
+        router_access = config.agents["general"].access
+        config.router = RouterConfig(access=router_access)
+        config.agents["general"].access = ResponderAccessConfig(users=[_OWNER])
+    agent_name = steward or "general"
+    harness = _build_harness(config, tmp_path, agent_name=agent_name)
+    assert isinstance(harness.runtime.orchestrator, ReadyRuntime)
+    harness.runtime.orchestrator.steward = steward
+    room = _room_with_members(config, agent_name)  # this bot's sync already shows the join
     event = _text_event("hello", event_id="$first")
     memberships = harness.runtime.agent_reply_memberships
     client = make_matrix_client_mock(user_id=_entity_user_id(config, "general"))
@@ -4947,9 +5494,124 @@ async def test_first_message_after_joining_waits_for_the_router_to_apply_the_joi
     await asyncio.sleep(0)
     assert not precheck.done()
     assert await harness.turn_store.get_turn_record(event.event_id) is None
-    router_applies_join(_SENDER)
+    if joined:
+        router_applies_join(_SENDER)
+    else:
+        room.remove_member(_SENDER)
+        router_applies_join("@second-bystander:localhost")
 
-    assert await asyncio.wait_for(precheck, timeout=5) is True
+    assert await asyncio.wait_for(precheck, timeout=5) is joined
+    assert await harness.turn_store.is_handled(room.room_id, event.event_id) is not joined
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("joined", [True, False], ids=["join-published", "proven-denial"])
+async def test_first_untargeted_command_waits_for_the_router_to_apply_the_join(
+    config: Config,
+    tmp_path: Path,
+    *,
+    joined: bool,
+) -> None:
+    """An agent may answer the sender, but cannot settle an untargeted command until routing access resolves."""
+    with_responder_access(config, "general", users=[_SENDER])
+    with_responder_access(config, ROUTER_AGENT_NAME, current_room_members=True)
+    harness = _build_harness(config, tmp_path)
+    room = _room_with_members(config, "general", ROUTER_AGENT_NAME)
+    room.members_synced = True  # This agent's sync already shows the join.
+    event = _text_event("!help", event_id="$first-command")
+    memberships = harness.runtime.agent_reply_memberships
+    observer_id = _entity_user_id(config, ROUTER_AGENT_NAME)
+    observer = make_matrix_client_mock(user_id=observer_id)
+    observer.joined_rooms.return_value = nio.JoinedRoomsResponse(rooms=[room.room_id])
+    observer.joined_members.return_value = joined_members_response(room.room_id, observer_id, room.own_user_id)
+    await refresh_memberships(memberships, config, runtime_paths_for(config), observer)
+
+    dispatcher = _obligation_runner(
+        harness,
+        tracking_path=tmp_path / "dispatch-tracking",
+        matrix_user_id=room.own_user_id,
+        entity_name="general",
+        room=room,
+    )
+    journal = harness.runtime.orchestrator.event_journal_store()
+    await admit_dispatch_event(dispatcher, room, event, EventKind.MESSAGE, EventClass.ACTIONABLE)
+    executor = harness.dispatcher.deps.command_executor
+    with patch.object(executor, "execute", wraps=executor.execute) as execute:
+        assert await dispatcher.drain_once() == 1
+        assert await dispatcher.store.is_pending(event.event_id)
+        assert await journal.room_event_owner(room.room_id, event.event_id, "command") is None
+        execute.assert_not_awaited()
+
+        if joined:
+            assert memberships.apply_member_event(
+                config,
+                room.room_id,
+                member_event(_SENDER, "join"),
+                control_user_id=observer_id,
+            )
+        else:
+            room.remove_member(_SENDER)  # The agent no longer sees a join the observer needs to catch up to.
+        await _settle_dispatcher(harness, dispatcher)
+        assert await dispatcher.drain_once() == 0
+
+    assert not await dispatcher.store.is_pending(event.event_id)
+    expected_owner = f"{room.own_user_id} untargeted" if joined else None
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") == expected_owner
+    assert execute.await_count == len(harness.gateway.sent) == int(joined)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_thread_command_waits_for_another_responders_membership_grant(config: Config, tmp_path: Path) -> None:
+    """An observer lag must not turn two in-thread agents into one command target that bypasses router access."""
+    with_responder_access(config, "general", users=[_SENDER])
+    with_responder_access(config, "research", current_room_members=True)
+    with_responder_access(config, ROUTER_AGENT_NAME, users=[_OWNER])
+    general_id = _entity_user_id(config, "general")
+    research_id = _entity_user_id(config, "research")
+    history = thread_history_result(
+        [
+            make_visible_message(body="please help", event_id=_THREAD_ROOT),
+            make_visible_message(sender=general_id, body="sure", timestamp=1_000_001),
+            make_visible_message(sender=research_id, body="I can help too", timestamp=1_000_002),
+        ],
+        is_full_history=True,
+    )
+    harness = _build_harness(config, tmp_path, thread_history=history)
+    room = _joined_room(config, "general", "research", ROUTER_AGENT_NAME)
+    event = _text_event("!help", thread_id=_THREAD_ROOT, origin_server_ts=1_000_003)
+    memberships = harness.runtime.agent_reply_memberships
+    observer_id = _entity_user_id(config, ROUTER_AGENT_NAME)
+    observer = make_matrix_client_mock(user_id=observer_id)
+    observer.joined_rooms.return_value = nio.JoinedRoomsResponse(rooms=[room.room_id])
+    observer.joined_members.return_value = joined_members_response(room.room_id, observer_id, general_id, research_id)
+    await refresh_memberships(memberships, config, runtime_paths_for(config), observer)
+    assert not memberships.grants_pending(config, joined_rooms=(), current_room_id=room.room_id)
+    journal = harness.runtime.orchestrator.event_journal_store()
+
+    with pytest.raises(ReplyMembershipPendingError):
+        await harness.ingress.handle_text_event(room, event)
+
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") is None
+    assert harness.gateway.sent == []
+    assert harness.ignored_dispatch_sources == []
+    assert not harness.turn_store.has_live_turn_claim(event.event_id)
+
+    assert memberships.apply_member_event(
+        config,
+        room.room_id,
+        member_event(_SENDER, "join"),
+        control_user_id=observer_id,
+    )
+    candidates = await harness.policy.responder_candidates_for_room(room, _SENDER)
+    assert {candidate.full_id for candidate in candidates} == {general_id, research_id}
+    outcome = await harness.ingress.handle_text_event(room, event)
+
+    assert outcome is TurnDispatchOutcome.INTENTIONALLY_IGNORED
+    assert await journal.room_event_owner(room.room_id, event.event_id, "command") is None
+    assert harness.gateway.sent == []
+    assert harness.ignored_dispatch_sources == [(event.event_id,)]
 
 
 @pytest.mark.asyncio
@@ -6409,75 +7071,6 @@ async def test_failed_mutating_command_execution_requires_manual_retry(config: C
 
 
 @pytest.mark.asyncio
-async def test_rejection_replay_adopts_durable_response(config: Config, tmp_path: Path) -> None:
-    """A rejected-turn replay must not send a second visible rejection."""
-    harness = _build_harness(config, tmp_path)
-    room = _room_with_members(config, "general")
-    event = _text_event("unsupported request", event_id="$reject-replay:localhost")
-    target = MessageTarget.resolve(room.room_id, None, event.event_id)
-    envelope = harness.ingress.deps.resolver.build_envelope(
-        event=event,
-        facts=make_ingress_facts(event.sender, requester_user_id=_SENDER),
-        target=target,
-    )
-    dispatch = PreparedDispatch(
-        requester_user_id=_SENDER,
-        context=MessageContext(
-            am_i_mentioned=True,
-            is_thread=False,
-            thread_id=None,
-            thread_history=(),
-            mentioned_agents=[],
-            has_non_agent_mentions=False,
-        ),
-        target=target,
-        correlation_id=event.event_id,
-        envelope=envelope,
-    )
-    action = ResponseAction(kind="reject", rejection_message="Unsupported request")
-    handled_turn = harness.turn_store.attach_response_context(
-        TurnRecord.create([event.event_id], completed=False),
-        history_scope=None,
-        conversation_target=target,
-    )
-    pending = await harness.turn_store.record_pending_turn(handled_turn)
-    assert pending is not None
-
-    with patch.object(harness.turn_store, "record_responded_turn"):
-        await harness.dispatcher._execute_response_action(
-            room,
-            event,
-            dispatch,
-            action,
-            DispatchPayloadInputs((), (), ()),
-            dispatch_started_at=0.0,
-            handled_turn=pending.record,
-        )
-
-    pending_turn = await harness.turn_store.get_turn_record(event.event_id)
-    assert pending_turn is not None
-    assert pending_turn.completed is False
-    assert pending_turn.response_event_id == "$sent-1:localhost"
-
-    await harness.dispatcher._execute_response_action(
-        room,
-        event,
-        dispatch,
-        action,
-        DispatchPayloadInputs((), (), ()),
-        dispatch_started_at=0.0,
-        handled_turn=pending_turn,
-        reconcile_visible_response=True,
-    )
-
-    assert len(harness.gateway.sent) == 1
-    record = await harness.turn_store.get_turn_record(event.event_id)
-    assert record is not None
-    assert record.completed is True
-    assert record.response_event_id == "$sent-1:localhost"
-
-
-@pytest.mark.asyncio
 async def test_router_relay_replay_picks_nobody_new_past_its_own_unreadable_history(
     config: Config,
     tmp_path: Path,
@@ -6921,6 +7514,160 @@ async def test_steward_does_not_route_another_bots_numeric_selection(
     assert steward.runner.requests == []
     if not already_answered:
         await answer_on_owner()
+
+
+async def _project_text_prompt(
+    room: nio.MatrixRoom,
+    principal: PrincipalStore,
+    owner_id: str,
+) -> None:
+    """Project the same visible root and prompt from which the journal snapshots text selections."""
+    root = _text_event("Help me choose", event_id=_THREAD_ROOT)
+    question = _text_event("Which option?", sender=owner_id, event_id="$question", thread_id=_THREAD_ROOT)
+    prompt = InteractivePrompt("general", question.body, {"1": "one"}, {"1": "One"}, root.event_id)
+    question.source["content"].update(interactive_prompt_content(prompt))
+    for event in (root, question):
+        await principal.admit(
+            _inbound_event(room.room_id, event, EventKind.MESSAGE, EventClass.CONTEXT_ONLY),
+            _projected_event(room.room_id, event, EventKind.MESSAGE, self_sender=owner_id),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("capacity", ["own", "route-only", "denied"])
+@pytest.mark.parametrize("action", ["answer", "command", "hook", "route", "queued-edit", "numeric", "not-ready"])
+async def test_candidate_steward_authority_grid(  # noqa: C901, PLR0915 - one real ingress seam, seven input paths
+    capacity: str,
+    action: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    journal_store: EventJournalStore,
+) -> None:
+    """A steward routes and revises with routing access, but needs its own access for reply side effects."""
+    own, routable = capacity == "own", capacity != "denied"
+    config = bind_runtime_paths(
+        Config(
+            agents={
+                name: AgentConfig(
+                    display_name=name.title(),
+                    access=ResponderAccessConfig(users=[_OWNER, _SENDER] if name != "general" or own else [_OWNER]),
+                )
+                for name in ("general", "research", "writer")
+            },
+            router=RouterConfig(
+                access=ResponderAccessConfig(
+                    current_room_members=False,
+                    users=[_OWNER, _SENDER] if routable else [_OWNER],
+                ),
+            ),
+        ),
+        test_runtime_paths(tmp_path / "runtime"),
+    )
+    owner_id = _entity_user_id(config, "general")
+    room = _joined_room(config, "general", "research", "writer")
+    event = _text_event(
+        {"command": "!help", "not-ready": "!help", "numeric": "1"}.get(action, "who can help?"),
+        thread_id=_THREAD_ROOT if action == "numeric" else None,
+        origin_server_ts=1_000_002,
+    )
+    if action in {"answer", "command", "not-ready"}:
+        event.source["content"]["m.mentions"] = {"user_ids": [owner_id]}
+    harness = _build_harness(config, tmp_path / "incumbent")
+    assert isinstance(harness.runtime.orchestrator, ReadyRuntime)
+    harness.runtime.orchestrator.steward = "general"
+    harness.runtime.orchestrator.journal_store = journal_store
+    principal_id = journal_principal_id("general", owner_id)
+    principal = journal_store.principal(principal_id)
+    _replace_harness_deps(harness, interactive_questions=principal)
+    hooks = AsyncMock(return_value=False)
+    monkeypatch.setattr(harness.dispatcher.deps.ingress_hook_runner, "emit_message_received_hooks", hooks)
+    monkeypatch.setattr(
+        "mindroom.router.relay.suggest_responder_for_message",
+        AsyncMock(return_value=ResponderSelection("research")),
+    )
+
+    if action == "not-ready":
+        monkeypatch.setattr(
+            harness.ingress.deps.resolver,
+            "coalescing_thread_id",
+            AsyncMock(side_effect=ThreadMembershipLookupError),
+        )
+    if action == "numeric":
+        await _project_text_prompt(room, principal, owner_id)
+        await principal.admit(_inbound_event(room.room_id, event, EventKind.MESSAGE, EventClass.ACTIONABLE))
+    if action == "queued-edit":
+        monkeypatch.setattr(harness.ingress, "_adaptive_text_debounce_seconds", AsyncMock(return_value=60.0))
+        await harness.ingress.handle_text_event(room, event)
+        if routable:
+            key = CoalescingKey(_ROOM_ID, None, RequesterCoalescingOwner(_SENDER))
+            async with asyncio.timeout(5):
+                while not harness.gate.queued_pending_events(key):  # noqa: ASYNC110
+                    await asyncio.sleep(0.001)
+        edit = _text_event("* revised", event_id="$edit", origin_server_ts=1_000_003)
+        edit.source["content"] |= {
+            "m.new_content": {"msgtype": "m.text", "body": "revised"},
+            "m.relates_to": {"rel_type": "m.replace", "event_id": event.event_id},
+        }
+        await harness.deliver(room, edit)
+    else:
+        await harness.deliver(room, event)
+
+    assert len(harness.runner.requests) == int(own and action in {"answer", "numeric"})
+    assert len(harness.gateway.sent) == int(own and action in {"command", "not-ready", "numeric"})
+    if action == "hook":
+        assert hooks.await_count == int(own)
+    expect_route = (routable and action in {"route", "hook", "queued-edit"}) or (
+        capacity == "route-only" and action == "numeric"
+    )
+    assert len(harness.gateway.routes) == int(expect_route)
+    if capacity == "denied":
+        assert await harness.turn_store.is_handled(room.room_id, event.event_id)
+    if action == "queued-edit" and routable:
+        assert harness.gateway.routes[0]["body"] == "revised"
+    if action != "numeric":
+        return
+
+    async def prompt_open() -> bool:
+        return await journal_store.has_open_interactive_text_prompt(
+            room_id=room.room_id,
+            thread_id=_THREAD_ROOT,
+            selection_key="1",
+            source_event_id="$next-answer",
+            eligible_principal_ids=(principal_id,),
+        )
+
+    assert await prompt_open() is not own
+    if capacity != "route-only":
+        return
+
+    answer = _text_event(
+        "1",
+        sender=_OWNER,
+        event_id="$eligible-answer",
+        thread_id=_THREAD_ROOT,
+        origin_server_ts=1_000_003,
+    )
+    await principal.admit(_inbound_event(room.room_id, answer, EventKind.MESSAGE, EventClass.ACTIONABLE))
+    await harness.deliver(room, answer)
+    [request] = harness.runner.requests
+    assert request.response_envelope.target.reply_to_event_id == "$question"
+    assert not await prompt_open()
+
+    # Restart without the local turn record, and revoke only reply access. The durable consumption still bars routing.
+    config.agents["general"].access = ResponderAccessConfig(users=[])
+    replay = _build_harness(config, tmp_path / "replay")
+    assert isinstance(replay.runtime.orchestrator, ReadyRuntime)
+    replay.runtime.orchestrator.steward = "general"
+    replay.runtime.orchestrator.journal_store = journal_store
+    _replace_harness_deps(replay, interactive_questions=principal)
+    assert not replay.policy.can_reply_to_sender_in_room(_OWNER, room.room_id)
+    assert replay.policy.routes_for_sender_in_room(_OWNER, room.room_id)
+    await replay.deliver(room, answer)
+    assert replay.ignored_dispatch_sources == [(answer.event_id,)]
+    assert not replay.gateway.routes
+    assert not replay.gateway.sent
+    assert not replay.runner.requests
 
 
 @pytest.mark.asyncio
@@ -8249,16 +8996,23 @@ async def test_a_batch_source_ended_before_its_reply_hands_the_rest_back_once_th
     assert not await harness.turn_store.is_handled(_ROOM_ID, second.event_id)
 
 
-async def _prepared_model_prompt(harness: _Harness, request: ResponseRequest) -> str:
-    """Build the request's payload as the runner does under the lock; return what the model reads of the prompt."""
+async def _prepare_response_request(harness: _Harness, request: ResponseRequest) -> ResponseRequest:
+    """Build the request payload as the runner does under the lock."""
     deps = harness.dispatcher.deps
     preparer = ResponsePayloadPreparer(
         normalizer=deps.normalizer,
         ingress_hook_runner=deps.ingress_hook_runner,
         agent_name="general",
         logger=deps.logger,
+        ingress=deps.ingress,
     )
-    prepared = await preparer.prepare(request)
+    if request.prompt_source_event_ids:
+        request = await preparer.refresh_route(request)
+    return await preparer.prepare(request)
+
+
+async def _prepared_model_prompt(harness: _Harness, request: ResponseRequest) -> str:
+    prepared = await _prepare_response_request(harness, request)
     return prepared.model_prompt if prepared.model_prompt is not None else prepared.prompt
 
 
@@ -8814,9 +9568,9 @@ async def test_a_turn_too_long_for_any_route_is_refused_to_its_person(
     await responder.deliver(room, _route_as_delivered(config, too_long, steward=ROUTER_AGENT_NAME))
 
     assert responder.runner.requests == []
-    [notice] = responder.gateway.sent
-    assert notice.response_text == _TOO_LONG
-    assert notice.target.reply_to_event_id == "$part-2-again:localhost"
+    [(request, notice)] = responder.runner.fixed_replies
+    assert notice.text == _TOO_LONG
+    assert request.reply_to_event_id == "$part-2-again:localhost"
 
 
 @pytest.mark.asyncio
@@ -8844,21 +9598,137 @@ async def test_a_route_exactly_at_the_read_limit_is_sent_whole(tmp_path: Path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bodies", "expected"),
+    [
+        (("/goal inspect the report",), SourceDisposition.GOAL),
+        (("/goal",), SourceDisposition.GOAL_USAGE),
+        (("inspect the report", "!goal"), SourceDisposition.GOAL),
+    ],
+)
+async def test_goal_follows_an_authenticated_steward_handoff(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bodies: tuple[str, ...],
+    expected: SourceDisposition,
+) -> None:
+    """Route real tasks normally, but choose a bare goal's responder without a routing model."""
+    config = _two_agent_config(tmp_path)
+    room = _room_with_members(config, ROUTER_AGENT_NAME, "general", "research")
+    steward = _build_harness(config, tmp_path / "steward", agent_name=ROUTER_AGENT_NAME)
+    responder = _build_harness(config, tmp_path / "responder")
+    select = AsyncMock(return_value=ResponderSelection("general"))
+    monkeypatch.setattr("mindroom.router.relay.suggest_responder_for_message", select)
+    monkeypatch.setattr(steward.ingress, "_adaptive_text_debounce_seconds", AsyncMock(return_value=60.0))
+    events = [
+        _text_event(body, event_id=f"$goal-{i}:localhost", thread_id=_THREAD_ROOT, origin_server_ts=1_000_000 + i)
+        for i, body in enumerate(bodies)
+    ]
+    for event in events:
+        await steward.ingress.handle_text_event(room, event)
+    await steward.gate.drain_all()
+
+    [route] = steward.gateway.routes
+    [batch] = steward.gate_batches
+    assert batch.handled_turn.source_event_prompts == {event.event_id: event.body for event in events}
+    assert route["body"] == batch.event.body
+    assert all(body in route["body"] for body in bodies)
+    assert route[constants.ROUTE_DISPOSITION_KEY] == expected.value
+    assert route[constants.ROUTE_EVENT_TYPE]["entity"] == _entity_user_id(config, "general")
+    assert select.await_count == (0 if expected is SourceDisposition.GOAL_USAGE else 1)
+    await responder.deliver(room, _route_as_delivered(config, route, steward=ROUTER_AGENT_NAME))
+    [request] = responder.runner.requests
+    assert request.prompt == route["body"]
+    assert request.disposition is expected
+    assert request.reply_to_event_id == events[-1].event_id
+
+
+@pytest.mark.asyncio
+async def test_bare_goal_routes_deterministically_within_the_threads_eligible_agents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lowest room ID is irrelevant when an existing thread restricts the routing pool."""
+    config = _two_agent_config(tmp_path)
+    config.agents["editor"] = AgentConfig(display_name="Editor")
+    persist_entity_accounts(config, runtime_paths_for(config))
+    history = thread_history_result(
+        [
+            make_visible_message(sender=_SENDER, body="Check the report", event_id=_THREAD_ROOT),
+            make_visible_message(sender=_entity_user_id(config, "research"), body="I have it."),
+            make_visible_message(sender=_entity_user_id(config, "general"), body="I can review it."),
+        ],
+        is_full_history=True,
+    )
+    steward = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME, thread_history=history)
+    room = _room_with_members(config, ROUTER_AGENT_NAME, "editor", "general", "research")
+    select = AsyncMock()
+    monkeypatch.setattr("mindroom.router.relay.suggest_responder_for_message", select)
+    monkeypatch.setattr("mindroom.router.relay.judge_thread_responder", select)
+
+    await steward.deliver(room, _text_event("/goal", thread_id=_THREAD_ROOT))
+
+    [route] = steward.gateway.routes
+    assert route[constants.ROUTE_EVENT_TYPE]["entity"] == _entity_user_id(config, "general")
+    select.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "spoofed", "expected"),
+    [
+        ("inspect the report", SourceDisposition.GOAL, None),
+        (" !goal inspect the report", SourceDisposition.GOAL_USAGE, SourceDisposition.GOAL),
+    ],
+)
+async def test_goal_replay_uses_authored_text_not_spoofed_route_marks(
+    tmp_path: Path,
+    body: str,
+    spoofed: SourceDisposition,
+    expected: SourceDisposition | None,
+) -> None:
+    """An ordinary Matrix event cannot carry the steward's disposition proof."""
+    config = _two_agent_config(tmp_path)
+    harness = _build_harness(config, tmp_path)
+    room = _room_with_members(config, "general")
+    event = _text_event(body)
+    event.source["content"].update(
+        {
+            constants.ROUTE_DISPOSITION_KEY: spoofed.value,
+            constants.SOURCE_KIND_KEY: TRUSTED_INTERNAL_RELAY_SOURCE_KIND,
+            constants.ORIGINAL_SENDER_KEY: _SENDER,
+        },
+    )
+    with turn_dispatch_recovery_scope(active=True):
+        await harness.deliver(room, event)
+
+    [request] = harness.runner.requests
+    assert request.disposition is expected
+    assert request.prompt == request.response_envelope.body == body
+    assert request.response_envelope.origin.intent is TurnIntent.USER_MESSAGE
+
+
+@pytest.mark.asyncio
 async def test_a_route_too_large_to_read_gets_no_title_and_posts_only_its_fixed_notice(tmp_path: Path) -> None:
     """A too-large route asks no model, not even for a title, and its responder never echoes the route's text."""
     config = _two_agent_config(tmp_path)
     config.defaults.thread_summary_first_threshold = 1
     harness = _build_harness(config, tmp_path)
     room = _room_with_members(config, "general", "research")
-    content = _route_content(config, thread_id="$question:localhost", body="Say something else.")
+    content = _route_content(config, thread_id="$question:localhost", body="/goal")
     content[constants.ROUTE_TOO_LARGE_KEY] = True
+    content[constants.ROUTE_DISPOSITION_KEY] = SourceDisposition.GOAL_USAGE.value
 
     with patch("mindroom.turns.dispatch.maybe_generate_prompt_summary", new=AsyncMock()) as early_title:
-        await harness.deliver(room, _route_as_delivered(config, content, steward="research"))
+        route = _route_as_delivered(config, content, steward="research")
+        await harness.deliver(room, route)
 
     early_title.assert_not_called()
     assert harness.runner.requests == []
-    assert [notice.response_text for notice in harness.gateway.sent] == [_TOO_LONG]
+    assert [reply.text for _, reply in harness.runner.fixed_replies] == [_TOO_LONG]
+    record = await harness.turn_store.get_turn_record(route.event_id)
+    assert record is not None
+    assert record.history_scope is None
 
 
 def replace_event_id(event: nio.RoomMessageText) -> nio.RoomMessageText:
@@ -9527,11 +10397,13 @@ async def test_a_route_names_every_message_of_the_batch_it_routes(
     """A steward that routes a batch of a person's messages names them all, the one the answer replies to last."""
     harness = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME)
     room = _room_with_members(config, ROUTER_AGENT_NAME, "general")
+    event = _text_event("and this too", event_id=anchor)
+    event.source["content"][constants.ROUTE_REVISION_KEY] = [1_000_001, "$edit"]
 
     await execute_router_relay(
         harness.dispatcher.deps,
         room,
-        _text_event("and this too", event_id=anchor),
+        event,
         (),
         requester_user_id=_SENDER,
         handled_turn=TurnRecord.create(["$first:localhost", "$second:localhost"], completed=False),
@@ -9539,6 +10411,7 @@ async def test_a_route_names_every_message_of_the_batch_it_routes(
 
     [route] = harness.gateway.routes
     assert route[constants.ROUTE_EVENT_TYPE]["event_ids"] == named
+    assert constants.ROUTE_REVISION_KEY not in route
 
 
 @pytest.mark.asyncio
@@ -9778,7 +10651,6 @@ async def test_steward_routes_only_participants_and_answers_or_relays_with_exact
     harness.runner.answers = not (local_owner and team)
     judge = AsyncMock(return_value=ResponderSelection(team_members=names) if team else ResponderSelection(owner))
     monkeypatch.setattr("mindroom.router.relay.judge_thread_responder", judge)
-    monkeypatch.setattr("mindroom.turns.dispatch.select_ad_hoc_team_mode", AsyncMock(return_value=TeamMode.COLLABORATE))
     await harness.deliver(room, event)
     judge.assert_awaited_once()
     assert judge.await_args.args[:3] == (event.body, list(names), "fin")
@@ -9794,8 +10666,8 @@ async def test_steward_routes_only_participants_and_answers_or_relays_with_exact
         assert route["entity"] == _entity_user_id(config, owner)
         assert route.get("entities") == ([_entity_user_id(config, name) for name in names] if team else None)
         routed = _route_as_delivered(config, content, steward=steward)
-        mentions, _, _ = check_agent_mentioned(routed.source, None, config, runtime_paths_for(config), room=room)
-        assert [member.full_id for member in mentions] == [
+        analysis = analyze_message_mentions(routed.source, None, config, runtime_paths_for(config), room=room)
+        assert [member.full_id for member in analysis.mentioned_agents] == [
             _entity_user_id(config, name) for name in (names if team else (owner,))
         ]
         responder = _build_harness(config, tmp_path, agent_name=owner, thread_history=history)
@@ -9905,3 +10777,239 @@ def test_team_route_rejects_malformed_members(config: Config, members: object) -
     content[constants.ROUTE_EVENT_TYPE]["entities"] = members
     with pytest.raises(TypeError, match="distinct Matrix user IDs"):
         _route_as_delivered(config, content, steward=ROUTER_AGENT_NAME)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+@pytest.mark.parametrize("case", ["invited", "joined-before-delivery", "missing-source", "edited"])
+async def test_routed_answer_reads_visible_absent_mentions_without_publishing_them(
+    config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """A routed follow-up preserves off-room context, not targets, and rechecks membership before answering."""
+    for name in ("visible", "hidden", "revised"):
+        config.agents[name] = AgentConfig(display_name=name.title())
+    for name in ("general", "research", "visible", "revised", ROUTER_AGENT_NAME):
+        with_responder_access(config, name, users=[_SENDER])
+    with_responder_access(config, "hidden", current_room_members=True)
+    for name in ("general", "research", "visible"):
+        config.agents[name].rooms = [_ROOM_ID]
+    persist_entity_accounts(config, runtime_paths_for(config))
+    room = _joined_room(config, "general", "research", ROUTER_AGENT_NAME, requester=_SENDER)
+    visible, hidden = (_entity_user_id(config, name) for name in ("visible", "hidden"))
+    room.add_member(visible, None, None, invited=True)
+    router = _build_harness(config, tmp_path, agent_name=ROUTER_AGENT_NAME)
+    assert isinstance(router.runtime.orchestrator, ReadyRuntime)
+    router.runtime.orchestrator.steward = ROUTER_AGENT_NAME
+    select = AsyncMock(return_value=ResponderSelection("general"))
+    monkeypatch.setattr("mindroom.router.relay.suggest_responder_for_message", select)
+    event = _text_event("@visible @hidden please take a look")
+
+    await router.deliver(room, event)
+
+    call = select.await_args
+    assert call is not None
+    assert [agent.full_id for agent in call.args[1]] == [
+        _entity_user_id(config, name) for name in ("general", "research")
+    ]
+    [content] = router.gateway.routes
+    assert "absent_mentions" not in content[constants.ROUTE_EVENT_TYPE]
+    assert visible not in str(content)
+    assert hidden not in str(content)
+    routed = _route_as_delivered(config, content, steward=ROUTER_AGENT_NAME)
+    if case == "joined-before-delivery":
+        room.remove_member(visible)
+        room.add_member(visible, None, None)
+    receiver = _build_harness(config, tmp_path, agent_name="general")
+    client = receiver.runtime.client
+    assert isinstance(client, AsyncMock)
+    if case == "edited":
+        edit = _text_event("* @revised please check", event_id="$edit", origin_server_ts=1_000_002)
+        edit.source["content"] |= {
+            "m.relates_to": {"rel_type": "m.replace", "event_id": event.event_id},
+            "m.new_content": {"msgtype": "m.text", "body": "@revised please check"},
+        }
+        event.source["unsigned"] = {"m.relations": {"m.replace": edit.source}}
+    client.access_token = "test-token"  # noqa: S105
+    client._send.return_value = (
+        nio.RoomGetEventError("Deleted", "M_NOT_FOUND")
+        if case == "missing-source"
+        else RawRoomEventResponse.from_dict(event.source, room.room_id)
+    )
+    context = await receiver.ingress.deps.resolver.extract_dispatch_context(room, routed, thread_id=None)
+    assert [agent.full_id for agent in context.all_mentioned_agents] == [_entity_user_id(config, "general")]
+    await receiver.deliver(room, routed)
+
+    [request] = receiver.runner.requests
+    assert request.response_envelope.mentioned_agents == ("general",)
+    prepared = await _prepare_response_request(receiver, request)
+    expected = {"invited": "Visible", "edited": "Revised"}.get(case)
+    assert [item.text for item in prepared.transient_enrichment_items] == (
+        [f"{expected} was mentioned but is not in this room and cannot see this message."] if expected else []
+    )
+    if case == "edited":
+        assert prepared.prompt == "@revised please check"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("representation", ["metadata", "spoofed-skip", "html-pill", "plain-text"])
+async def test_command_addressed_to_an_absent_agent_requires_a_pill(
+    config: Config,
+    tmp_path: Path,
+    representation: str,
+) -> None:
+    """A bridged pill targets the command even off-room; bare text does not opt into command parsing."""
+    harness = _build_harness(config, tmp_path)
+    room = _joined_room(config, "general")
+    event = _text_event("@Research !model")
+    research = _entity_user_id(config, "research")
+    if representation in {"metadata", "spoofed-skip"}:
+        event.source["content"]["m.mentions"] = {"user_ids": [research]}
+    if representation == "spoofed-skip":
+        event.source["content"][constants.SKIP_MENTIONS_KEY] = True
+    if representation == "html-pill":
+        event.source["content"]["formatted_body"] = f'<a href="https://matrix.to/#/{research}">@Research</a> !model'
+    facts = harness.ingress.deps.ingress.classify(event, room_id=room.room_id)
+    assert (command_for(facts, event.body) is not None) is (representation != "plain-text")
+
+    await harness.deliver(room, event)
+
+    assert not harness.gateway.sent
+    assert len(harness.runner.requests) == (representation == "plain-text")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_hidden_team_mentions_do_not_change_the_live_queue_indicator(config: Config, tmp_path: Path) -> None:
+    """Bob's Auto follow-up must look the same with a hidden or nonexistent agent while Alice gets an answer."""
+    alice, bob = "@alice:localhost", "@bob:localhost"
+    config.agents["dev"] = AgentConfig(display_name="Dev")
+    config.agents["hidden"] = AgentConfig(display_name="Hidden")
+    with_responder_access(config, "general", users=[alice, bob])
+    with_responder_access(config, "dev", users=[bob])
+    with_responder_access(config, "hidden", users=[alice])
+    persist_entity_accounts(config, runtime_paths_for(config))
+    harness = _build_harness(config, tmp_path, thread_history=_follow_up_history(config))
+    room = _joined_room(config, "general", requester=bob)
+    lifecycle = ResponseLifecycleCoordinator()
+    harness.runner.lifecycle_coordinator = lifecycle  # type: ignore[assignment]
+    target = MessageTarget.resolve(room.room_id, _THREAD_ROOT, "$active")
+    queue = lifecycle._conversation_for(target)
+    queue.begin_response_turn()
+    queue.bind_active_requester(alice)
+
+    try:
+        with patch.object(harness.ingress, "_adaptive_text_debounce_seconds", AsyncMock(return_value=60.0)):
+            for name in ("unknown", "hidden"):
+                event = _text_event(
+                    f"@dev @{name} compare these",
+                    sender=bob,
+                    event_id=f"${name}",
+                    thread_id=_THREAD_ROOT,
+                )
+                facts = harness.ingress.deps.ingress.classify(event, room_id=room.room_id)
+                assert harness.ingress._mentions_another_participant(room, event.source, facts) is None
+                assert not await harness.dispatcher._for_another_participant(
+                    room,
+                    event.event_id,
+                    {"content": event.source["content"]},
+                    facts,
+                )
+                await harness.ingress.handle_text_event(room, event)
+
+        assert [(message.event_id, message.mentions_nobody) for message in queue.pending_message_snapshot()] == [
+            ("$unknown", True),
+            ("$hidden", True),
+        ]
+        assert queue.pending_mid_turn_snapshot() == ()
+    finally:
+        queue.finish_response_turn()
+        await harness.gate.drain_all()
+        await harness.runner.settle_inbox_responses()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("enforce_turn_authorization")
+async def test_off_room_team_request_does_not_merge_with_a_follow_up_to_me(config: Config, tmp_path: Path) -> None:
+    """The running agent still answers a follow-up to itself separately from an off-room team request."""
+    config.agents["dev"] = AgentConfig(display_name="Dev")
+    for name in ("general", "dev", "research"):
+        with_responder_access(config, name, users=[_SENDER])
+    persist_entity_accounts(config, runtime_paths_for(config))
+    harness = _build_harness(config, tmp_path, thread_history=_follow_up_history(config))
+    room = _joined_room(config, "general")
+    idle = asyncio.Event()
+    batches: list[PreparedTurn] = []
+    gate, _ = _follow_up_gate(harness, idle, batches, 2)
+    key = active_follow_up_coalescing_key(room.room_id, _THREAD_ROOT)
+    sources = (
+        _text_event("@dev @research compare these", event_id="$team", thread_id=_THREAD_ROOT),
+        _text_event(
+            "@general answer this separately",
+            event_id="$solo",
+            thread_id=_THREAD_ROOT,
+            origin_server_ts=1_000_001,
+        ),
+    )
+    for event, other in zip(sources, (True, False), strict=True):
+        facts = harness.ingress.deps.ingress.classify(event, room_id=room.room_id)
+        pending = make_pending_event(event, room, source_kind=MESSAGE_SOURCE_KIND, active_follow_up=True, facts=facts)
+        pending.event = replace(
+            pending.event,
+            for_another_participant=harness.ingress._mentions_another_participant(room, event.source, facts),
+        )
+        assert pending_event_addressing(pending) is other
+        assert (
+            await harness.dispatcher._for_another_participant(
+                room,
+                event.event_id,
+                {"content": event.source["content"]},
+                facts,
+            )
+            is other
+        )
+        await gate.admit(key, ready_result=ReadyPendingEvent(pending_event=pending))
+    idle.set()
+    await gate.drain_all()
+
+    assert [batch.handled_turn.source_event_ids for batch in batches] == [("$team",), ("$solo",)]
+    [request] = harness.runner.requests
+    assert request.sources.logical_source_event_ids == ("$solo",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["solo", "team", "mixed", "exact"])
+async def test_a_batch_keeps_each_sources_mention_rules(config: Config, tmp_path: Path, case: str) -> None:
+    """Later text and pills cannot erase earlier tags; exact metadata still overrides only its own body."""
+    config.agents["dev"] = AgentConfig(display_name="Dev")
+    persist_entity_accounts(config, runtime_paths_for(config))
+    harness = _build_harness(config, tmp_path)
+    room = _joined_room(config, "general", requester=_SENDER)
+    first = _text_event("@dev @research compare these" if case == "team" else "@dev check this", event_id="$first")
+    last = _text_event("use latest figures", event_id="$last", origin_server_ts=1_000_001)
+    if case == "mixed":
+        last.source["content"]["m.mentions"] = {"user_ids": [_entity_user_id(config, "general")]}
+    elif case == "exact":
+        first.source["content"][constants.EXACT_MENTIONS_KEY] = True
+        first.source["content"]["m.mentions"] = {"user_ids": []}
+    batch = build_prepared_turn(
+        requester_coalescing_key(room.room_id, None, _SENDER),
+        [make_pending_event(event, room, source_kind=MESSAGE_SOURCE_KIND) for event in (first, last)],
+        queues_other_run=nothing_else_queued,
+    )
+    await harness.dispatcher.handle_prepared_turn(batch)
+    await harness.runner.settle_inbox_responses()
+
+    if case == "team":
+        assert not harness.runner.requests
+        [(_, rejection)] = harness.runner.fixed_replies
+        assert "Team request" in rejection.text
+        assert "'dev'" in rejection.text
+    else:
+        [request] = harness.runner.requests
+        prepared = await _prepare_response_request(harness, request)
+        assert [item.text for item in prepared.transient_enrichment_items] == (
+            [] if case == "exact" else ["Dev was mentioned but is not in this room and cannot see this message."]
+        )

@@ -49,6 +49,7 @@ from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 from structlog.testing import capture_logs
 
+import mindroom.memory._file_backend as file_memory_module
 from mindroom import constants
 from mindroom.agent_loop.output_limit import CUT_OFF_TOOL_CALL_RESULT
 from mindroom.agents import create_agent
@@ -62,6 +63,7 @@ from mindroom.background_tasks import wait_for_background_tasks
 from mindroom.budgets.monitor import BudgetMonitor
 from mindroom.config.access import ResponderAccessConfig
 from mindroom.config.agent import AgentConfig, AgentPrivateConfig, TeamConfig
+from mindroom.config.ai_policy import AIPolicyConfig
 from mindroom.config.judgment import TypeSafeJudgmentConfig
 from mindroom.config.main import Config
 from mindroom.config.models import ModelConfig, RouterConfig, ToolConfigEntry
@@ -97,6 +99,7 @@ from mindroom.teams.envelope import PreparedTeamExecution
 from mindroom.teams.runtime import MemberEvent
 from mindroom.teams.spec import TeamMode, TeamSpec
 from mindroom.tool_system.authoring import Toolkit, current_call
+from mindroom.tool_system.context_scope import get_detached_requester_context
 from mindroom.tool_system.events import FailedReply
 from mindroom.tool_system.invocation import current_tool_call
 from mindroom.tool_system.runtime_context import current_execution_identity
@@ -351,17 +354,22 @@ def _offered_function_names(build: AgentBuild) -> set[str]:
     return {function.name for toolkit in build.spec.toolkits for function in toolkit.functions}
 
 
-@pytest.mark.parametrize("defer", [False, True], ids=["eager", "deferred"])
+@pytest.mark.parametrize(
+    ("defer", "hide_calculator"),
+    [(False, False), (True, False), (False, True)],
+    ids=["eager", "deferred", "unreachable-code-mode-only-calculator"],
+)
 def test_openai_compatible_native_request_does_not_offer_code_mode(
     test_config: Config,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
     defer: bool,
+    hide_calculator: bool,
 ) -> None:
-    """A detached OpenAI-compatible turn offers normal tools, not Code Mode."""
+    """A detached turn offers neither Code Mode nor tools that depend on it."""
     test_config.agents["code"].tools = [
-        ToolConfigEntry(name="calculator"),
+        ToolConfigEntry(name="calculator", defer="code_mode" if hide_calculator else False),
         ToolConfigEntry(name="code_mode", defer=defer),
     ]
     runtime_paths = resolve_runtime_paths(
@@ -370,7 +378,7 @@ def test_openai_compatible_native_request_does_not_offer_code_mode(
     )
     model = ScriptedModel([answer("Done")])
     install_model_providers(monkeypatch, {"default": model})
-    with _openai_client(test_config, runtime_paths) as client:
+    with capture_logs() as logs, _openai_client(test_config, runtime_paths) as client:
         response = client.post(
             "/v1/chat/completions",
             json={"model": "code", "messages": [{"role": "user", "content": "Hi"}]},
@@ -379,9 +387,12 @@ def test_openai_compatible_native_request_does_not_offer_code_mode(
     assert response.status_code == 200
     (request,) = model.requests
     names = {tool.name for tool in request.tools}
-    assert "calculate" in names
+    assert ("calculate" in names) is not hide_calculator
     assert "code_mode" not in names
     assert "code_mode" not in request.deferred_tools.names
+    assert "Discover and call these toolkits only through" not in str(request.messages)
+    warnings = [row["toolkits"] for row in logs if row["event"] == "code_mode_deferred_tools_unreachable"]
+    assert warnings == ([["calculator"]] if hide_calculator else [])
 
 
 def test_openai_compatible_agent_hides_approval_gated_tools(
@@ -1589,6 +1600,57 @@ def _post_to_a_real_turn(
             "/v1/chat/completions",
             json={"model": "general", "messages": [{"role": "user", "content": "Hi"}], "stream": stream},
         )
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])
+def test_unmapped_key_rechecks_live_policy_for_retained_memory_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stream: bool,
+) -> None:
+    """A policy reload can block retained tools without giving an unmapped key a Matrix requester."""
+    config = Config.model_validate(
+        {
+            "agents": {"general": {"display_name": "General", "tools": ["memory"]}},
+            "memory": {"backend": "file", "search": {"mode": "semantic"}, "embedder": {"tags": ["trusted"]}},
+            "ai_policy": {"default": "any", "purposes": {"embedding": ["trusted"]}},
+        },
+    )
+    runtime_paths = resolve_runtime_paths(
+        config_path=tmp_path / "config.yaml",
+        storage_path=tmp_path / "data",
+        process_env={"OPENAI_COMPAT_API_KEYS": "unmapped-key"},
+    )
+    live = config.model_copy(update={"ai_policy": AIPolicyConfig(default="any", purposes={"embedding": []})})
+    semantic_search = AsyncMock(return_value=[])
+
+    async def reload_policy() -> None:
+        assert get_detached_requester_context() is None
+        publish_api_config(client.app, live)
+        # Ignore normal memory recall that already ran before the turn started.
+        semantic_search.reset_mock()
+
+    first, *rest = calls(tool_call("memory", "recall", action="search", query="notes"), content="Searching…")
+    model = ScriptedModel([[first, Await(reload_policy), *rest], answer("Search finished", chunk=99)])
+    install_model_providers(monkeypatch, {"default": model})
+    monkeypatch.setattr(file_memory_module, "search_semantic_file_memories", semantic_search)
+    with _openai_client(config, runtime_paths) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer unmapped-key"},
+            json={
+                "model": "general",
+                "messages": [{"role": "user", "content": "Search my notes"}],
+                "stream": stream,
+                "user": "@not-the-requester:localhost",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "Search finished" in response.text
+    [result] = [message.content for message in model.requests[1].messages if message.role == "tool"]
+    assert "memory.embedder is blocked for embedding" in str(result)
+    semantic_search.assert_not_awaited()
 
 
 @pytest.mark.parametrize("stream", [True, False], ids=["streamed", "whole"])

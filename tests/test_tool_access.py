@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Optional
 
 import pytest
+from pydantic import ValidationError, validate_call
+from structlog.testing import capture_logs
 
 from mindroom.llm.provider import ToolSpec
 from mindroom.tool_system.authoring import passthrough_tool
 from mindroom.tool_system.registry import builtin_tool_registry
 from mindroom.tool_system.tool_access import (
+    _PROPERTY_PREVIEW_LIMIT,
+    _VALIDATION_MESSAGE_LIMIT,
     InvalidToolArgumentsError,
     search_tool_metadata,
     tool_definition,
@@ -171,18 +176,116 @@ def test_search_tool_metadata_boosts_exact_identities(query: str) -> None:
             "$.rows[0].count: expected integer or null",
         ),
         (
-            {"properties": {"mode": {"enum": ["summary", "full"]}}},
+            {"properties": {"mode": {"enum": ["fast", "safe"]}}},
+            {"mode": "sk-test-do-not-echo"},
+            '$.mode: expected one of "fast", "safe"',
+        ),
+        (
+            {"properties": {"mode": {"enum": ('quote"\n', 2, 1.5, True, False, None)}}},
             {"mode": "wrong"},
-            "$.mode: expected an allowed enum value",
+            r'$.mode: expected one of "quote\"\n", 2, 1.5, true, false, null',
         ),
     ],
-    ids=["required", "typo", "nested-type", "enum"],
+    ids=["required", "typo", "nested-type", "enum-strings", "enum-mixed-scalars"],
 )
 def test_validate_tool_arguments_reports_safe_field_details(schema: dict, arguments: dict, detail: str) -> None:
     """Only safe, structured information (not raw validator output) reaches the caller."""
     with pytest.raises(InvalidToolArgumentsError) as exc:
         validate_tool_arguments(schema, arguments)
     assert str(exc.value) == f"Invalid tool arguments: {detail}"
+
+
+def test_validate_tool_arguments_bounds_enum_hints_at_value_boundaries() -> None:
+    """Every reported choice is a complete JSON value, and the omission marker fits too."""
+    values = [f"option_{index:02}" for index in range(50)]
+    schema = {"properties": {"mode": {"enum": values}}}
+
+    with pytest.raises(InvalidToolArgumentsError) as exc:
+        validate_tool_arguments(schema, {"mode": "wrong"})
+
+    message = str(exc.value)
+    prefix = "Invalid tool arguments: $.mode: expected one of "
+    assert message.startswith(prefix)
+    assert message.endswith(", ...")
+    assert len(message) <= _VALIDATION_MESSAGE_LIMIT
+    shown = json.loads(f"[{message.removeprefix(prefix).removesuffix(', ...')}]")
+    assert shown == values[: len(shown)]
+    assert 0 < len(shown) < len(values)
+    assert len(message) + len(f", {json.dumps(values[len(shown)])}") > _VALIDATION_MESSAGE_LIMIT
+
+
+def test_validate_tool_arguments_shows_all_enum_values_at_exact_limit() -> None:
+    """Do not reserve space for an omission marker when every encoded choice fits."""
+    value = "é" * 33 + "12345"
+    schema = {"properties": {"mode": {"enum": [value, 0]}}}
+
+    with pytest.raises(InvalidToolArgumentsError) as exc:
+        validate_tool_arguments(schema, {"mode": "wrong"})
+
+    message = str(exc.value)
+    assert message == f"Invalid tool arguments: $.mode: expected one of {json.dumps(value)}, 0"
+    assert len(message) == _VALIDATION_MESSAGE_LIMIT
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param([*(f"option_{index}" for index in range(50)), {}], id="object-after-fitting-prefix"),
+        pytest.param(["fast", ["safe"]], id="array"),
+        pytest.param(["fast", "x" * (_PROPERTY_PREVIEW_LIMIT + 1)], id="overlong-string"),
+        pytest.param([], id="empty"),
+        pytest.param("fast", id="not-a-sequence-of-choices"),
+        pytest.param([float("nan")], id="nan"),
+        pytest.param([float("inf")], id="infinite"),
+        pytest.param(["é" * _PROPERTY_PREVIEW_LIMIT, "fast"], id="first-encoded-value-exceeds-budget"),
+    ],
+)
+def test_validate_tool_arguments_omits_unusable_enum_hints(values: object) -> None:
+    """Do not preview malformed enums, unsafe choices, or a first token that cannot fit."""
+    schema = {"properties": {"mode": {"enum": values}}}
+
+    with pytest.raises(InvalidToolArgumentsError) as exc:
+        validate_tool_arguments(schema, {"mode": "wrong"})
+
+    assert str(exc.value) == "Invalid tool arguments: $.mode: expected an allowed enum value"
+
+
+@pytest.mark.parametrize(
+    ("parameters", "detail"),
+    [
+        ({"properties": {"room_id": {}}}, 'Unexpected property "roomd" at $; did you mean "room_id"?'),
+        ({"properties": {"roomd": {}}}, None),
+        ({"properties": {}}, 'Unexpected property "roomd" at $'),
+        ({}, 'Unexpected property "roomd" at $'),
+    ],
+)
+def test_unexpected_keyword_error_uses_only_offered_properties(parameters: dict, detail: str | None) -> None:
+    """Do not report unoffered names as hints, and never include the input value."""
+
+    @validate_call
+    def lookup(room_id: str = "") -> str:
+        return room_id
+
+    arguments = {"roomd": "private-value"}
+    with pytest.raises(ValidationError) as exc:
+        lookup(**arguments)
+
+    error = InvalidToolArgumentsError.from_unexpected_keyword(parameters, arguments, exc.value)
+    assert (str(error) if error is not None else None) == (f"Invalid tool arguments: {detail}" if detail else None)
+    assert InvalidToolArgumentsError.from_unexpected_keyword(parameters, {}, exc.value) is None
+
+
+def test_unexpected_keyword_error_ignores_other_failures() -> None:
+    """A normal type error, even on an originally supplied key, is not a keyword rejection."""
+
+    @validate_call
+    def lookup(count: int) -> int:
+        return count
+
+    with pytest.raises(ValidationError) as exc:
+        lookup(count="wrong")
+    assert InvalidToolArgumentsError.from_unexpected_keyword({}, {"count": "wrong"}, exc.value) is None
+    assert InvalidToolArgumentsError.from_unexpected_keyword({}, {}, RuntimeError("internal")) is None
 
 
 def test_validate_tool_arguments_does_not_echo_large_values_or_keys() -> None:
@@ -213,8 +316,17 @@ def test_validate_tool_arguments_rejects_malformed_and_remote_schemas() -> None:
     validate_tool_arguments(schema, {"path": "/documents"})
     with pytest.raises(ValueError, match="Invalid tool arguments"):
         validate_tool_arguments(schema, {"path": 42})
-    with pytest.raises(ValueError, match=r"^Invalid tool arguments$"):
-        validate_tool_arguments({"$ref": "https://schema.example.org/remote.json"}, {})
+    ref = "https://schema.example.org/private-schema.json"
+    with capture_logs() as logs, pytest.raises(InvalidToolArgumentsError, match=r"^Invalid tool arguments$") as exc:
+        validate_tool_arguments({"$ref": ref}, {"private-key": "private-value"})
+
+    cause = exc.value.__cause__
+    assert cause is not None
+    assert ref in str(cause)
+    event = "tool_argument_schema_error"
+    assert [log for log in logs if log["event"] == event] == [
+        {"event": event, "log_level": "warning", "error_type": type(cause).__name__},
+    ]
 
 
 def test_validate_tool_arguments_allows_explicit_null_only_for_derived_nullable_optional_parameters() -> None:

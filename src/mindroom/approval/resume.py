@@ -32,12 +32,13 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
     from mindroom.agent_loop.build import AgentBuild
-    from mindroom.agent_loop.model_loop import LoopHooks, LoopState
+    from mindroom.agent_loop.model_loop import ContinueAfterTextHook, LoopHooks, LoopState
     from mindroom.agent_loop.run import Persist
     from mindroom.agent_loop.spec import AgentSpec
     from mindroom.config.main import Config
     from mindroom.constants import RuntimePaths
     from mindroom.event_journal import ApprovalCall
+    from mindroom.history.turn_recorder import TurnRecorder
     from mindroom.history.types import HistoryScope, ResolvedHistorySettings, ResolvedReplayPlan
     from mindroom.llm.events import RunEvent
     from mindroom.llm.messages import Message
@@ -233,8 +234,10 @@ class ResumeRunner:
     model_name: str
     storage: RunStorage
     user_id: str | None
+    turn_recorder: TurnRecorder | None = None
     steering: bool = False
     """Whether the resumed run owns its reply, as a top-level approval's does; a delegated child's does not."""
+    continue_after_text: tuple[ContinueAfterTextHook, ...] = ()
     checkpoints: bool = False
     """Whether the resume saves checkpoints: a paused reply's approval settles from the paused row, so its does not."""
     on_usage_updated: Callable[[AnyRunRecord, Sequence[Message]], None] | None = None
@@ -265,7 +268,9 @@ class ResumeRunner:
                 storage=self.storage,
                 replay_plan=self._replay_plan,
                 prompt_id=None,
+                turn_recorder=self.turn_recorder,
                 checkpoints=self.checkpoints,
+                continue_after_text=self.continue_after_text,
                 on_usage_updated=_note_usage if on_usage is not None else None,
                 pruned_tool_output_version=offered_tool_output_version(self.build.spec),
             ),

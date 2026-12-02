@@ -451,13 +451,11 @@ async def test_subsequent_granted_call_publishes_exact_terminal_receipt(
 async def test_automatic_receipt_reply_is_consumed_before_maintenance(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     lost_acknowledgement: bool,
 ) -> None:
     """Receipt replies cannot become chat turns while background cleanup is queued."""
     journal = journal_database()
     manager = _manager(journal, tmp_path)
-    monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
     owner = journal.principal("router@shared")
     try:
         first = await _card(journal, manager, "first")
@@ -512,13 +510,11 @@ async def test_automatic_receipt_reply_is_consumed_before_maintenance(
 async def test_republished_receipt_aliases_remain_terminal(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     retire_before_reply: bool,
 ) -> None:
     """Both physical copies remain approval actions after a changed-device resend."""
     journal = journal_database()
     manager = _manager(journal, tmp_path)
-    monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
     manager.transport.sender_device_id = AsyncMock(return_value="original-device")
     owner = journal.principal("router@shared")
     try:
@@ -2291,6 +2287,33 @@ async def test_grant_maintenance_preserves_revocation_debt_until_acknowledged(
 
 
 @pytest.mark.asyncio
+async def test_startup_counts_retired_revocation_failure(journal_store: EventJournalStore, tmp_path: Path) -> None:
+    """Grant maintenance can still owe a revocation whose outbox row was retired."""
+    room = "!room:test"
+    cards = journal_store.principal("router@shared")
+    manager = _manager(journal_store, tmp_path)
+    try:
+        card = await _card(journal_store, manager, "first")
+        await _approve(manager, card)
+        await manager.shutdown()  # Stop the background sweep before recording revocation debt.
+        target = {"room_id": room, "card_event_id": card}
+        grant = await cards.approvals.approval_grant_for_card(**target)
+        assert grant is not None
+        await cards.approvals.revoke_approval_grant(**target, sender_id="@human:test", grant_id=grant.grant_id)
+        (delivery_id,) = await cards.approvals.maintain_automatic_approvals()
+        stage = DeliveryStage.FINAL
+        await cards.retire_matrix_delivery(delivery_id=delivery_id, stage=stage, room_id=room, membership_epoch=0)
+        assert not await cards.unacknowledged_matrix_deliveries(event_type="io.mindroom.tool_approval")
+
+        sweep = await manager.recover_cards_on_startup()
+
+        assert sweep.failed == 1
+        assert sweep.complete is False
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_a_second_delivery_pass_waits_for_an_in_flight_send_instead_of_repeating_it(
     journal_database: Callable[[], EventJournalStore],
     tmp_path: Path,
@@ -2662,14 +2685,12 @@ async def test_timed_action_delivers_its_scope_without_startup_recovery(
     """Command delivery does not scan or settle unrelated approval debt."""
     journal = journal_database()
     manager = _manager(journal, tmp_path)
+    recover = AsyncMock()
+    monkeypatch.setattr(manager, "recover_cards_on_startup", recover)
     try:
         first = await _card(journal, manager, "selected")
         await _card(journal, manager, "matching")
         await _card(journal, manager, "unrelated", thread="$other-thread")
-        await manager.shutdown()
-        monkeypatch.setattr(manager, "_ensure_deadline_sweep", lambda: None)
-        recover = AsyncMock()
-        monkeypatch.setattr(manager, "recover_cards_on_startup", recover)
         sent: list[MatrixDelivery] = []
 
         async def send(delivery: MatrixDelivery) -> str:
@@ -2695,6 +2716,7 @@ async def test_timed_action_delivers_its_scope_without_startup_recovery(
             authorize_responder=lambda _name: True,
             before_consume=None,
         )
+        await asyncio.sleep(0)
         recover.assert_not_awaited()
         assert len(sent) == 1
         assert sent[0].payload["auto_approval"]["revoked_at"] is not None
@@ -3748,14 +3770,6 @@ def test_wildcard_approval_script_rule_fails_closed_for_wave2_and_wave4_toolkits
         (["thread_tags"], ["thread_tags", "*thread_tags*"], None),
         (["thread_tags"], ["thread_tags", "*tag*"], None),
         (["thread_tags"], ["thread_tags", "skill", "*"], None),
-        (["dynamic_workflow"], ["*_workflow*"], r"check\.py.*run_workflow.*workflow_write"),
-        (["dynamic_workflow"], ["*workflow*"], r"check\.py.*run_workflow.*workflow_write"),
-        (["dynamic_workflow"], ["run_*"], r"check\.py.*run_workflow.*workflow_write"),
-        (["dynamic_workflow"], ["*workflow*", "workflow_write"], r"check\.py.*run_workflow.*workflow_write"),
-        (["dynamic_workflow"], ["skill", "*"], r"check\.py.*run_workflow.*workflow_write"),
-        (["dynamic_workflow"], ["workflow_read", "workflow_write", "*_workflow*"], None),
-        (["dynamic_workflow"], ["workflow_read", "workflow_write", "*workflow*"], None),
-        (["dynamic_workflow"], ["workflow_read", "workflow_write", "skill", "*"], None),
     ],
 )
 def test_wildcard_approval_script_rule_fails_closed_for_retired_workflow_and_thread_tags_names(
@@ -3764,7 +3778,7 @@ def test_wildcard_approval_script_rule_fails_closed_for_retired_workflow_and_thr
     matches: list[str],
     error_pattern: str | None,
 ) -> None:
-    """Wildcard approval scripts fail closed for retired workflow/thread_tags/dynamic_workflow names until preceded by exact rules."""
+    """Wildcard approval scripts fail closed for retired workflow and thread_tags names until preceded by exact rules."""
     from mindroom.config.main import ConfigRuntimeValidationError  # noqa: PLC0415
 
     runtime_paths = test_runtime_paths(tmp_path)

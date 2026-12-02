@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from itertools import dropwhile, islice
+from itertools import dropwhile, islice, takewhile
 from typing import TYPE_CHECKING
 
 from mindroom.history.message_content import project_history_media_for_replay, with_tool_calls
@@ -16,7 +16,7 @@ from mindroom.history.run_visibility import replays_in_scope
 from mindroom.history.summary_message import compaction_summary_message, is_scope_summary, summary_follows
 from mindroom.history.tool_pruning import apply_pruned_tool_outputs
 from mindroom.history.types import history_scope_state_from_metadata
-from mindroom.llm.messages import is_queued_notice_message
+from mindroom.llm.messages import is_continuation_notice, is_queued_notice_message
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -64,7 +64,8 @@ def scope_history_messages(
     narrow from the configured policy. The run limit applies before the message limit, which counts only messages that
     replay; a tool result whose call the message limit cut off is dropped, since it cannot replay without that call.
     Turn context (``is_turn_context=True``) replays where it was sent, except under a message limit, which counts
-    conversation only, so turn context neither takes a slot in its window nor opens it without its prompt.
+    conversation only. Continuation notices within the window stay without taking a slot, as does the marked stem
+    preceding a scope summary if the window still starts there.
     Each message is a copy marked ``from_history``, so a request never changes a stored run and is never stored again.
     Prompt messages never replay. Tool calls beyond ``max_tool_calls_from_history`` are left out, as is every media
     item except the newest viewed images.
@@ -76,9 +77,16 @@ def scope_history_messages(
         replayed = replayed[-num_history_runs:]
     selected = replayable_messages(replayed)
     if num_history_messages is not None:
-        conversation = [message for message in selected if not message.is_turn_context]
+        conversation = [index for index, message in enumerate(selected) if not message.is_turn_context]
         newest = conversation[-num_history_messages:] if num_history_messages > 0 else []
-        selected = list(dropwhile(lambda message: message.role == "tool", newest))
+        newest = list(dropwhile(lambda index: selected[index].role == "tool", newest))
+        keep_stem = num_history_messages > 0 and len(newest) == len(conversation)
+        stem = list(takewhile(summary_follows, selected)) if keep_stem else []
+        window = selected[max(len(stem), newest[0]) : newest[-1] + 1] if newest else []
+        selected = [
+            *stem,
+            *(message for message in window if not message.is_turn_context or is_continuation_notice(message)),
+        ]
     history = [_history_copy(message) for message in selected]
     if pruned_tool_outputs:
         history = apply_pruned_tool_outputs(history, pruned_tool_outputs)
@@ -209,8 +217,8 @@ def build_resume_request(
     """Return the request that resumes a paused run: its stored system messages, the summary, history, then the rest.
 
     ``paused`` holds the paused run's stored messages, which never include history copies. Its stored system messages
-    are reused, and the turn context the paused request sent (``is_turn_context=True``), such as memory results,
-    stays where it was. So when the summary and history replay as they did for the paused request, this request repeats
+    are reused, and the turn context the paused request sent (``is_turn_context=True``), such as memory results
+    and continuation notices, stays where it was. So when the summary and history replay as they did for the paused request, this request repeats
     that one up to its last assistant turn: a signed reasoning block there stays valid against an unchanged prefix, and
     the provider's prompt cache still matches. A queued-message notice the paused run holds is left out: it told the
     reply that paused about a newer message, and the resume's own hooks decide again whether one waits.
@@ -234,16 +242,16 @@ def build_resume_request(
 
 
 def _with_scope_summary(messages: list[Message], summary: ScopeSummary | None) -> list[Message]:
-    """Insert the scope summary once, as the first message after the prompt messages.
+    """Insert the scope summary after the leading marked turn-start stem, or before history when none is marked.
 
-    When that first message is a prompt a mid-turn compaction placed the summary after, the summary stays after it; a
-    turn that replays ahead of that run, such as an approval completed after it, was built on the summary instead.
+    A mid-turn scope fold marks its kept prompt and standing context so replay puts the summary before any later
+    runtime events. Older rows with only their prompt marked still replay the summary right after that prompt.
     """
     text = summary.text.strip() if summary is not None else ""
     if not text or any(is_scope_summary(message) for message in messages):
         return messages
     index = next((i for i, message in enumerate(messages) if message.role != "system"), len(messages))
-    if index < len(messages) and summary_follows(messages[index]):
+    while index < len(messages) and summary_follows(messages[index]):
         index += 1
     return [*messages[:index], compaction_summary_message(text, run_local=False), *messages[index:]]
 

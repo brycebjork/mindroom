@@ -8,6 +8,7 @@ import time
 from collections import ChainMap
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import partial
 from html import escape as html_escape
@@ -79,7 +80,7 @@ from mindroom.matrix.large_messages import (
     fit_reasoning_to_ordinary_event,
     prepare_large_message,
 )
-from mindroom.matrix.mentions import format_message_with_mentions
+from mindroom.matrix.mentions import room_message_formatter
 from mindroom.matrix.message_builder import build_message_content, build_reaction_content
 from mindroom.matrix.room_history_reads import (
     find_outbox_delivery_event_id_via_room_messages,
@@ -130,6 +131,7 @@ from mindroom.streaming import (
     ProgressPermission,
     ProgressState,
     StreamingResponse,
+    copy_changed_tool_trace,
     current_task_is_process_shutdown,
     interactive_response_for_visible_body,
     is_error_ai_run,
@@ -139,7 +141,7 @@ from mindroom.streaming import (
 from mindroom.tool_system.events import tool_markers_in_text
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping, Sequence
     from contextlib import AbstractAsyncContextManager
 
     import structlog
@@ -160,6 +162,7 @@ if TYPE_CHECKING:
     from mindroom.response_sources import ResponseSources
     from mindroom.streaming import (
         ProgressDelivered,
+        ProgressEditPublisher,
         ProgressPublisher,
         ProgressWriteAhead,
         StreamInputChunk,
@@ -251,44 +254,22 @@ def _reply_body(
     return body, (list(trace) or None) if shown.show_tool_calls else None
 
 
-def _take_published(published: dict[str, Presentation], body: str) -> Presentation | None:
-    """Return what a published whole-reply body shows, forgetting the bodies published before it.
-
-    The streamer only ever sends its latest state, so once this body is
-    written ahead no earlier one will be.
-    """
-    whole = published.get(body)
-    if whole is None:
-        return None
-    for earlier in list(published):
-        if earlier == body:
-            break
-        del published[earlier]
-    return whole
-
-
 @asynccontextmanager
 async def _whole_reply_progress(
-    progress: AbstractAsyncContextManager[ProgressPublisher],
+    progress: AbstractAsyncContextManager[ProgressEditPublisher],
     handle: SpanHandle,
-    published: dict[str, Presentation],
 ) -> AsyncIterator[ProgressPublisher]:
-    """Publish the whole reply for each of the span's own publications, remembering what each body shows.
-
-    A body stays remembered until a later one is written ahead, which is the
-    only state the streamer sends from then on.
-    """
+    """Publish each span update as a whole reply, with the owned presentation used to render it."""
+    span_trace: list[ToolTraceEntry] = []
     async with progress as publish:
 
         async def publish_whole(chunk: StructuredStreamChunk) -> None:
-            shown = handle.presentation(
-                chunk.content,
-                tuple(chunk.tool_trace or ()),
-                team_state=chunk.presentation_state,
-            )
+            nonlocal span_trace
+            # Producers can complete a tool in place or reuse the team's nested document state.
+            span_trace = copy_changed_tool_trace(span_trace, chunk.tool_trace or ())
+            shown = handle.presentation(chunk.content, tuple(span_trace), team_state=deepcopy(chunk.presentation_state))
             body, trace = render_body(shown)
-            published[body] = shown
-            await publish(replace(chunk, content=body, tool_trace=list(trace)))
+            await publish(replace(chunk, content=body, tool_trace=list(trace)), provenance=shown)
 
         yield publish_whole
 
@@ -571,7 +552,7 @@ class StreamingDeliveryRequest:
     existing_event_id: str | None = None
     adopt_existing_placeholder: bool = False
     show_tool_calls: bool = False
-    extra_content: dict[str, Any] | None = None
+    extra_content: MutableMapping[str, Any] | None = None
     tool_trace_collector: list[ToolTraceEntry] | None = None
     # The automatic compactions the reply runs, which its writes carry.
     compactions: ReplyCompactions | None = None
@@ -579,6 +560,7 @@ class StreamingDeliveryRequest:
     pipeline_timing: DispatchPipelineTiming | None = None
     visible_event_id_callback: Callable[[str], None] | None = None
     visible_progress_callback: Callable[[str, Sequence[ToolTraceEntry]], None] | None = None
+    pending_mid_turn_callback: Callable[[], tuple[dict[str, str], ...]] | None = None
     allow_new_terminal_message: Callable[[], bool] | None = None
     placeholder_ready: Callable[[], Awaitable[bool]] | None = None
     resolved_in_turn: Callable[[], bool] | None = None
@@ -1779,9 +1761,12 @@ class DeliveryGateway:
                 thread_id=effective_thread_id,
                 reply_to_event_id=resolved_target.reply_to_event_id,
             )
-        content = format_message_with_mentions(
+        content = room_message_formatter(
+            self.deps.runtime.client,
+            resolved_target.room_id,
             config,
             self.deps.runtime_paths,
+        )(
             request.response_text,
             thread_event_id=effective_thread_id,
             reply_to_event_id=resolved_target.reply_to_event_id,
@@ -1864,9 +1849,7 @@ class DeliveryGateway:
             new_text, tool_trace = _reply_body(request.new_text, request.tool_trace, request.reply_write.shown)
             request = replace(request, new_text=new_text, tool_trace=tool_trace)
         # The edit envelope discards any pre-existing relation before adding m.replace.
-        content = format_message_with_mentions(
-            config,
-            self.deps.runtime_paths,
+        content = room_message_formatter(self.deps.runtime.client, target.room_id, config, self.deps.runtime_paths)(
             request.new_text,
             tool_trace=request.tool_trace,
             extra_content=request.extra_content,
@@ -2322,6 +2305,7 @@ class DeliveryGateway:
             pipeline_timing=request.pipeline_timing,
             visible_event_id_callback=request.visible_event_id_callback,
             visible_progress_callback=request.visible_progress_callback,
+            pending_mid_turn_callback=request.pending_mid_turn_callback,
             latest_thread_event_id=latest_thread_event_id,
             final_text_transform=self._final_text_transform(request.identity),
             transport_is_current=self._stream_transport_gate(delivery_turn_id, request.target.room_id),
@@ -2344,20 +2328,16 @@ class DeliveryGateway:
         self,
         handle: SpanHandle,
         target: MessageTarget,
-        *,
-        published: dict[str, Presentation] | None = None,
     ) -> _ReplyStreamHooks:
         """Return the streamer callbacks that make a span's stream a durable reply.
 
         The first visible create and every terminal update become the reply's
         rows; each direct progress edit is recorded before it is sent and
-        confirmed by the next write. ``published`` maps the whole-reply bodies a
-        progress stream sent to the presentations they show.
+        confirmed by the next write.
         """
 
         def shown(progress: ProgressState) -> Presentation:
-            whole = None if published is None else _take_published(published, progress.text)
-            if whole is not None:
+            if isinstance(whole := progress.provenance, Presentation):
                 ai_run = handle.ai_run_progress.payload(fallback_model=handle.reply_model)
                 return replace(whole, ai_run=ai_run) if ai_run is not None else whole
             return handle.presentation(
@@ -2479,6 +2459,7 @@ class DeliveryGateway:
         show_tool_calls: bool,
         extra_content: dict[str, Any] | None = None,
         visible_progress_callback: Callable[[str, Sequence[ToolTraceEntry]], None] | None = None,
+        pending_mid_turn_callback: Callable[[], tuple[dict[str, str], ...]] | None = None,
     ) -> AbstractAsyncContextManager[ProgressPublisher]:
         """Stream live progress into an existing reply whose terminal delivery the caller owns.
 
@@ -2488,8 +2469,7 @@ class DeliveryGateway:
         """
         handle = current_span()
         assert handle is not None, "progress streams into the reply of the span that runs it"
-        published: dict[str, Presentation] = {}
-        hooks = self._reply_stream_hooks(handle, target, published=published)
+        hooks = self._reply_stream_hooks(handle, target)
         progress = stream_progress_edits(
             self._ready_client(),
             target,
@@ -2501,6 +2481,7 @@ class DeliveryGateway:
             active_model=lambda: handle.reply_model,
             ai_run_progress=handle.ai_run_progress,
             visible_progress_callback=visible_progress_callback,
+            pending_mid_turn_callback=pending_mid_turn_callback,
             transport_is_current=self._stream_transport_gate(
                 identity.response_envelope.source_event_id,
                 target.room_id,
@@ -2511,7 +2492,7 @@ class DeliveryGateway:
         )
         if all(segment.span_id == handle.span_id for segment in handle.base.segments):
             return progress
-        return _whole_reply_progress(progress, handle, published)
+        return _whole_reply_progress(progress, handle)
 
     def _stream_transport_gate(
         self,

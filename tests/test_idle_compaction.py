@@ -18,9 +18,11 @@ from pydantic import ValidationError
 from structlog.contextvars import get_contextvars, merge_contextvars
 from structlog.testing import capture_logs
 
+from mindroom.ai_policy import AIPolicyError
 from mindroom.bot import AgentBot
 from mindroom.coalescing.gate import CoalescingGate
 from mindroom.config.agent import AgentConfig, TeamConfig
+from mindroom.config.ai_policy import AIPolicyConfig
 from mindroom.config.main import Config
 from mindroom.config.models import (
     CompactionConfig,
@@ -58,10 +60,13 @@ from mindroom.orchestration.idle_compaction_runtime import IdleCompactionService
 from mindroom.providers.identity import model_identity
 from mindroom.providers.pipeline.fallback import ChainModel, fallback_stream
 from mindroom.providers.pipeline.wrapped import WrappedProvider
+from mindroom.providers.registry import build_model_provider
 from mindroom.response_lifecycle import ResponseLifecycleCoordinator
 from mindroom.session_storage.schema import quote_identifier
 from mindroom.session_storage.types import ConversationSession
 from mindroom.thread_tags import RESOLVED_THREAD_TAG, THREAD_TAGS_EVENT_TYPE
+from mindroom.tool_jobs.instances import background_runtime_scope
+from mindroom.tool_jobs.runtime import BackgroundOutcome
 from mindroom.tool_system.runtime_context import require_tool_runtime_context
 from tests.authorization_helpers import make_test_tool_runtime_context
 from tests.conftest import (
@@ -84,6 +89,7 @@ from tests.history_helpers import (
 )
 from tests.providers.anthropic_family_support import claude_message, native_settings, route_provider
 from tests.providers.golden_support import Wire
+from tests.tool_job_helpers import start_job, tool_job_runtime, wait_for_status
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -518,6 +524,39 @@ def test_quiet_time_uses_turn_end_and_storage_touch_without_moving_cache_expiry(
 
 
 @pytest.mark.asyncio
+async def test_ended_unconsumed_job_blocks_idle_compaction(idle_compaction_env: _Environment) -> None:
+    """A conversation with no live work still blocks while an ended job awaits reporting."""
+    case = idle_compaction_env
+    runtime = await tool_job_runtime(case.paths.storage_root)
+    blocked, _ = case.bot.idle_blocker(_ROOM, _THREAD)
+    owner = case.bot.build_execution_identity(target=_TARGET, user_id=_REQUESTER)
+
+    async def operation() -> BackgroundOutcome:
+        return BackgroundOutcome("completed", "saved answer")
+
+    try:
+        with background_runtime_scope(case.paths, runtime):
+            assert not blocked()
+            await start_job(
+                runtime,
+                "ended",
+                tool_name="example",
+                depth=0,
+                adapter={},
+                owner=owner,
+                operation=operation,
+            )
+            await wait_for_status(runtime, "ended", "completed")
+            assert not runtime.live_jobs()
+            assert blocked()
+            waited = await runtime.wait("ended", owner=owner, depth=0)
+            await runtime.acknowledge_wait("ended", waited.claim)
+            assert not blocked()
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_turn_coalesces_and_worker_sleeps_to_the_warm_deadline(idle_compaction_env: _Environment) -> None:
     """An empty worker wakes on turn completion and reschedules without polling."""
     case = idle_compaction_env
@@ -808,6 +847,7 @@ async def test_pending_idle_compaction_reaches_only_a_visible_reply_with_the_sam
         "small",
         "small-wrong-prefix",
         "expires-at-dispatch",
+        "policy-reloaded",
         "opt-out",
         "override-too-late",
     ],
@@ -837,14 +877,17 @@ async def test_ineligible_snapshot_never_sends(
     case.note()
     if reason == "opt-out":
         cfg.idle.enabled = False
-    if reason == "expires-at-dispatch":
+    if reason in {"expires-at-dispatch", "policy-reloaded"}:
         read_tag = case.bot.client.room_get_state_event
 
-        async def expire(*_args: str) -> nio.RoomGetStateEventError:
-            case.now = _T0 + 240
+        async def change_before_dispatch(*_args: str) -> nio.RoomGetStateEventError:
+            if reason == "expires-at-dispatch":
+                case.now = _T0 + 240
+            else:
+                case.config = case.config.model_copy(update={"ai_policy": AIPolicyConfig(default=["local"])})
             return read_tag.return_value
 
-        read_tag.side_effect = expire
+        read_tag.side_effect = change_before_dispatch
     case.now += 240 if reason == "expired" else 225
     with capture_logs() as logs:
         await case.due()
@@ -865,6 +908,33 @@ async def test_ineligible_snapshot_never_sends(
     assert not case.xml.requests
     assert _stored(store).summary is None
     assert not case.service._pending
+
+
+@pytest.mark.asyncio
+async def test_idle_compaction_uses_the_live_agent_zone(
+    idle_compaction_env: _Environment,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even a cache-warm, otherwise eligible fork cannot send outside the agent's live zone."""
+    case = idle_compaction_env
+    store = case.seed()
+    case.note()
+    case.config.agents["agent"].allow_ai_tags = []
+    denials: list[AIPolicyError] = []
+
+    def build(*args: object, **kwargs: object) -> ModelProvider:
+        try:
+            return build_model_provider(*args, **kwargs)
+        except AIPolicyError as error:
+            denials.append(error)
+            raise
+
+    monkeypatch.setattr("mindroom.providers.registry.build_model_provider", build)
+    case.now += 225
+    await case.due()
+    [denial] = denials
+    assert denial.scope == "agents.agent"
+    assert _stored(store).summary is None
 
 
 @pytest.mark.asyncio

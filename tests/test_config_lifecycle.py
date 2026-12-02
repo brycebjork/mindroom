@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 
 import mindroom.orchestration.config_lifecycle as lifecycle_module
+from mindroom.ai_policy import current_ai_policy_scope, narrow_ai_policy_scope
 from mindroom.api import config_lifecycle as api_config_lifecycle
 from mindroom.api.main import initialize_api_app
 from mindroom.config.agent import AgentConfig
@@ -20,7 +21,6 @@ from mindroom.config.load_attempt import load_config_attempt
 from mindroom.config.main import Config
 from mindroom.config.reload_status import ConfigReloadStatus
 from mindroom.config.runtime import load_config
-from mindroom.config.yaml_includes import source_files_fingerprint
 from mindroom.orchestration.config_lifecycle import _ReplacementDrainState
 from mindroom.orchestration.runtime import create_logged_task
 from mindroom.response_admission import ResponseAdmissionGate
@@ -221,6 +221,29 @@ async def test_rapid_requests_coalesce_into_one_reload(
     assert lifecycle._reload_task is task
     await asyncio.wait_for(task, timeout=1)
     lifecycle._update_config.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_requested_reload_does_not_inherit_the_callers_ai_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bots and services launched by config reload are not continuations of the caller's turn."""
+    monkeypatch.setattr(lifecycle_module, "_CONFIG_RELOAD_DEBOUNCE_SECONDS", 0)
+    lifecycle = make_config_reload_lifecycle(test_runtime_paths(tmp_path))
+
+    async def update() -> bool:
+        assert current_ai_policy_scope() is None
+        return True
+
+    mock_update = AsyncMock(side_effect=update)
+    lifecycle._update_config = mock_update
+    with narrow_ai_policy_scope(["local"], label="agents.caller"):
+        lifecycle.request_reload()
+        task = lifecycle._reload_task
+        assert task is not None
+        await task
+    mock_update.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1217,6 +1240,7 @@ async def test_update_config_waits_for_shared_lock_before_plugin_aware_loading(
     [
         pytest.param(_AGENT1_YAML.replace("Agent 1", "Stale Edit"), id="valid-stale-edit"),
         pytest.param("agents: [\n", id="broken-stale-edit"),
+        pytest.param("agents: invalid\n", id="attributable-stale-failure"),
     ],
 )
 async def test_reload_that_loses_to_a_dashboard_save_adopts_nothing_and_stays_pending(
@@ -1231,6 +1255,7 @@ async def test_reload_that_loses_to_a_dashboard_save_adopts_nothing_and_stays_pe
     api_app = FastAPI()
     initialize_api_app(api_app, runtime_paths)
     assert api_config_lifecycle.load_config_into_app(runtime_paths, api_app).loaded
+    before = api_config_lifecycle.require_api_state(api_app).snapshot
     runtime_paths.config_path.write_text(stale_edit, encoding="utf-8")
     saved_payload = {
         "models": {"default": {"provider": "openai", "id": "test-model"}},
@@ -1254,6 +1279,8 @@ async def test_reload_that_loses_to_a_dashboard_save_adopts_nothing_and_stays_pe
     await lifecycle._apply_queued_config_reload()
 
     snapshot = api_config_lifecycle.require_api_state(api_app).snapshot
+    assert snapshot.generation == before.generation + 1
+    assert snapshot.revision == before.revision + 1
     assert snapshot.load_error is None
     assert snapshot.runtime_config.agents["agent1"].display_name == "Saved From Dashboard"
     lifecycle.apply_update_plan.assert_not_awaited()
@@ -1315,19 +1342,18 @@ def test_load_attempt_reports_the_source_a_legacy_access_migration_rewrote(tmp_p
     """A load that migrates and rewrites the config reports the rewritten file's fingerprint, not the authored one."""
     runtime_paths = test_runtime_paths(tmp_path)
     config_path = runtime_paths.config_path
-    config_path.write_text(f"access_model: room_membership\n{_AGENT1_YAML}", encoding="utf-8")
-    authored_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
+    original = f"access_model: room_membership\n{_AGENT1_YAML}".encode()
+    config_path.write_bytes(original)
 
     attempt = load_config_attempt(runtime_paths)
 
     rewritten_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
-    assert rewritten_digest != authored_digest
+    assert rewritten_digest != hashlib.sha256(original).hexdigest()
+    assert config_path.with_name(f"{config_path.name}.pre-membership-access").read_bytes() == original
     assert attempt.loaded
     assert attempt.source_files == frozenset({config_path.resolve()})
-    assert attempt.source_fingerprint == source_files_fingerprint(
-        config_path,
-        {config_path.resolve(): rewritten_digest},
-    )
+    assert attempt.source_fingerprint == rewritten_digest
+    assert attempt.failure_receipt_fingerprint is None
 
 
 def test_load_attempt_keeps_an_unexpected_error_for_the_reload_owner(
@@ -1348,6 +1374,8 @@ def test_load_attempt_keeps_an_unexpected_error_for_the_reload_owner(
 
     assert attempt.config is None
     assert attempt.error is failure
+    assert attempt.source_fingerprint == hashlib.sha256(runtime_paths.config_path.read_bytes()).hexdigest()
+    assert attempt.failure_receipt_fingerprint is None
     assert attempt.source_files == frozenset({runtime_paths.config_path.resolve()})
     assert attempt.uses_includes is False
     with pytest.raises(RuntimeError, match="plugin import failed"):

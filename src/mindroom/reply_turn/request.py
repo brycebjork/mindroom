@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -10,11 +12,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from mindroom.authorization import is_sender_allowed_for_entity_replies_in_room
-from mindroom.constants import ATTACHMENT_IDS_KEY
+from mindroom.constants import ATTACHMENT_IDS_KEY, MATRIX_SOURCE_EVENT_REVISIONS_METADATA_KEY
 from mindroom.dispatch_source import SILENT_SCHEDULE_SOURCE_KIND
 from mindroom.matrix.typing import typing_indicator
 from mindroom.mid_turn import MidTurnMode
+from mindroom.owner_run_options import OwnerRun, OwnerRunOption
 from mindroom.response_sources import ResponseSources
+from mindroom.turn_record import SourceDisposition
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -37,21 +41,19 @@ if TYPE_CHECKING:
     from mindroom.response_payload_preparation import ResponsePayloadPreparation
     from mindroom.skill_learning.capture import SkillReviewCapture
     from mindroom.timing import DispatchPipelineTiming
-    from mindroom.tool_jobs.conversation import ConversationKey
+    from mindroom.tool_jobs.conversation_key import ConversationKey
     from mindroom.tool_system.runtime_context import ToolRuntimeContext
     from mindroom.turn_store import SourcePreparation
 
 
 def merge_response_extra_content(
-    extra_content: dict[str, Any] | None,
+    extra_content: Mapping[str, Any] | None,
     attachment_ids: Sequence[str] | None,
 ) -> dict[str, Any] | None:
-    """Merge optional attachment IDs into response metadata."""
+    """Return completed response metadata with optional attachment IDs, without modifying the input."""
     if not attachment_ids:
-        return extra_content
-    merged = extra_content if extra_content is not None else {}
-    merged[ATTACHMENT_IDS_KEY] = list(attachment_ids)
-    return merged
+        return dict(extra_content) if extra_content is not None else None
+    return {**(extra_content or {}), ATTACHMENT_IDS_KEY: list(attachment_ids)}
 
 
 def reply_authorization_entity_names(
@@ -96,6 +98,8 @@ class ResponseRequest:
     response_envelope: MessageEnvelope
     sources: ResponseSources
     participation: ParticipationConfig | None = None
+    disposition: SourceDisposition | None = None
+    owner_run_fulfilled: bool = False
     # Runs once ``participation`` approves this reply, before it shows anything.
     on_participation_approved: Callable[[], Awaitable[None]] | None = None
     member_display_names: Mapping[str, str] = field(default_factory=dict)
@@ -110,6 +114,7 @@ class ResponseRequest:
     interactive_span_id: str | None = None
     # Set for a follow-up: the conversation whose ended background jobs it reports in a new reply.
     follow_up_key: ConversationKey | None = None
+    follow_up_prompt_folded: bool = False
     user_id: str | None = None
     media: MediaInputs | None = None
     attachment_ids: tuple[str, ...] | None = None
@@ -130,6 +135,8 @@ class ResponseRequest:
     current_timestamp_ms: float | None = None
     current_prompt_is_structured: bool = False
     mid_turn_mode: MidTurnMode = MidTurnMode.AUTO
+    # Override which events show that this response waits, without changing which sources it owns.
+    visible_event_ids: tuple[str, ...] | None = None
     # Runs once the response holds its conversation's lock, so its dispatcher knows the turn left the lane.
     on_lifecycle_lock_acquired: Callable[[], None] | None = None
     # This turn's own queued-human notices, held across pre-lock dispatch until the conversation lock is acquired
@@ -160,6 +167,28 @@ class ResponseRequest:
         if self.sources.pending_event_ids[0] != self.response_envelope.source_event_id:
             message = "ResponseRequest first pending event must equal the envelope source event"
             raise ValueError(message)
+
+    @property
+    def requires_model_loop(self) -> bool:
+        """A saved workflow cannot answer this reply, even after its obligation is fulfilled."""
+        return self.disposition is SourceDisposition.GOAL
+
+    @property
+    def can_refresh_route(self) -> bool:
+        """A routed payload still needs to select its authorized revision under the lock."""
+        return self.payload_preparation is not None and bool(self.prompt_source_event_ids)
+
+    @property
+    def owner_run(self) -> OwnerRun | None:
+        """Start a new obligation for the selected authored revision or reuse this invocation's fulfillment."""
+        if not self.requires_model_loop:
+            return None
+        invocation = self.sources.delivery_id
+        if revisions := (self.matrix_run_metadata or {}).get(MATRIX_SOURCE_EVENT_REVISIONS_METADATA_KEY):
+            # A routed edit can change the task without changing the reply's delivery identity.
+            digest = hashlib.sha256(json.dumps(revisions, sort_keys=True).encode()).hexdigest()
+            invocation = f"{invocation}:{digest}"
+        return OwnerRun(OwnerRunOption.GOAL, invocation, self.owner_run_fulfilled)
 
     @property
     def room_id(self) -> str:
