@@ -8562,6 +8562,71 @@
         {
           "authored_override": true,
           "default": null,
+          "description": "Email address you sign in with at my.functionhealth.com",
+          "env": [
+            "FUNCTION_HEALTH_EMAIL"
+          ],
+          "label": "Email",
+          "name": "email",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "text",
+          "validation": null
+        },
+        {
+          "authored_override": false,
+          "default": null,
+          "description": "Password of your Function Health account",
+          "env": [
+            "FUNCTION_HEALTH_PASSWORD"
+          ],
+          "label": "Password",
+          "name": "password",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "password",
+          "validation": null
+        }
+      ],
+      "consumes_workspace_paths": false,
+      "default_execution_target": "primary",
+      "dependencies": [
+        "httpx"
+      ],
+      "description": "Read lab results, biomarker ranges, recommendations, and clinician notes from a Function Health membership",
+      "display_name": "Function Health",
+      "docs_url": "https://docs.mindroom.chat/tools/data-and-databases/#function_health",
+      "executes_code": false,
+      "file_access": "none",
+      "function_names": [
+        "get_biomarker",
+        "get_categories",
+        "get_clinician_notes",
+        "get_health_scores",
+        "get_lab_results",
+        "get_profile",
+        "get_recommendations",
+        "get_test_status"
+      ],
+      "helper_text": "Signs in like the [Function Health member site](https://my.functionhealth.com), since Function has no public API for members. Read-only. If you sign in with Google or Apple, set a password on the member site first.",
+      "icon": "FaChartLine",
+      "icon_color": "text-rose-600",
+      "name": "function_health",
+      "requires_conversation": false,
+      "requires_room_context": false,
+      "setup_type": "api_key",
+      "status": "requires_config"
+    },
+    {
+      "agent_override_fields": null,
+      "auth_provider": null,
+      "category": "productivity",
+      "config_fields": [
+        {
+          "authored_override": true,
+          "default": null,
           "description": "Email address of your Garmin account",
           "env": [
             "GARMIN_EMAIL"
