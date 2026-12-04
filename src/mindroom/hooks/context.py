@@ -17,6 +17,7 @@ from mindroom.runtime_protocols import SupportsClientConfigOrchestrator  # noqa:
 from mindroom.tool_system.events import tool_args_chat_preview
 from mindroom.tool_system.plugin_identity import plugin_state_root
 from mindroom.tool_system.tool_environment import ToolEnvironment
+from mindroom.turn_restrictions import restamp_derived_turn_restrictions
 
 from .registry import HookRegistry
 from .sender import send_hook_message
@@ -63,6 +64,7 @@ if TYPE_CHECKING:
     from mindroom.llm.prompt_cache import PromptCacheStatus
     from mindroom.matrix.agent_message_snapshot import AgentMessageSnapshot
     from mindroom.matrix.conversation_reads import ConversationReader
+    from mindroom.matrix.provenance import OutboundProvenance
     from mindroom.message_target import MessageTarget
     from mindroom.run_telemetry import RunTelemetry
     from mindroom.runtime_protocols import OrchestratorRuntime
@@ -161,6 +163,7 @@ class HookContextSupport:
         trigger_dispatch: bool = False,
         mentions: list[str] | None = None,
         wake_mentioned: bool = True,
+        provenance: OutboundProvenance | None = None,
     ) -> str | None:
         """Send a hook-originated Matrix message as this bot, with the client and config it has when sending."""
         client = self.runtime.client
@@ -180,6 +183,7 @@ class HookContextSupport:
             mentions=mentions,
             wake_mentioned=wake_mentioned,
             conversation_reader=self.conversation_reader,
+            provenance=provenance,
         )
         if event_id:
             self.logger.info("Sent hook message", event_id=event_id, room_id=room_id, source_hook=source_hook)
@@ -467,6 +471,9 @@ class HookContext:
             self.logger.warning("send_message called but no sender registered")
             return None
         resolved_extra_content = dict(extra_content or {})
+        envelope = message_envelope_for_hook_context(self)
+        if envelope is not None and envelope.origin.restrictions.is_restricted:
+            restamp_derived_turn_restrictions(resolved_extra_content, envelope.origin.restrictions)
         requester_id = _requester_id_for_hook_send(self, trigger_dispatch=trigger_dispatch)
         if requester_id:
             resolved_extra_content.setdefault(ORIGINAL_SENDER_KEY, requester_id)

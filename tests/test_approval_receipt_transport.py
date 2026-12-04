@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import nio
 import pytest
@@ -15,6 +15,7 @@ from mindroom.approval.manager import ApprovalManager, ToolApprovalTransportErro
 from mindroom.approval.recovery import ApprovalRecovery
 from mindroom.approval.response import continuation_target, plan_approval_calls, publish_generation
 from mindroom.approval.transport import ApprovalMatrixTransport, _offload_oversized_full_arguments
+from mindroom.constants import TURN_RESTRICTIONS_KEY
 from mindroom.custom_tools.contacts import ContactsTools
 from mindroom.entity_resolution import current_entity_id
 from mindroom.event_journal import (
@@ -33,10 +34,20 @@ from mindroom.event_journal import (
 )
 from mindroom.event_journal.identity import journal_principal_id
 from mindroom.event_journal.matrix_delivery import MatrixDeliveryWorker, RecoveryOutcome
+from mindroom.matrix.client_delivery import DeliveredMatrixEvent, MatrixDeliveryFailure, MatrixDeliveryFailureKind
+from mindroom.matrix.client_session import MindRoomAsyncClient
 from mindroom.matrix.large_messages import content_fits_normal_event
+from mindroom.tool_system.context_scope import tool_runtime_context
 from mindroom.tool_system.toolkits import adapt_toolkit
+from mindroom.turn_restrictions import (
+    AUTOMATION_WRITE_CAPABILITY,
+    SLACK_WRITE_CAPABILITY,
+    UNRESTRICTED,
+    GitHubPRScope,
+    TurnRestrictions,
+)
 from tests.approval_continuation_helpers import approval_continuation
-from tests.conftest import approval_manager_for_test, handle_card_response_for_test, test_runtime_paths
+from tests.conftest import approval_manager_for_test, handle_card_response_for_test, message_origin, test_runtime_paths
 from tests.contacts.test_tools import CAROL, _setup
 from tests.journal_membership_helpers import admit_room_membership
 from tests.reply_span_helpers import paused_for_approval
@@ -101,11 +112,11 @@ def sending_clients(monkeypatch: pytest.MonkeyPatch) -> list[nio.AsyncClient]:
     """Accept every send to a room the client may send to, and return the client each one went through."""
     used: list[nio.AsyncClient] = []
 
-    async def send(client: nio.AsyncClient, room_id: str, *_event: object, **_options: object) -> nio.RoomSendResponse:
+    async def send(client: nio.AsyncClient, _room_id: str, content: dict, **_options: object) -> DeliveredMatrixEvent:
         used.append(client)
-        return nio.RoomSendResponse(f"$event-{len(used)}", room_id)
+        return DeliveredMatrixEvent(f"$event-{len(used)}", content)
 
-    monkeypatch.setattr("mindroom.approval.transport.send_room_event_result", send)
+    monkeypatch.setattr("mindroom.approval.transport.send_frozen_outcome", send)
     monkeypatch.setattr("mindroom.approval.transport.can_send_to_encrypted_room", lambda *_args, **_options: True)
     return used
 
@@ -227,6 +238,78 @@ async def journal(tmp_path: Path) -> AsyncIterator[EventJournalStore]:
     store = EventJournalStore.open_sqlite(tmp_path / "journal.db")
     yield store
     await store.close()
+
+
+@pytest.mark.asyncio
+async def test_claimed_approval_sent_in_a_restricted_turn_is_adopted_after_device_change(
+    journal: EventJournalStore,
+) -> None:
+    """Reconcile the actual wire payload against the frozen card after a lost acknowledgement."""
+    cards = journal.principal(_BOOKS)
+    # Include metadata on the already-frozen row to detect fresh stamping even when the raw floor is fixed.
+    card = _reservation()
+    card = replace(card, payload={**card.payload, TURN_RESTRICTIONS_KEY: {"denied": [SLACK_WRITE_CAPABILITY]}})
+    assert await _reserve_card(cards, card) is not None
+    claimed = await cards.claim_matrix_delivery(delivery_id=card.delivery_id, stage=DeliveryStage.INITIAL)
+    assert claimed is not None
+    sender = "@mindroom_code:example.org"
+    bots = {"code": _bot("code")}
+    transport = _transport(bots, cards=cards)
+    original = MindRoomAsyncClient("https://example.org", sender, device_id="original")
+    original.rooms[_ROOM] = nio.MatrixRoom(_ROOM, sender)
+    bots["code"].client = original
+    send, _, device = await transport.pinned_delivery(card.delivery_id)
+    await cards.record_matrix_delivery_device(
+        delivery_id=card.delivery_id,
+        stage=DeliveryStage.INITIAL,
+        device_id=device,
+    )
+
+    with (
+        patch.object(nio.AsyncClient, "room_send", return_value=nio.RoomSendResponse("$card", _ROOM)) as room_send,
+        tool_runtime_context(
+            SimpleNamespace(turn_restrictions=TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}))),
+        ),
+    ):
+        assert await send(claimed) == "$card"
+    room_send.assert_awaited_once_with(
+        room_id=_ROOM,
+        message_type=_CARD_TYPE,
+        content=claimed.payload,
+        tx_id=claimed.transaction_id,
+        ignore_unverified_devices=True,
+    )
+    wire_event = nio.Event.parse_event(
+        {
+            "event_id": "$card",
+            "room_id": _ROOM,
+            "sender": sender,
+            "origin_server_ts": 1000,
+            "type": _CARD_TYPE,
+            "content": room_send.await_args.kwargs["content"],
+        },
+    )
+    assert isinstance(wire_event, nio.Event)
+
+    bots["code"] = _bot("code", device="replacement")
+    replacement = bots["code"].client
+    replacement.room_messages.return_value = nio.RoomMessagesResponse(
+        room_id=_ROOM,
+        chunk=[wire_event],
+        start="start",
+        end=None,
+    )
+    send, resolve, device = await transport.pinned_delivery(card.delivery_id)
+    worker = MatrixDeliveryWorker(
+        store=cards,
+        send=send,
+        event_type=_CARD_TYPE,
+        sending_device_id=device,
+        resolve_delivered=resolve,
+    )
+    assert await worker.flush(delivery_id=card.delivery_id, stage=DeliveryStage.INITIAL) == "$card"
+    replacement.room_messages.assert_awaited_once()
+    replacement.room_send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -594,7 +677,12 @@ async def test_contacts_request_card_preserves_only_a_resolved_display_label(
         await manager.shutdown()
 
 
-async def _pause_with_card(owner: PrincipalStore, manager: ApprovalManager) -> None:
+async def _pause_with_card(
+    owner: PrincipalStore,
+    manager: ApprovalManager,
+    *,
+    restrictions: TurnRestrictions = UNRESTRICTED,
+) -> None:
     """Pause code's reply on one gated call and publish the call's card."""
     await owner.admit(
         InboundEvent(
@@ -617,6 +705,7 @@ async def _pause_with_card(owner: PrincipalStore, manager: ApprovalManager) -> N
         calls=(call,),
         state="waiting",
         runtime_generation="runtime-a",
+        origin=replace(message_origin(sender_id="@alice:example.org"), restrictions=restrictions),
     )
     await paused_for_approval(owner, paused)
     card = replace(
@@ -650,13 +739,16 @@ async def test_removed_owner_ends_once_after_its_card_edit_failed_before_the_rem
     configured = {"code", "other"}
     sent: list[tuple[nio.AsyncClient, dict]] = []
 
-    async def send(client: nio.AsyncClient, room_id: str, _type: str, content: dict, **_options: object) -> object:
+    async def send(client: nio.AsyncClient, _room_id: str, content: dict, **_options: object) -> object:
         if "m.new_content" in content:
-            return nio.RoomSendError(message="Matrix temporarily unavailable")
+            return MatrixDeliveryFailure(
+                MatrixDeliveryFailureKind.UNEXPECTED_RESPONSE,
+                "Matrix temporarily unavailable",
+            )
         sent.append((client, content))
-        return nio.RoomSendResponse(f"$event-{len(sent)}", room_id)
+        return DeliveredMatrixEvent(f"$event-{len(sent)}", content)
 
-    monkeypatch.setattr("mindroom.approval.transport.send_room_event_result", send)
+    monkeypatch.setattr("mindroom.approval.transport.send_frozen_outcome", send)
     monkeypatch.setattr("mindroom.approval.transport.can_send_to_encrypted_room", lambda *_args, **_options: True)
     manager = _manager(tmp_path, bots, cards)
     recovery = ApprovalRecovery(
@@ -696,11 +788,11 @@ async def test_a_configured_owner_that_cannot_start_ends_its_paused_turn_with_a_
     bots["other"].journal_principal.return_value = journal.principal("other@@mindroom_other:example.org")
     sent: list[tuple[nio.AsyncClient, dict]] = []
 
-    async def send(client: nio.AsyncClient, room_id: str, _type: str, content: dict, **_options: object) -> object:
+    async def send(client: nio.AsyncClient, _room_id: str, content: dict, **_options: object) -> object:
         sent.append((client, content))
-        return nio.RoomSendResponse(f"$event-{len(sent)}", room_id)
+        return DeliveredMatrixEvent(f"$event-{len(sent)}", content)
 
-    monkeypatch.setattr("mindroom.approval.transport.send_room_event_result", send)
+    monkeypatch.setattr("mindroom.approval.transport.send_frozen_outcome", send)
     monkeypatch.setattr("mindroom.approval.transport.can_send_to_encrypted_room", lambda *_args, **_options: True)
     manager = _manager(tmp_path, bots, journal.principal(_BOOKS))
     recovery = ApprovalRecovery(
@@ -711,7 +803,9 @@ async def test_a_configured_owner_that_cannot_start_ends_its_paused_turn_with_a_
     )
     recovery.bind(manager)
     try:
-        await _pause_with_card(owner, manager)
+        scope = GitHubPRScope("source", "@alice:example.org", "code", _ROOM, None, "a" * 64)
+        restrictions = TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}), scope)
+        await _pause_with_card(owner, manager, restrictions=restrictions)
         # The agent's bot fails to start after a restart.
         del bots["code"]
 
@@ -721,6 +815,7 @@ async def test_a_configured_owner_that_cannot_start_ends_its_paused_turn_with_a_
         assert [(client, content["body"]) for client, content in sent[1:]] == [
             (bots["other"].client, "Requesting agent 'code' could not start and is unavailable."),
         ]
+        assert sent[1][1][TURN_RESTRICTIONS_KEY] == restrictions.derived().to_dict()
     finally:
         await recovery.close()
         await manager.shutdown()
@@ -738,7 +833,7 @@ def _notice_transport(journal: EventJournalStore, bots: dict[str, MagicMock], *p
     )
 
 
-_PAUSED = SimpleNamespace(approval_id="approval-1", room_id=_ROOM, thread_id=None, response_event_id="$reply")
+_PAUSED = approval_continuation(approval_id="approval-1", room_id=_ROOM, thread_id=None, response_event_id="$reply")
 _GONE = "Requesting agent 'gone' is no longer available."
 
 
@@ -755,6 +850,47 @@ async def test_unavailable_notice_keeps_its_first_poster(
     assert await transport.deliver_unavailable_notice(_PAUSED, _GONE)
 
     assert sending_clients == [bots["code"].client]
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_unavailable_notice_is_stamped_when_flushed(
+    journal: EventJournalStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Flush the original unstamped outbox row under its original Matrix transaction ID."""
+    bot = _bot("code")
+    transport = _notice_transport(journal, {"code": bot})
+    code = journal.principal(_CODE)
+    await admit_room_membership(code, _ROOM, "join")
+    payload = {"msgtype": "m.notice", "body": _GONE}
+    delivery_id = await code.approvals.enqueue_unavailable_approval_notice(
+        approval_id=_PAUSED.approval_id,
+        room_id=_ROOM,
+        thread_id=None,
+        payload=payload,
+    )
+    assert delivery_id is not None
+    pending = await code.load_matrix_delivery(delivery_id=delivery_id, stage=DeliveryStage.FINAL)
+    assert pending is not None
+    assert pending.payload is not None
+    assert TURN_RESTRICTIONS_KEY not in pending.payload
+    scope = GitHubPRScope("source", _PAUSED.requester_id, "code", _ROOM, None, "a" * 64)
+    restrictions = TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}), scope)
+    continuation = replace(_PAUSED, origin=replace(_PAUSED.origin, restrictions=restrictions))
+    send = AsyncMock(return_value=DeliveredMatrixEvent("$notice", {}))
+    monkeypatch.setattr("mindroom.approval.transport.send_frozen_outcome", send)
+    monkeypatch.setattr("mindroom.approval.transport.can_send_to_encrypted_room", lambda *_, **__: True)
+
+    assert await transport.deliver_unavailable_notice(continuation, _GONE)
+    send.assert_awaited_once_with(
+        bot.client,
+        _ROOM,
+        {**pending.payload, TURN_RESTRICTIONS_KEY: restrictions.derived().to_dict()},
+        message_type="m.room.message",
+        transaction_id=pending.transaction_id,
+        operation="send_approval_notice",
+    )
+    assert await code.approvals.unavailable_notice(_PAUSED.approval_id) == (_CODE, delivery_id, True)
 
 
 @pytest.mark.asyncio

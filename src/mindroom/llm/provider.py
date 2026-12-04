@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from mindroom.llm.usage import MessageMetrics, ProviderCall, RunMetrics
 
 type MediaKind = Literal["audio", "image", "file", "video"]
+type PromptCacheTtl = Literal["5m", "1h"]
 type StopReason = Literal["end", "tool_use", "output_limit", "refusal", "content_filter", "incomplete", "compaction"]
 type ToolChoice = Literal["none"]
 # How a route enforces an output schema: natively, by a JSON-schema response format, by a forced call of the
@@ -61,7 +62,8 @@ class Capabilities:
     read where encrypted state starts over (``native_compaction.native_replay``). ``strict_thinking_prefix`` tells
     whether rewriting earlier in-turn messages on a request would invalidate active signed thinking blocks (for
     example on prefix-checked Claude routes without ``drop_block``). ``prompt_cache`` brackets the route's cache lifetime,
-    or is None when caching is disabled or unsupported.
+    or is None when caching is disabled or unsupported. ``strict_tool_continuation`` marks live sessions that accept
+    only the tool results while waiting for calls, not new user input in that same request.
     """
 
     structured_output: StructuredOutput = "json_mode"
@@ -72,6 +74,7 @@ class Capabilities:
     native_compaction_on_demand: bool = False
     native_compaction_client_triggered: bool = False
     provider_default_sampling: bool = False
+    strict_tool_continuation: bool = False
     system_updates: Callable[[ModelRequest], bool] | None = None
     strict_thinking_prefix: Callable[[ModelRequest], bool] | None = None
     sticky_replay_recovery: Callable[[ModelRequest, ProviderError], ModelRequest | None] | None = None
@@ -153,7 +156,8 @@ class RequestOverrides:
     ``"fallback"`` bypasses the pipeline retry stage and advances the fallback chain immediately on retryable errors
     too (such as compaction's final attempt). ``warm_cache_only`` lets the pipeline send only on the selected model
     and with the route's expected cache policy. ``prompt_cache=False`` turns the route's configured prompt caching off
-    for the request. ``omit_thinking_setting`` sends a Claude request no thinking setting, neither the authored one nor
+    for the request. ``prompt_cache_ttl`` overrides only automatic Claude cache markers; None inherits the route TTL.
+    ``omit_thinking_setting`` sends a Claude request no thinking setting, neither the authored one nor
     the default ``drop_block`` binding, so a model that thinks by default, such as every Claude 5 model, still thinks;
     every other route keeps its authored setting.
     """
@@ -161,6 +165,7 @@ class RequestOverrides:
     temperature: float | None = None
     transient_retries: TransientRetries = "pipeline"
     prompt_cache: bool = True
+    prompt_cache_ttl: PromptCacheTtl | None = None
     omit_thinking_setting: bool = False
     wait_for_connectivity: bool = False
     warm_cache_only: bool = False
@@ -343,6 +348,15 @@ class TurnCompleted:
 type StreamEvent = (
     TextDelta | ReasoningDelta | ToolCallReady | UsageReported | StreamProgress | ModelSelected | TurnCompleted
 )
+
+
+def commits_attempt(event: StreamEvent) -> bool:
+    """Return whether abandoning an in-flight attempt could discard output or repeat work."""
+    if isinstance(event, TextDelta | ReasoningDelta):
+        return bool(event.text)
+    if isinstance(event, StreamProgress):
+        return event.commits
+    return isinstance(event, ToolCallReady)
 
 
 @dataclass(slots=True)
@@ -575,6 +589,7 @@ __all__ = [
     "ModelTurn",
     "NativeCompactionReplay",
     "NativeHistoryRoute",
+    "PromptCacheTtl",
     "ProviderCallSink",
     "ReasoningDelta",
     "ReportedUsage",
@@ -593,6 +608,7 @@ __all__ = [
     "TurnCompleted",
     "UsageReported",
     "answering_identity",
+    "commits_attempt",
     "complete",
     "count_turn_usage",
     "hosted_tool_started",

@@ -57,6 +57,7 @@ triggers:
         - issue_comment
         - check_run
         - check_suite
+        - workflow_run
         - release
         - issues
         - push
@@ -285,7 +286,12 @@ Users normally describe what they want in plain language in chat and let the age
 - **Pre-bound globals:**
   - `tool(toolkit_name, function_name, **arguments)` or `tool("toolkit.function", **arguments)` invokes an owner-scoped MindRoom tool through the normal tool policy.
     Calls during module import/load outside `check()` are rejected.
-  - `state` persists a strict finite-JSON object (`<= 32 KiB` UTF-8, string keys) across ticks via `state.get(key, default=None)`, `state.set(key, value)`, `state.delete(key)`, `state.pop(key, default=...)`, `state.clear()`, and `state.keys()`. Mutations during module load outside `check()` are rejected.
+  - `state` is dict-like and persists a strict finite-JSON object (`<= 32 KiB` UTF-8, string keys) across ticks.
+    Inside `check()`, use `state[key] = value`, `state.update(...)`, or `state.setdefault("seen", []).append(item)`; edits to nested lists and dicts also persist.
+    Module-load writes are rejected, and nested values read during module load are copies.
+    Iterate over `state.keys()` in either runtime.
+    In Monty, use `len(state.keys())` for size and `if state.keys():` to check for a non-empty state.
+    Use `state.copy()` instead of `dict(state)`, and `state.pop(key)` or `state.delete(key)` instead of `del state[key]`.
   - `agent(...)` is blocked and raises `RuntimeError`; return a `dict` from `check()` to wake the target agent (or attach optional cheap triage).
 - **Return values:**
   - `None` — quiet tick (**0 LLM tokens**); commits any updated `state`.
@@ -366,6 +372,7 @@ triggers:
         - issue_comment
         - check_run
         - check_suite
+        - workflow_run
         - release
         - issues
         - push
@@ -381,7 +388,7 @@ Subscribe to the same events in GitHub's webhook delivery settings; `allowed_eve
 | `kind` | `"github"` | `"github"` | Selects GitHub HMAC-SHA256 webhook verification and normalization. |
 | `secret_env` | required | `^[A-Z_][A-Z0-9_]*$` | Environment variable name holding the GitHub webhook secret. |
 | `allowed_repos` | required | Non-empty list of `owner/repo` | Fail-closed allowlist of repositories accepted by this source. |
-| `allowed_events` | `["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "check_run", "check_suite", "release", "issues", "push"]` | Non-empty GitHub `X-GitHub-Event` names | Allowlisted GitHub webhook event types. |
+| `allowed_events` | `["pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment", "check_run", "check_suite", "workflow_run", "release", "issues", "push"]` | Non-empty GitHub `X-GitHub-Event` names | Allowlisted GitHub webhook event types. |
 | `subscribers` | `[]` | Matrix user IDs | Non-admin users allowed to subscribe rules to this source. |
 | `max_body_bytes` | `262144` | 1024 to 1048576 | Maximum accepted webhook body size in bytes. |
 
@@ -391,6 +398,7 @@ Normalized GitHub events:
 
 - **`pull_request`**: `kind = "pull_request.merged"` when `action == "closed"` and `pull_request.merged` is `true`, otherwise `pull_request.<action>`. Structured `data`: `repo`, `number`, `action`, `merged`, `branch`, `base_branch`, `author`, `sha`, `url`.
 - **`pull_request_review`**, **`issues`**, **`release`**, **`check_suite`**: `kind = "<event>.<action>"` with structured `repo`, identifiers (`number`/`tag`/`id`), `action`, `author`, `state`/`conclusion`, and `url`.
+- **`workflow_run`**: `kind = "workflow_run.<action>"` with structured `repo`, `id`, `action`, `workflow` (the workflow file path, such as `.github/workflows/deploy.yml`), `event` (what started the run, such as `workflow_dispatch` or `push`), `status`, `conclusion`, `branch`, `sha`, `run_number`, `actor`, and `url`. The run name is free text that a commit message or PR title can set, so it is the event's `title`; to wake only on some runs of one workflow by their name, such as one service's deploys, put that condition in `triage_instructions`.
 - **`push`**: `kind = "push"` with structured `repo`, `ref`, `branch`, `after`, `pusher`, `url`.
 
 Attacker-controlled free text (such as PR titles and bodies) is isolated in `title` and `summary` as untrusted data and is never placed into structured `match` keys.
@@ -529,7 +537,7 @@ For a dedicated single-target watcher that posts directly to `/api/triggers/<tri
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `trigger_id` | required | Endpoint name; ASCII letters, digits, `_`, and `-` only. |
+| `trigger_id` | required outside shared rooms | Endpoint name; ASCII letters, digits, `_`, and `-` only. Omit in shared rooms to let the server generate it. |
 | `public_key` | required | Ed25519 public key as raw base64, an OpenSSH `ssh-ed25519 ...` line, or PEM. |
 | `key_id` | `default` | Key ID the sender must present. |
 | `description` | `""` | Human-readable purpose. |
@@ -555,9 +563,13 @@ Triggers never create rooms or make agents join rooms.
 
 ### Managing, inspecting, and testing triggers
 
-`triggers_read(action=...)` and `triggers_write(action=...)` provide lifecycle, observability, and testing actions available to the trigger owner (and administrators where noted below; `update` is owner-only):
+`triggers_read(action=...)` and `triggers_write(action=...)` provide lifecycle, observability, and testing actions available to the trigger owner (and administrators where noted below; `update` is owner-only).
 
-- `triggers_read(action="list", include_disabled=True)` lists the requester's direct and reactive triggers (or every trigger for administrators) along with `event_sources` metadata for configured sources the requester may subscribe to (never exposing secrets or keys).
+Both tools apply shared-room scoping in multi-user rooms. It also applies on shared-scope workers and in public, world-readable, or Space-joinable (`restricted` or `knock_restricted`) rooms, even with only one human present. Callers (including administrators) are limited to their own triggers in the current room and agent. `list` omits the global event-source catalog. Omit `trigger_id` on creation; the server generates it.
+
+Private event watches that pause when their target room stops being private can still be managed by their owner from an unscoped DM or through the room-triggers API (`/api/rooms/{room_id}/triggers`).
+
+- `triggers_read(action="list", include_disabled=True)` lists direct and reactive triggers. Outside scoped contexts, administrators can also list other owners' non-private triggers, but never their saved-private rules. `event_sources` shows metadata for sources the requester may subscribe to (never secrets or keys).
 - `triggers_write(action="update", trigger_id=..., ...)` is **owner-only** and updates a reactive trigger in place (`prompt`, `description`, `pattern`, `senders`, `include_bots`, `match`, `poll_interval_seconds`, `triage_*`, `cooldown_seconds`, `max_fires_per_hour`, `expires_in_hours`, `reopen_on_fire`, `once`, `enabled`) while preserving `rule_uid`, `fire_count`, `last_fired_at`, room cursors, thread checkpoints, and thread-key bindings. For `script_check` triggers, `update` is metadata-only (delete and call `watch_script` to replace code) and bumps the checkpoint revision atomically when `poll_interval_seconds` changes. Administrators can use `set_enabled` or `delete`, not edit another owner's rule. Pass `pattern=""` to clear the pattern, `senders=[]` to clear sender filtering, or omit (`None`) to keep existing values.
   Pass `triage_judgment=""` to use `judgments.default` again, or `triage_instructions=""` by itself to turn off triage.
 - On a direct trigger, its owner can use `triggers_write(action="update", trigger_id=..., heartbeat_interval_seconds=...)` to change the interval or pass `0` to turn off monitoring.
@@ -577,7 +589,7 @@ Use `triggers_write(action="watch_pr", repo="owner/repo", number=..., events=...
     On service startup or restart, idle webhook-backed watches make one ETag catch-up check to recover changes from webhooks missed during downtime; config hot reload does not trigger this check.
     Later revocation fails closed without falling back to periodic polling.
   - **`"poll"`:** Selected at creation when no covering webhook source exists and `triggers.github_pr_polling_enabled` is `true` (interval clamped to `min_github_pr_poll_interval_seconds..86400`, default `300s`).
-    If an authorized source covers the repository but lacks required events, the success result includes `webhook_fallback_hint`; when polling is disabled, the error includes the same hint.
+    Outside shared rooms, if an authorized source covers the repository but lacks required events, the success result includes `webhook_fallback_hint`; when polling is disabled, the error includes the same hint.
 - **CI scope (`"ci"`):** Tracks GitHub Check Runs (fail-fast on failed runs and one all-green notification when every Check Run passes); legacy GitHub Commit Statuses are not tracked.
   Creating a watch returns the seeded baseline in `ci`, plus an actionable `note` when checks already failed, passed, or completed without all passing, when the check list was truncated, or when `head_sha` was unavailable.
   CI notifications fire only for subsequent transitions, not for the seeded baseline.
@@ -585,13 +597,11 @@ Use `triggers_write(action="watch_pr", repo="owner/repo", number=..., events=...
 - **Health notices:** Both delivery modes post passive failure and recovery notices for GitHub poll errors, even when the successful poll closes the watch.
 - **Auto-disable (`pr_closed`):** When `auto_disable_on_close=True` (default), closing or merging the PR disables the watch with `disabled_reason="pr_closed"` once any terminal firing settles (or immediately if close/merge is not subscribed). Retired `pr_closed` watches do not consume `max_reactive_triggers_per_owner` or `max_github_pr_watches_per_owner`, and re-enabling enforces both quotas and silently re-seeds the checkpoint.
 
-External event-source watch turns cannot change triggers, create or change scheduled tasks, run pre-approved scheduled calls, or mint callbacks; they can still list schedules.
-The exception is `watch_pr` in a non-delegated turn from a configured GitHub event source the requester may subscribe to: the repository must be on that source's allowlist, the watch must stay with the current agent in the same room and thread, expire within 720 hours, and auto-disable on close.
-Leave `target_thread_id` unset or use the current thread's root event ID, not a reply event ID.
-Both webhook and poll deliveries from `watch_pr` are leaf watch turns (`github_pr:*`), so they cannot create another watch.
-Delegated children, including workflow agent turns, keep the write restrictions and cannot use the GitHub exception.
-Automatic follow-ups to background jobs keep watch restrictions, even when they also report jobs from a human turn; jobs from distinct watch sources do not inherit the GitHub exception.
-Scripts and workflows started or resumed from a watch turn also keep its write restrictions, without the GitHub exception; read-only trigger and schedule calls remain available if granted.
+External event-source watch turns cannot change triggers, create or change schedules, run pre-approved calls, or mint callbacks. They can still use granted read tools, including listing schedules. Slack watch turns also cannot write to Slack.
+
+A verified YAML GitHub event can grant one exception: `watch_pr` for the admitted requester and agent in the same room and thread, for an allowed repository, expiring within 720 hours and auto-disabling on close. Leave `target_thread_id` unset or use the current thread's root event ID. The live source must still authorize the subscriber and have the same repository allowlist. Webhook and poll deliveries from `watch_pr` cannot create another watch.
+
+Denials carry into delegated turns, Matrix relays (including trusted bot messages seen by `watch_room`), scripts, workflows, and background job follow-ups. Those derived turns do not get the GitHub exception. A direct router handoff preserves the original binding without changing who or where it authorizes. Ordinary human room messages do not inherit a watch's restrictions.
 
 ## Sending Events
 

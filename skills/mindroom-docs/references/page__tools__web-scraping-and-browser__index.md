@@ -353,15 +353,19 @@ Call `browser_read(action="help")` or `browser_read(action="actions")` to list t
 On both targets, `snapshot()` returns `ai` or `aria` format with a full element ref list by default (pass `diff=True` for a compact incremental diff against the previous snapshot) that later `act()` and `screenshot()` calls can use, and `tabs()` returns stable `targetId` handles for tab-bound actions (`snapshot`, `screenshot`, `console`, `focus`, `close`, `navigate`, `pdf`, `upload`, `dialog`, `act`).
 `act()` takes `request.kind` set to `click`, `type`, `press`, `hover`, `drag`, `select`, `fill`, `scroll`, `resize`, `wait`, `evaluate`, `batch`, or `close`.
 `scroll` accepts `direction` (`up`, `down`, `left`, or `right`), optional `pages` (default `1`, up to `10`), and an optional container `ref` (scrolling the nearest scrollable ancestor when needed).
-`batch` runs up to 10 pre-validated steps (`click`, `fill`, `type`, `press`, `select`, `scroll`, `wait`, `hover`) in one tool call and stops on the first error with partial progress and a fresh snapshot.
+`batch` runs up to 10 pre-validated steps (`click`, `fill`, `type`, `press`, `select`, `scroll`, `wait`, `hover`) in one tool call and stops on the first error. Host batch failures include partial progress and a recovery snapshot when available.
+Desktop batch execution failures report progress when available, without including a recovery snapshot in the tool error. Do not retry the batch automatically, even when the failed step did not send input: earlier steps may have taken effect.
+Use a separate `browser_read(action="snapshot", target="desktop", diff=False)` with the original `targetId` to get current refs. If you omitted the ID or cannot verify the original tab, list tabs or stop rather than using the active tab by default.
+When an updated helper captures a recovery snapshot for a failed batch, the next snapshot of that tab returns a full baseline even with `diff=True`. This separate read shows later state, not a record of what happened at the time of failure.
 `open`, `navigate`, and interactive `act` calls default to `observation="snapshot"`, settling the page and returning `snapshot`, `refCount`, `url`, `title`, `diff`, and `revision` in the same tool response — full snapshots on `open` and `navigate`, and compact incremental diffs on `act` (pass `observation="none"` to omit; `evaluate` and `close` default to `observation="none"`, and `evaluate` still accepts explicit `observation="snapshot"`).
 On `target="desktop"`, `open` creates new tabs in the background by default without stealing active tab or window focus; pass `focus=True` on `open` (or call `action="focus"`) to bring a tab to the foreground.
-When a ref-based `act` fails because a ref is stale, missing, or detached, MindRoom refreshes the page snapshot and attaches the current refs directly to the error so the agent can recover on the next call.
-When a JavaScript dialog (`alert`, `confirm`, `prompt`, or `beforeunload`) opens, MindRoom returns immediately with the dialog details and synthetic snapshot refs so you can answer it via `act()` (`click`, `fill`/`type`, or `press` `Enter`/`Escape`) or `browser_control(action="dialog")` (which also still pre-arms the next dialog when none is open).
+On the host target, a ref-based `act` that fails because a ref is stale, missing, or detached can include a refreshed snapshot in the error. For stale refs in a failed desktop batch, use the separate read above.
+When a JavaScript dialog (`alert`, `confirm`, `prompt`, or `beforeunload`) opens, MindRoom returns immediately with the dialog details and synthetic snapshot refs so you can answer it via `act()` (`click`, `fill`/`type`, or `press` `Enter`/`Escape`) or `browser_control(action="dialog")` (which also pre-arms the next dialog when none is open).
+Pass `timeoutMs` to expire the arm; a later dialog waits for an explicit answer.
 Form interactions automatically handle controlled inputs, `contenteditable` editors, visually hidden checkboxes and radios, and open `<select>` menus.
 A host-target call that has not finished after 120 seconds fails with an error and the reply continues, but work it already sent to the page, such as a running script or a pending upload, may keep going.
 After such a failure, check the tab with `tabs()`: close it with `close()` if it is marked unresponsive, and otherwise take a new `snapshot()` before acting on it again.
-The desktop target supports stable `targetId` targeting and all `browser_read` and `browser_control` actions across extension, managed-profile, and CDP modes (while rejecting host-only options such as `profile`, `inputRef`, and `timeoutMs`).
+The desktop target supports stable `targetId` targeting and all `browser_read` and `browser_control` actions across extension, managed-profile, and CDP modes (it does not accept `profile`, `frame`, or `labels`; bridges without stable targeting also reject `timeoutMs`).
 Desktop-target calls always run in the primary process, so routing `browser` to a worker isolates only host-target calls.
 To show the worker browser to the user, see [Agent Chat UI Actions](https://docs.mindroom.chat/tools/chat-ui/#show-the-worker-browser).
 
@@ -419,14 +423,19 @@ Chromium is taken from `BROWSER_EXECUTABLE_PATH`, `chromium`, or `google-chrome-
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `output_dir` | `text` | `null` | Host-target artifact directory; defaults to `browser/` in the agent's state root, or in the worker workspace when routed to a worker. |
-| `allow_private_networks` | `boolean` | `false` | Let the host target, and URLs passed to desktop-target `open`, reach trusted private and loopback addresses; metadata and link-local addresses stay blocked. Pages on the desktop target keep the profile's normal network access either way. |
+| `allow_private_networks` | `boolean` | `false` | Allow trusted private and loopback destinations on the host target and in the tool's URL checks for desktop-target `open` and `navigate`. Cloud metadata and link-local addresses stay blocked. The desktop bridge also applies its own network policy (see below). |
 | `default_target` | `select` | `host` | `host` or `desktop`. |
 | `device_user_id` | `text` | `null` | Required for the desktop target: Matrix user the desktop bridge signs in as. |
 | `device_id` | `text` | `null` | Required for the desktop target: device ID printed by `mindroom desktop login`. |
 | `device_ed25519` | `text` | `null` | Required for the desktop target: Ed25519 fingerprint of that device. |
 | `timeout_seconds` | `number` | `90` | Desktop-target timeout, from 1 to 120 seconds. |
 
-For loopback-only access on a paired desktop bridge (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) without enabling `allow_private_networks`, set `browser.allow_loopback: true` in the desktop native config (default `false`; requires restarting the desktop bridge) or toggle **Allow localhost & loopback** in **Settings -> This Mac -> Browser Control**.
+The desktop bridge validates URLs passed to `open` and `navigate` in every mode.
+In **Browser extension** and **Local CDP** modes, it also guards intercepted HTTP requests and WebSocket connections on agent-owned tabs, while existing user tabs keep the browser profile's normal network access.
+In **Dedicated profile** mode, HTTP and WebSocket connections are subject to the network policy across the managed profile.
+See the [desktop bridge security model](https://docs.mindroom.chat/tools/desktop/#security-model) for the limits of these checks.
+
+For loopback-only access on a paired desktop bridge (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) without allowing other private destinations, set `browser.allow_loopback: true` in the desktop native config (default `false`) or toggle **Allow localhost and loopback sites** in **Settings → This Mac → Browser Control**, then restart the desktop bridge.
 
 ```yaml
 agents:

@@ -40,6 +40,7 @@ from mindroom.llm.messages import Message, MessageMeta, ModelProvenance
 from mindroom.llm.provider import ModelIdentity, TextDelta, TurnCompleted, UsageReported
 from mindroom.llm.runs import RunRecord, RunRequirement, RunStatus, TeamRunRecord, ToolExecution
 from mindroom.llm.usage import MessageMetrics, RunMetrics, TokenCounts
+from mindroom.matrix.provenance import UNRESTRICTED_OUTPUT
 from mindroom.providers.pipeline.fallback import ChainModel, fallback_stream
 from mindroom.providers.pipeline.wrapped import WrappedProvider
 from mindroom.reply_ai_run_progress import ReplyAiRunProgress, build_provisional_ai_run_content
@@ -842,8 +843,7 @@ async def test_pause_then_stop_without_resume_and_owed_note_preserve_metrics(
             ),
         ),
     )
-    gateway = unwrap_extracted_collaborator(turn_owed.bot._delivery_gateway)
-    await gateway._flush_owed_write(claimed.reply_id)
+    assert await turn_owed.bot._delivery_gateway.settle_reply_debt(claimed.reply_id)
     owed_write = turn_owed.homeserver.writes[-1]
     assert stream_status(owed_write) == STREAM_STATUS_ERROR
     assert ai_run(owed_write) == {**saved_ai_run, "status": "error"}
@@ -1409,6 +1409,7 @@ async def test_failed_progress_edit_does_not_mark_ai_run_delivered_and_live_chec
 
     # Without an existing visible event, has_uncommitted_ai_run stays False so usage never creates a hidden message.
     hidden = StreamingResponse(
+        provenance=UNRESTRICTED_OUTPUT,
         target=_target(),
         config=config,
         runtime_paths=runtime_paths_for(config),
@@ -1421,6 +1422,7 @@ async def test_failed_progress_edit_does_not_mark_ai_run_delivered_and_live_chec
     # Adopted placeholder with live frames active and show_tool_calls=False.
     client = make_matrix_client_mock(user_id="@mindroom_general:localhost")
     streaming = StreamingResponse(
+        provenance=UNRESTRICTED_OUTPUT,
         target=_target(),
         config=config,
         runtime_paths=runtime_paths_for(config),

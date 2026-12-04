@@ -29,6 +29,7 @@ from mindroom.helper_usage import helper_usage_context
 from mindroom.history.native import restore_native_history, with_native_history
 from mindroom.history.replay import configured_replay_plan
 from mindroom.history.session_context import load_scope_session, resolve_bound_team_scope
+from mindroom.history.tool_output_lookup import bind_tool_output_reader
 from mindroom.hooks import render_system_enrichment_block
 from mindroom.llm.provider import ModelRequest, RequestOverrides
 from mindroom.llm.runs import RunRecord, RunStatus, TeamRunRecord
@@ -377,6 +378,7 @@ async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and sett
     quiet: bool,
     live_ai_run: ReplyAiRunProgress | None = None,
     telemetry: TurnTelemetry | None = None,
+    replay_stored_history: bool = True,
 ) -> CompletedApprovalRun | PausedAttempt:
     """Rebuild a team and continue its exact persisted paused run.
 
@@ -495,7 +497,11 @@ async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and sett
             runtime_model_name=model_name,
             prepared_history=None,
         )
-        plan = configured_replay_plan(history_settings=built.history_settings, estimated_tokens=0)
+        plan = configured_replay_plan(
+            history_settings=built.history_settings,
+            estimated_tokens=0,
+            add_history_to_context=replay_stored_history,
+        )
         # The resumed turn goes on from what its subagents had cost before the pause, and its reply reports it.
         subagent_cost = SubagentCost.from_metadata(persisted.metadata)
         leader = LeaderRun(
@@ -524,6 +530,7 @@ async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and sett
                 native,
             ),
             model_name=model_name,
+            tool_output_reader=bind_tool_output_reader(storage, replay_plan=plan),
             on_usage_updated=seed_team_resume_ai_run(
                 live_ai_run,
                 config=config,
@@ -571,14 +578,15 @@ async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and sett
         # Each member run of this team run is a stored row of it, the resume's updated in place; read only when needed.
         member_runs = (row for row in storage.session.runs if row.parent_run_id == run_id)
         quiet_answer = settle_quiet_team_answer(presentation, continued, member_runs) if quiet else None
-        # The document already holds what each run wrote before the pause and handed over since, the leader's included,
-        # so one that stays empty, every run's text blank, shows the no-reply note, as a new team turn's does.
+        ended_for_follow_up = reply_ended_for_follow_up()
+        # Keep the document if it has content. An empty steered resume still needs an acknowledged completion.
+        fallback = (
+            "Tool approval continuation completed"
+            if ended_for_follow_up
+            else format_team_header(members.display_names) + NO_TEAM_RESPONSE
+        )
         response_text = (
-            quiet_answer
-            if quiet_answer is not None
-            else (
-                presentation.render_body(finished=True) or format_team_header(members.display_names) + NO_TEAM_RESPONSE
-            )
+            quiet_answer if quiet_answer is not None else presentation.render_body(finished=True) or fallback
         )
         with receiving_subagent_cost(subagent_cost):
             return CompletedApprovalRun(
@@ -589,7 +597,7 @@ async def continue_paused_team_run(  # noqa: PLR0915 - rebuild, resume, and sett
                     status=continued.status,
                     # The usage of the turn's attempts before the paused run, which its record carries across the pause.
                     prior_usage=tuple(prior_usage_by_run(persisted.metadata).values()),
-                    ended_for_follow_up=reply_ended_for_follow_up(),
+                    ended_for_follow_up=ended_for_follow_up,
                 ),
             )
     finally:

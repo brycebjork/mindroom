@@ -41,6 +41,7 @@ from mindroom.constants import (
     sandbox_startup_manifest_path,
 )
 from mindroom.credentials.manager import CredentialsManager, sync_shared_credentials_to_worker
+from mindroom.orchestration.script_checks import script_check_launch_timeout_seconds
 from mindroom.personal_agents import _append_personal_agent_roster_entry, _write_personal_agent_roster
 from mindroom.private_storage.private_instance_identity_store import ensure_private_instance_identity
 from mindroom.runtime_env_policy import (
@@ -738,7 +739,9 @@ def test_docker_worker_projection_includes_created_agents_and_edits(
     """Created agents and owners' edits reach Docker workers through the applied config, scoped per worker."""
     paths = test_runtime_paths(tmp_path)
     helper = {"display_name": "Helper", "model": "default", "tools": ["shell"], "worker_scope": "shared"}
-    config_data = PERSONAL_AGENTS_BASE | {"agents": {"helper": helper | {"created_agents_per_owner": 1}}}
+    config_data = PERSONAL_AGENTS_BASE | {
+        "agents": {"helper": helper | {"created_agents_per_owner": 1, "delegate_to": ["helper"]}},
+    }
     created = CreatedAgentEntry(
         agent_name="helper_research",
         creator="helper",
@@ -769,7 +772,9 @@ def test_docker_worker_projection_includes_created_agents_and_edits(
     agents = projected_agents(None)
     assert agents["helper_research"]["display_name"] == "Research"
     assert agents["mind_alice_smith"]["display_name"] == "Scout"
-    assert list(projected_agents("v1:default:shared:helper_research")) == ["helper_research"]
+    scoped = projected_agents("v1:default:shared:helper_research")
+    assert list(scoped) == ["helper_research"]
+    assert scoped["helper_research"]["delegate_to"] == ["helper_research"]
 
 
 def _backend(
@@ -777,6 +782,7 @@ def _backend(
     tmp_path: Path,
     *,
     idle_timeout_seconds: float = 60.0,
+    ready_timeout_seconds: float = 5.0,
     security_policy: Literal["runtime_default", "computer"] = "runtime_default",
     runtime: str | None = None,
     config_text: str = "agents: {}\n",
@@ -794,7 +800,7 @@ def _backend(
         idle_timeout_seconds=idle_timeout_seconds,
         security_policy=security_policy,
         runtime=runtime,
-        ready_timeout_seconds=5.0,
+        ready_timeout_seconds=ready_timeout_seconds,
         name_prefix=name_prefix,
         publish_host="127.0.0.1",
         endpoint_host="127.0.0.1",
@@ -2346,7 +2352,8 @@ def test_docker_worker_that_never_answers_fails_with_a_start_timeout(
     tmp_path: Path,
 ) -> None:
     """A worker that never answers its health check in time fails with a start timeout."""
-    backend, _fake_client, _sync_calls = _backend(monkeypatch, tmp_path)
+    backend, _fake_client, _sync_calls = _backend(monkeypatch, tmp_path, ready_timeout_seconds=0.01)
+    assert script_check_launch_timeout_seconds(backend) == 60.0 + 0.01
     container = _FakeContainer(
         name="mindroom-worker-slow",
         image_identity="sha256:slow",
@@ -2356,7 +2363,6 @@ def test_docker_worker_that_never_answers_fails_with_a_start_timeout(
     )
     _install_health(monkeypatch, lambda _url: httpx.Response(503))
     monkeypatch.setattr(docker_backend_module, "_READY_POLL_INTERVAL_SECONDS", 0.0)
-    object.__setattr__(backend.config, "ready_timeout_seconds", 0.01)
 
     with pytest.raises(WorkerStartTimeoutError, match="did not become ready"):
         DockerWorkerBackend._wait_for_ready(backend, container)

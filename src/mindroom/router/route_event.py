@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from mindroom.constants import (
     ATTACHMENT_IDS_KEY,
     AUTOMATION_ORIGIN_KEY,
-    HOOK_SOURCE_KEY,
     MID_TURN_MODE_KEY,
     ORIGINAL_SENDER_KEY,
     PER_FIRE_THREAD_ROOT_EVENT_ID_KEY,
@@ -27,15 +26,19 @@ from mindroom.constants import (
     SCHEDULED_HISTORY_LIMIT_KEY,
     SCHEDULED_MODEL_KEY,
     SOURCE_KIND_KEY,
+    TURN_RESTRICTIONS_KEY,
     VOICE_RAW_AUDIO_FALLBACK_KEY,
     VOICE_TRANSCRIPT_KEY,
 )
-from mindroom.event_sources import is_event_source_watch_turn
 from mindroom.matrix.identity import try_parse_historical_matrix_user_id
+from mindroom.matrix.provenance import stamped
 from mindroom.turn_record import SourceDisposition
+from mindroom.turn_restrictions import turn_restrictions_from_trusted_content
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from mindroom.matrix.provenance import OutboundProvenance
 
 # Relay context fields that survive normalization without additional validation.
 _ROUTE_CONTEXT_KEYS = (
@@ -54,18 +57,21 @@ _ROUTE_CONTEXT_KEYS = (
     ROUTE_REVISION_KEY,
     ROUTE_TOO_LARGE_KEY,
     MID_TURN_MODE_KEY,
+    TURN_RESTRICTIONS_KEY,
 )
 ROUTE_SOURCE_MARKS = (ROUTE_EVENT_TYPE, ROUTE_TEAM_OWNER_KEY, ROUTE_HAS_MEDIA_KEY)
 ROUTE_CONTENT_FORBIDDEN_KEYS = (ROUTE_EVENT_TYPE, ROUTE_TEAM_OWNER_KEY, ROUTE_DISPOSITION_KEY)
 
 
 def route_context_extra_content(content: Mapping[str, Any]) -> dict[str, Any]:
-    """Retain relay context and watch restrictions, but do not give the message to an arbitrary hook."""
+    """Retain context from a trusted steward's route, without forwarding a hook invocation."""
     extra = {key: content[key] for key in _ROUTE_CONTEXT_KEYS if key in content}
     if (disposition := SourceDisposition.from_value(content.get(ROUTE_DISPOSITION_KEY))) is not None:
         extra[ROUTE_DISPOSITION_KEY] = disposition.value
-    if isinstance(hook := content.get(HOOK_SOURCE_KEY), str) and is_event_source_watch_turn(hook):
-        extra[HOOK_SOURCE_KEY] = hook
+    # LEGACY_COMPAT: Through v2026.12.80 trusted watch routes carried HOOK_SOURCE_KEY without structured policy.
+    # Decode conservative denials before dropping the hook field (test_legacy_hidden_watch_route_converts_to_denials_without_a_scope).
+    if TURN_RESTRICTIONS_KEY not in extra and (legacy := turn_restrictions_from_trusted_content(content).to_dict()):
+        extra[TURN_RESTRICTIONS_KEY] = legacy
     return extra
 
 
@@ -94,6 +100,7 @@ def build_route_content(
     source_content: Mapping[str, Any],
     voice_transcripts: dict[str, str],
     max_bytes: int,
+    provenance: OutboundProvenance,
 ) -> dict[str, Any]:
     """Build the wire content, retaining any supplied revision and bounding the prompt and transcript sizes."""
     route = {"entity": entity, "event_ids": event_ids, "has_media": has_media}
@@ -107,7 +114,8 @@ def build_route_content(
     content |= {"body": body, ROUTE_PROMPT_STRUCTURED_KEY: prompt_is_structured}
     if ROUTE_REVISION_KEY in source_content:
         content[ROUTE_REVISION_KEY] = source_content[ROUTE_REVISION_KEY]
-    if len(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()) > max_bytes:
+    sized = stamped(content, provenance, event_type=ROUTE_EVENT_TYPE)
+    if len(json.dumps(sized, ensure_ascii=False, separators=(",", ":")).encode()) > max_bytes:
         content |= {"body": ROUTE_TOO_LARGE_NOTICE, ROUTE_TOO_LARGE_KEY: True}
     return content
 

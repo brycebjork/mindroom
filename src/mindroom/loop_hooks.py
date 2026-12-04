@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from mindroom import ai_runtime
-from mindroom.agent_loop.model_loop import LoopHooks, SendRequest
+from mindroom.agent_loop.model_loop import LoopHooks, SendRequest, StreamSteerHook
 from mindroom.agent_loop.output_limit import output_limit_policy
 from mindroom.agent_loop.tools import failed_answer
 from mindroom.ai_policy import restricted_ai_policy_scope
@@ -50,6 +50,7 @@ from mindroom.skill_learning.capture import capture_final_request
 from mindroom.tool_jobs.consumption import acknowledge_saved_run
 from mindroom.tool_jobs.execution import agent_tool_middleware, job_definitions_hook
 from mindroom.tool_jobs.notices import clear_turn_start_job_notes, job_notice_hook
+from mindroom.usage.storage import carry_request_usage
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -125,6 +126,12 @@ def offered_tool_output_version(spec: AgentSpec) -> int:
     )
 
 
+def _offers_compact_context(spec: AgentSpec) -> bool:
+    # The build indexes eager and deferred functions before the wire removes the deferred definitions.
+    function = spec.model_functions.get("compact_context")
+    return function is not None and function.registered_toolkit == "compact_context"
+
+
 def agent_loop_hooks(
     build: AgentBuild,
     turn: HookTurn,
@@ -138,7 +145,8 @@ def agent_loop_hooks(
 
     The run compacts as its build's agent, and a top-level agent hears of its ended jobs. ``queued_notices`` is off
     for a team member, whose leader owns the turn's notices; ``steering`` is on for a run that owns its reply, which a
-    completed batch then ends for a steering message, and off for a delegated child, whose owner it leaves that to.
+    requester Steer can end before a request commits or after a completed batch. A delegated child leaves that to
+    its owner.
     ``skill_review_capture`` records the run's final request. A completed request that sent the conversation's
     MEMORY.md copy (``turn.memory_copy``) restarts the idle time before the conversation loads the file again.
     """
@@ -150,6 +158,11 @@ def agent_loop_hooks(
         scope=HistoryScope(kind="agent", scope_id=agent_name),
         history_settings=build.history_settings,
         deferred_tools=build.request_template.deferred_tools,
+        compact_context_available=(
+            build.surface.worker_sandbox is None and "compact_context" in build.surface.toolkit_names
+            if build.surface.mode == "minimal"
+            else _offers_compact_context(build.spec)
+        ),
         tool_middleware=agent_tool_middleware(build),
         participation=participation,
         job_definitions=jobs,
@@ -200,6 +213,7 @@ def leader_loop_hooks(
         scope=HistoryScope(kind="team", scope_id=built.spec.leader.id),
         history_settings=built.history_settings,
         deferred_tools=DeferredTools(),
+        compact_context_available=_offers_compact_context(built.spec.leader),
         tool_middleware=built.leader_middleware,
         participation=None,
         job_definitions=None,
@@ -217,6 +231,7 @@ def _loop_hooks(
     scope: HistoryScope,
     history_settings: ResolvedHistorySettings,
     deferred_tools: DeferredTools,
+    compact_context_available: bool = False,
     tool_middleware: tuple[ToolMiddleware, ...],
     participation: ParticipationGate | None,
     job_definitions: JobActor | None,
@@ -238,8 +253,8 @@ def _loop_hooks(
     steering joins the request before mid-turn compaction sizes it, so unread updates count toward the budget but
     are kept verbatim. The checkpoint then
     saves the run as that request finds it, and again before each tool batch runs. Queued-message notices
-    follow every tool batch and a resume's entry when ``queued_notices`` is on, and a ``steering`` run ends at such a
-    batch for a message that steers it instead; the run hears of the ended jobs of
+    follow every tool batch and a resume's entry when ``queued_notices`` is on. A ``steering`` run can end at such a
+    batch or before a model request commits; the run hears of the ended jobs of
     ``job_notices_for`` after each batch; ``skill_review_capture`` records the run's final request.
     """
     before_request: list[BeforeRequestHook] = []
@@ -286,6 +301,7 @@ def _loop_hooks(
             allow_tool_output_pruning=turn.allow_tool_output_pruning,
             pruned_tool_output_version=turn.pruned_tool_output_version,
             on_handoff_folded=clear_turn_start_job_notes,
+            compact_context_available=compact_context_available,
         ),
     )
     checkpoint = checkpoint_hooks(turn.storage, on_saved=acknowledge_saved_run) if turn.checkpoints else None
@@ -295,6 +311,7 @@ def _loop_hooks(
     notice_text = turn.config.get_prompt("QUEUED_MESSAGE_NOTICE_TEXT")
     return LoopHooks(
         before_request=tuple(before_request),
+        stream_steer=_stream_steer if queued_notices and steering else None,
         continue_after_text=(
             tuple(
                 ai_runtime.queued_notice_on_text_continuation(hook, notice_text, steering=steering)
@@ -330,6 +347,11 @@ def _loop_hooks(
             else None
         ),
     )
+
+
+def _stream_steer() -> StreamSteerHook | None:
+    wait = ai_runtime.requester_steer_waiter()
+    return None if wait is None else StreamSteerHook(wait, ai_runtime.accept_pre_output_steer, carry_request_usage)
 
 
 def _prune_in_turn_tool_images_hook(model: ModelProvider) -> BeforeRequestHook:

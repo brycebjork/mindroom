@@ -17,6 +17,7 @@ from mindroom.config.main import Config
 from mindroom.constants import (
     COPIED_MENTIONS_KEY,
     EXACT_MENTIONS_KEY,
+    HOOK_SOURCE_KEY,
     ORIGINAL_SENDER_KEY,
     ROUTER_AGENT_NAME,
     SKIP_MENTIONS_KEY,
@@ -26,6 +27,7 @@ from mindroom.constants import (
     STREAM_STATUS_PENDING,
     STREAM_STATUS_STREAMING,
     TOOL_TRACE_CONTENT_KEY,
+    TURN_RESTRICTIONS_KEY,
     WAKE_MENTIONED_KEY,
 )
 from mindroom.custom_tools.thread_move import ThreadMoveTools, _plan_thread_copy
@@ -37,6 +39,9 @@ from mindroom.matrix.client_delivery import (
 )
 from mindroom.matrix.client_visible_messages import ResolvedVisibleMessage
 from mindroom.matrix.mentions import format_message_with_mentions
+from mindroom.matrix.provenance import stamped
+from mindroom.matrix.source_provenance import SYSTEM_OUTPUT
+from mindroom.matrix.state import MatrixState
 from mindroom.matrix.thread_history_result import thread_history_result
 from mindroom.message_target import MessageTarget
 from mindroom.thread_tags import RESOLVED_THREAD_TAG, ThreadTagRecord, ThreadTagsError, ThreadTagsState
@@ -51,6 +56,12 @@ from mindroom.tool_system.events import (
 from mindroom.tool_system.metadata import get_tool_by_name
 from mindroom.tool_system.registry import builtin_tool_registry
 from mindroom.tool_system.runtime_context import tool_runtime_context
+from mindroom.turn_restrictions import (
+    AUTOMATION_WRITE_CAPABILITY,
+    SLACK_WRITE_CAPABILITY,
+    GitHubPRScope,
+    TurnRestrictions,
+)
 from tests.authorization_helpers import make_test_tool_runtime_context
 from tests.conftest import (
     bind_runtime_paths,
@@ -61,6 +72,7 @@ from tests.conftest import (
     test_runtime_paths,
 )
 from tests.identity_helpers import entity_ids
+from tests.matrix_state_helpers import save_matrix_state
 from tests.tool_position_helpers import _marked
 
 if TYPE_CHECKING:
@@ -90,13 +102,16 @@ def _plan(
     display_names: dict[str, str] | None = None,
     mentioned_user_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    return _plan_thread_copy(
+    plan = _plan_thread_copy(
         messages,
         entity_name_for_sender=ENTITY_IDS.get,
+        is_historical_sender=lambda _sender: False,
         mover_id=CODE_ID,
         display_names=display_names if display_names is not None else {HUMAN_ID: "Dominic"},
         mentioned_user_ids=lambda _content: list(mentioned_user_ids or []),
+        turn_restrictions=TurnRestrictions(),
     )
+    return [stamped(content, provenance) for content, provenance in plan]
 
 
 def test_plan_posts_the_movers_messages_as_they_appeared() -> None:
@@ -718,6 +733,67 @@ def _real_sends(move: _Move) -> tuple[AsyncMock, AsyncMock]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("denied_by_caller", [frozenset(), frozenset({SLACK_WRITE_CAPABILITY})])
+async def test_move_thread_combines_only_trusted_original_restrictions(
+    tmp_path: Path,
+    denied_by_caller: frozenset[str],
+) -> None:
+    """Each actual copy keeps the caller's and trusted original's denials, but never their exceptions."""
+    move = _move(tmp_path)
+    calling = TurnRestrictions(denied_by_caller)
+    move.context = replace(move.context, turn_restrictions=calling)
+    paths = move.context.runtime_paths
+    state = MatrixState.load(paths)
+    state.add_account("agent_retired", "renamed_retired", None, domain="localhost")
+    save_matrix_state(state, paths)
+    retired_id = "@renamed_retired:localhost"
+    scope = GitHubPRScope("github", REQUESTER_ID, "code", SOURCE_ROOM_ID, ROOT_ID, "1" * 64)
+    original = TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}), scope)
+    history = [
+        _message(
+            REQUESTER_ID,
+            {
+                "body": "Human",
+                "msgtype": "m.text",
+                TURN_RESTRICTIONS_KEY: original.to_dict(),
+                HOOK_SOURCE_KEY: "slack-watch/forged",
+                ORIGINAL_SENDER_KEY: move.ids["code"],
+            },
+            ROOT_ID,
+        ),
+        _message(
+            move.ids["code"],
+            {"body": "Managed", "msgtype": "m.text", TURN_RESTRICTIONS_KEY: original.to_dict()},
+            "$code:localhost",
+        ),
+        _message(
+            retired_id,
+            {
+                "body": "Retired",
+                "msgtype": "m.text",
+                TURN_RESTRICTIONS_KEY: original.to_dict(),
+                ORIGINAL_SENDER_KEY: REQUESTER_ID,
+            },
+            "$retired:localhost",
+        ),
+    ]
+    room_send, send = _real_sends(move)
+    with _matrix(move, history, send=send):
+        result = await _run()
+
+    assert result["status"] == "ok"
+    human, managed, retired, notice = (call.kwargs["content"] for call in room_send.await_args_list)
+    assert retired[ORIGINAL_SENDER_KEY] == retired_id
+    assert retired[TURN_RESTRICTIONS_KEY] == managed[TURN_RESTRICTIONS_KEY]
+    assert human[ORIGINAL_SENDER_KEY] == REQUESTER_ID
+    assert HOOK_SOURCE_KEY not in human
+    for fresh in (human, notice):
+        assert fresh.get(TURN_RESTRICTIONS_KEY) == calling.to_dict()
+        assert (TURN_RESTRICTIONS_KEY in fresh) == calling.is_restricted
+    assert managed[TURN_RESTRICTIONS_KEY] == {"denied": sorted(denied_by_caller | {AUTOMATION_WRITE_CAPABILITY})}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("events", [[_SHELL_CALL], [None, _SHELL_CALL], ["shell"], [{"tool_name": "shell"}]])
 async def test_move_thread_sends_each_copy_of_a_reply_with_tool_calls_whole(tmp_path: Path, events: list[Any]) -> None:
     """A copy goes through the real send: its markers leave its text there, or stay when its trace names no call."""
@@ -1036,6 +1112,7 @@ async def test_move_thread_encrypted_to_encrypted_carries_filtered_inline_media_
             "$copied2:localhost",
             build_message_content(edited_body),
             edited_body,
+            provenance=SYSTEM_OUTPUT,
         )
         sent_edit = target_client.room_send.await_args.kwargs["content"]
         assert INLINE_MEDIA_CONTENT_KEY not in sent_edit

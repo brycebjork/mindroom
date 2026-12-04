@@ -30,6 +30,7 @@ from mindroom.external_triggers.policy import is_source_subscriber_allowed
 from mindroom.reactive_triggers.github_pr import nudge_github_pr_watches_for_webhook
 from mindroom.reactive_triggers.matching import lookup_data_key, matches_external_event
 from mindroom.reactive_triggers.models import ExternalEventSourceSpec, TriggerEvent
+from mindroom.turn_restrictions import AUTOMATION_WRITE_CAPABILITY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -352,7 +353,12 @@ def fan_out_external_event(
 ) -> int:
     """Enqueue deduplicated firings for all matching, authorized, unexpired rules subscribed to source_id."""
     current_time = time.time() if now is None else now
-    verified_event = event.model_copy(update={"verified_source_kind": source.kind})
+    verified_event = event.model_copy(
+        update={
+            "verified_source_kind": source.kind,
+            "denied_capabilities": tuple(sorted({AUTOMATION_WRITE_CAPABILITY, *event.denied_capabilities})),
+        },
+    )
     matched_count = 0
     for rule in store.list_active_external_rules(source_id, current_time, registered=False):
         assert isinstance(rule.source, ExternalEventSourceSpec)
@@ -478,6 +484,7 @@ _REQUIRED_GITHUB_OBJECT_KEYS: dict[str, str] = {
     "issues": "issue",
     "release": "release",
     "check_suite": "check_suite",
+    "workflow_run": "workflow_run",
 }
 
 
@@ -622,6 +629,34 @@ def _normalize_check_suite(
     return kind, data, title, None
 
 
+def _normalize_workflow_run(
+    repo: str,
+    action: str | None,
+    payload: Mapping[str, Any],
+) -> tuple[str, dict[str, str | int | bool], str | None, str | None]:
+    run = _mapping(payload.get("workflow_run"))
+    kind = f"workflow_run.{action}" if action else "workflow_run"
+    data = _clean_data(
+        {
+            "repo": repo,
+            "id": run.get("id"),
+            "action": action,
+            "workflow": _mapping(payload.get("workflow")).get("path") or run.get("path"),
+            "event": run.get("event"),
+            "status": run.get("status"),
+            "conclusion": run.get("conclusion"),
+            "branch": run.get("head_branch"),
+            "sha": run.get("head_sha"),
+            "run_number": run.get("run_number"),
+            "actor": _mapping(run.get("triggering_actor")).get("login") or _mapping(run.get("actor")).get("login"),
+            "url": run.get("html_url"),
+        },
+    )
+    # The run name can carry workflow_dispatch inputs, so it stays untrusted text.
+    title = _clip_text(run.get("display_title") or run.get("name"), _MAX_TITLE_CHARS)
+    return kind, data, title, None
+
+
 def _normalize_push(
     repo: str,
     _action: str | None,
@@ -673,5 +708,6 @@ _GITHUB_EVENT_NORMALIZERS: dict[
     "issues": _normalize_issues,
     "release": _normalize_release,
     "check_suite": _normalize_check_suite,
+    "workflow_run": _normalize_workflow_run,
     "push": _normalize_push,
 }

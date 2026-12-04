@@ -43,6 +43,7 @@ from mindroom.thread_utils import (
 )
 from mindroom.turn_origin import TurnIntent
 from mindroom.turn_policy import DispatchPlan, PreparedDispatch, TurnPolicy
+from mindroom.turn_restrictions import TurnRestrictions
 from tests.access_schema_support import membership_index, refresh_memberships, with_responder_access
 from tests.authorization_helpers import (
     make_test_turn_policy_deps,
@@ -538,11 +539,13 @@ async def test_moved_mentions_do_not_form_a_team_on_follow_up(config: Config) ->
     copies = _plan_thread_copy(
         [make_visible_message(sender=_SENDER, content=tagged), make_visible_message(sender=general_id, body="agreed")],
         entity_name_for_sender={general_id: "general"}.get,
+        is_historical_sender=lambda _sender: False,
         mover_id=general_id,
         display_names={},
         mentioned_user_ids=lambda content: history_mentioned_user_ids(content, config, runtime_paths_for(config)),
+        turn_restrictions=TurnRestrictions(),
     )
-    history = [make_visible_message(sender=general_id, content=copy) for copy in copies]
+    history = [make_visible_message(sender=general_id, content=copy) for copy, _provenance in copies]
     context = _context(thread_id="$moved:localhost", thread_history=history)
 
     general_plan = await _plan(_policy_for(config, "general"), room, _dispatch(context, agent_name="general"))

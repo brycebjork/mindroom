@@ -103,6 +103,7 @@ from mindroom.interactive import InteractiveMetadata
 from mindroom.llm.runs import RunRecord, TeamRunRecord
 from mindroom.matrix.client_visible_messages import ResolvedVisibleMessage
 from mindroom.matrix.presence import should_use_streaming
+from mindroom.matrix.provenance import TurnOutput
 from mindroom.matrix.thread_forks import fork_parent_scopes
 from mindroom.orchestration.runtime import (
     classify_cancel_source,
@@ -428,6 +429,7 @@ class ApprovalContinuationRunner:
                 reply_to_event_id=target.reply_to_event_id,
                 turn_id=request.turn_id,
                 history_scope=history_scope,
+                scheduled_history_budget=request.scheduled_history_budget,
                 origin=request.response_envelope.origin,
                 memory_prompt=request.prompt,
                 memory_thread_history=tuple(
@@ -521,6 +523,7 @@ class ApprovalContinuationRunner:
         assert handle is not None, "a pause runs in its reply's span"
         shows_text = waiting_text is not None or bool(paused.response_text)
         initial = SendTextRequest(
+            provenance=TurnOutput(handle.base.turn_restrictions),
             target=target,
             response_text=visible_text,
             extra_content=self._pause_extra_content(
@@ -629,7 +632,7 @@ class ApprovalContinuationRunner:
         reply = await handle.runtime.store.replies.load(handle.reply_id)
         assert reply is not None
         handle.note_reply(reply)
-        shown = decode_presentation(reply.presentation)
+        shown = decode_presentation(reply.presentation).with_turn_restrictions(handle.base.turn_restrictions)
         if (ai_run := handle.ai_run_progress.payload(fallback_model=handle.reply_model)) is not None:
             shown = replace(shown, ai_run=ai_run)
         await self.deps.delivery_gateway.end_reply_span(
@@ -707,6 +710,7 @@ class ApprovalContinuationRunner:
             shown = replace(shown, ai_run=ai_run)
         return await self.deps.delivery_gateway.edit_text(
             EditTextRequest(
+                provenance=TurnOutput(handle.base.turn_restrictions),
                 target=target,
                 event_id=event_id,
                 new_text=text,
@@ -1229,6 +1233,7 @@ class ApprovalContinuationRunner:
             attachment_ids=continuation.attachment_ids,
             correlation_id=continuation.correlation_id,
             turn_id=continuation.turn_id,
+            scheduled_history_budget=continuation.scheduled_history_budget,
             participating_agent_names=continuation.team_member_names or (continuation.entity_name,),
         )
 
@@ -1446,6 +1451,7 @@ class ApprovalContinuationRunner:
                             member_model_names=dict(continuation.team_member_model_names) or None,
                             approval_calls=continuation.calls,
                             history_scope=continuation.history_scope,
+                            replay_stored_history=not continuation.history_replay_disabled,
                             prior_tool_trace=paused_answer.tool_trace,
                             prior_presentation_state=paused_answer.team_state,
                             show_tool_calls=continuation.show_tool_calls,
@@ -1841,6 +1847,7 @@ class ApprovalContinuationRunner:
             target=continuation_target(current),
             model_name=current.runtime_model_name,
             error_info=failure.error_info if failure.kind is ApprovalFailureKind.ERROR else None,
+            turn_restrictions=current.origin.restrictions,
         )
         # The reply's records show the note; the finish ends the reply.
         return written and await self.deps.replies.finish_approval(current.approval_id)

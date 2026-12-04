@@ -89,6 +89,7 @@ def _response(send: AsyncMock) -> DesktopResponse:
 
 def _stub_bridge_transport(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr("mindroom.desktop.bridge.missing_macos_desktop_permissions", lambda: ())
+    monkeypatch.setattr("mindroom.desktop.os_safety.is_macos_screen_locked", lambda: False)
     monkeypatch.setattr("mindroom.desktop.bridge.authenticated_sender_matches", lambda *_args: True)
     monkeypatch.setattr("mindroom.desktop.bridge.resolve_pinned_device", AsyncMock())
     monkeypatch.setattr("mindroom.desktop.bridge.upload_encrypted_media", AsyncMock(return_value=MEDIA))
@@ -241,6 +242,23 @@ def test_find_visible_protected_security_app_checks_frontmost_windows_and_fail_c
     failed = find_visible_protected_security_app(appkit_loader=_boom, quartz_loader=lambda: _fake_window_quartz([]))
     assert failed is not None
     assert "could not verify" in protected_security_app_error(failed, via_primary_screen=True)
+
+
+@pytest.mark.asyncio
+async def test_protected_app_check_off_main_thread_uses_running_application_activity() -> None:
+    """The worker-thread check sees a frontmost protected app without asking AppKit for frontmostApplication."""
+    app = _fake_app("com.apple.Passwords", 42)
+    app.isActive = lambda: True
+    workspace = SimpleNamespace(runningApplications=lambda: [app])
+    appkit = SimpleNamespace(NSWorkspace=SimpleNamespace(sharedWorkspace=lambda: workspace))
+    assert (
+        await asyncio.to_thread(
+            find_visible_protected_security_app,
+            appkit_loader=lambda: appkit,
+            quartz_loader=lambda: _fake_window_quartz([]),
+        )
+        == "com.apple.Passwords"
+    )
 
 
 def test_find_visible_protected_security_app_handles_non_dict_mapping_bounds() -> None:
@@ -479,14 +497,14 @@ def test_is_macos_screen_locked_non_macos_and_darwin_states(monkeypatch: pytest.
         "Quartz",
         SimpleNamespace(CGSessionCopyCurrentDictionary=lambda: None),
     )
-    assert is_macos_screen_locked() is False
+    assert is_macos_screen_locked() is True
 
     def _boom() -> dict[str, object]:
         msg = "quartz unavailable"
         raise RuntimeError(msg)
 
     monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace(CGSessionCopyCurrentDictionary=_boom))
-    assert is_macos_screen_locked() is False
+    assert is_macos_screen_locked() is True
 
 
 @pytest.mark.asyncio
@@ -1109,7 +1127,6 @@ def _make_escape_bridge(
         escape_monitor_factory=lambda cb: (captured_callback.append(cb), _FakeMonitor(cb))[1],
     )
     bridge_ref.append(bridge)
-    bridge.grant_local_control(computer=True)
     return bridge, provider, monitor_events, captured_callback, armed_during_click
 
 
@@ -1120,6 +1137,7 @@ async def test_bridge_escape_kill_switch_never_arms_idle_and_reports_unarmed_hon
     """Idle Full Control never arms Esc monitoring, ignores idle Esc, and reports unarmed when tap creation fails."""
     transport = _stub_bridge_transport(monkeypatch)
     bridge, _provider, monitor_events, captured_callback, armed_during_click = _make_escape_bridge(start_succeeds=False)
+    bridge.grant_local_control(computer=True)
 
     assert monitor_events == []
     assert bridge.local_status()["escape_kill_switch_armed"] is False
@@ -1154,15 +1172,21 @@ async def test_bridge_escape_kill_switch_never_arms_idle_and_reports_unarmed_hon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["computer", "saved_apps"])
 async def test_bridge_escape_kill_switch_aborts_in_flight_batch_and_resumes_after_requery(
     monkeypatch: pytest.MonkeyPatch,
+    scope: str,
 ) -> None:
-    """Physical Esc during an active batch aborts remaining steps, preserves Full Control lease, and clears on re-observe."""
+    """Physical Esc aborts remaining steps without revoking the grant or changing the saved-apps allowlist."""
     transport = _stub_bridge_transport(monkeypatch)
     bridge, provider, monitor_events, _cb, armed_during_click = _make_escape_bridge(
         start_succeeds=True,
         interrupt_on_click=True,
     )
+    if scope == "saved_apps":
+        bridge.grant_local_control(60)
+    else:
+        bridge.grant_local_control(computer=True)
 
     await _handle(bridge, _event(_command("get_app_state", request_id="r1", sequence=1)))
     state_id = _response(transport).result["state"]["state_id"]
@@ -1198,7 +1222,7 @@ async def test_bridge_escape_kill_switch_aborts_in_flight_batch_and_resumes_afte
     assert len([call for call in provider.calls if call[0] == "click_element"]) == 1
     assert bridge.user_interrupted is True
     assert bridge.local_status()["control_available"] is True
-    assert bridge.local_status()["control_scope"] == "computer"
+    assert bridge.local_status()["control_scope"] == scope
     assert bridge.local_status()["escape_kill_switch_armed"] is False
     assert bridge.local_status()["interrupted_by_user"] is True
 
@@ -1211,15 +1235,22 @@ async def test_bridge_escape_kill_switch_aborts_in_flight_batch_and_resumes_afte
     assert next_resp.result["interrupted_by_user"] is True
     assert next_resp.result["requires_requery"] is True
 
+    if scope == "saved_apps":
+        unsaved = _command("get_app_state", request_id="unsaved", sequence=4, parameters={"app": "com.example.Other"})
+        await _handle(bridge, _event(unsaved))
+        refused = _response(transport)
+        assert refused.error == "Desktop command must target an application in the local allowlist."
+        assert "requires_requery" not in refused.result
+
     # Re-observing satisfies requires_requery and clears user_interrupted cleanly.
     transport.reset_mock()
-    await _handle(bridge, _event(_command("get_app_state", request_id="r4", sequence=4)))
+    await _handle(bridge, _event(_command("get_app_state", request_id="r5", sequence=5)))
     assert _response(transport).ok is True
     assert bridge.user_interrupted is False
 
-    # Control resumes without needing to re-toggle Full Control.
+    # Control resumes with the existing grant.
     transport.reset_mock()
-    await _handle(bridge, _event(_command("launch_app", request_id="r5", sequence=5)))
+    await _handle(bridge, _event(_command("launch_app", request_id="r6", sequence=6)))
     assert _response(transport).ok is True
     assert bridge.local_status()["escape_kill_switch_armed"] is False
     bridge.close()
@@ -1931,6 +1962,7 @@ async def test_bridge_guards_select_text_and_paste_for_screen_lock_sleep_asserti
         ),
         clock=lambda: NOW_SECONDS,
         display_sleep_assertion=sleep_assertion,
+        escape_monitor_factory=lambda _: SimpleNamespace(start=lambda: True, stop=lambda **_: None),
     )
     try:
         # Prime an observed state first.
@@ -2008,8 +2040,9 @@ async def test_bridge_guards_select_text_and_paste_for_screen_lock_sleep_asserti
         assert _response(transport).ok is False
         assert "protected macOS security app" in (_response(transport).error or "")
 
-        # Once user_interrupted is set, both select_text and paste fail with interrupted_by_user.
-        bridge._user_interrupted_event.set()
+        # A controller's interruption persists after the native input scope has exited.
+        with bridge._active_control_scope(bridge._primary_controller_key()):
+            bridge._on_physical_escape()
         transport.reset_mock()
         await _handle(
             bridge,
@@ -2122,6 +2155,7 @@ def test_provider_paste_aborts_on_escape_and_restores_clipboard(monkeypatch: pyt
             window=WINDOW,
         ),
         perform_menu_shortcut=_fail_if_sent,
+        paste_selected_text=lambda *_args, **_kwargs: False,
     )
     provider = PyAutoGuiDesktopProvider(
         allowed_app_ids=frozenset({APP_ID}),
@@ -2465,6 +2499,7 @@ async def test_bridge_stop_keeps_escape_monitor_and_sleep_assertion_armed_until_
             text: str,
             element_index: int | None = None,
             allow_window_fallback: bool = False,
+            allow_value_change: bool = False,
             is_interrupted: Callable[[], bool] | None = None,
         ) -> None:
             loop.call_soon_threadsafe(worker_entered.set)
@@ -2475,6 +2510,7 @@ async def test_bridge_stop_keeps_escape_monitor_and_sleep_assertion_armed_until_
                 text=text,
                 element_index=element_index,
                 allow_window_fallback=allow_window_fallback,
+                allow_value_change=allow_value_change,
                 is_interrupted=is_interrupted,
             )
 

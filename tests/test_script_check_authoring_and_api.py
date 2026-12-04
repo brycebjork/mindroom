@@ -13,6 +13,7 @@ import nio
 import pytest
 from fastapi.testclient import TestClient
 
+from mindroom.agent_loop.tools import RefusedCall, plan_tool_batch
 from mindroom.agent_reply_membership import AgentReplyMembershipIndex
 from mindroom.agents import apply_tool_approval_capability, create_agent
 from mindroom.api import room_triggers
@@ -30,14 +31,12 @@ from mindroom.constants import (
 from mindroom.custom_tools.desktop import DesktopTools
 from mindroom.custom_tools.triggers import (
     _READ_ALLOWED_PARAMS,
-    _WATCH_TURN_MUTATION_ERROR,
     _WRITE_ALLOWED_PARAMS,
     TriggersTools,
 )
 from mindroom.delegation.state import SubagentPersona
 from mindroom.dispatch_source import SCHEDULED_SOURCE_KIND, TRUSTED_INTERNAL_RELAY_SOURCE_KIND
 from mindroom.entity_resolution import entity_identity_registry
-from mindroom.event_sources import event_source_hook_source
 from mindroom.hooks import HookBindings, HookRegistry, MessageEnvelope
 from mindroom.ingress_validation import IngressValidator
 from mindroom.journal_dispatch import _route_as_message
@@ -67,12 +66,20 @@ from mindroom.tool_system.invocation import DETACHED_SESSION_ID, ToolCallContext
 from mindroom.tool_system.plugins import config_plugins
 from mindroom.tool_system.registry import builtin_tool_registry
 from mindroom.tool_system.runtime_context import ToolRuntimeSupport, tool_runtime_context
-from mindroom.tool_system.tool_function import ToolGate, ToolOutcome
+from mindroom.tool_system.tool_function import ToolGate, ToolOutcome, check_turn_restrictions
 from mindroom.tool_system.toolkits import adapt_toolkit
 from mindroom.tools.triggers import _NON_CODE_TRIGGER_ACTIONS
 from mindroom.turn_model import ModelScope, resolve_turn_model
 from mindroom.turn_origin import SenderKind, TurnIntent, TurnOrigin, TurnTrust
+from mindroom.turn_restrictions import (
+    AUTOMATION_WRITE_CAPABILITY,
+    MALFORMED_TURN_RESTRICTIONS,
+    SCRIPT_CHECK_WRITE_CAPABILITY,
+    TurnRestrictions,
+    default_capability_denial_message,
+)
 from tests.access_schema_support import joined_members_response
+from tests.agent_tool_helpers import toolkit_offers
 from tests.api.test_plugin_room_readers import _bound, _client
 from tests.authorization_helpers import make_test_tool_runtime_context
 from tests.conftest import (
@@ -243,6 +250,44 @@ async def _call(tool: TriggersTools, ctx: ToolRuntimeContext, **kwargs: object) 
     fn = tool.triggers_read if kwargs.get("action") in _READ_ALLOWED_PARAMS else tool.triggers_write
     with tool_runtime_context(ctx):
         return json.loads(await fn(**kwargs))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "restrictions",
+    [
+        pytest.param(TurnRestrictions(frozenset({SCRIPT_CHECK_WRITE_CAPABILITY})), id="only-script-check"),
+        pytest.param(
+            TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY, SCRIPT_CHECK_WRITE_CAPABILITY})),
+            id="both",
+        ),
+        pytest.param(MALFORMED_TURN_RESTRICTIONS, id="wildcard"),
+    ],
+)
+def test_watch_script_is_refused_before_approval(tmp_path: Path, restrictions: TurnRestrictions) -> None:
+    """An approval rule cannot turn a forbidden watch_script into a prompt for the user."""
+    context, _ = _make_ctx(tmp_path, turn_restrictions=restrictions)
+    function = replace(toolkit_offers(TriggersTools(), "triggers_write"), gate=ToolGate.POLICY)
+    arguments = {"action": "watch_script", "prompt": "Notify me", "source": _SRC}
+    message = default_capability_denial_message(SCRIPT_CHECK_WRITE_CAPABILITY)
+    assert (
+        check_turn_restrictions(restrictions, function=function, arguments=arguments, runtime_context=context)
+        == message
+    )
+    with tool_runtime_context(context):
+        batch = plan_tool_batch(
+            [{"id": "call", "function": {"name": function.name, "arguments": json.dumps(arguments)}}],
+            {function.name: function},
+            calls_so_far=0,
+            max_tool_calls_per_turn=None,
+            entity=context.agent_name,
+            failing_tools={},
+        )
+    assert not batch.paused
+    (denied,) = batch.calls
+    assert isinstance(denied, RefusedCall)
+    assert denied.execution.is_error
+    payload = json.loads(denied.answer.get_content_string())
+    assert (payload["status"], payload["message"]) == ("error", message)
 
 
 @pytest.mark.asyncio
@@ -445,15 +490,6 @@ async def test_automation_router_relay_and_event_source_watch_turn_guards(tmp_pa
     )
     assert ok_human["status"] == "ok"
 
-    # #4423 is_event_source_watch_turn blocks watch_script while allowing read-only list
-    ctx_watch, _ = _make_ctx(tmp_path / "watch_turn", hook_source=event_source_hook_source("slack"))
-    assert await _call(tool, ctx_watch, action="watch_script", prompt="Alert", source=_SRC) == {
-        "tool": "triggers",
-        "status": "error",
-        "message": _WATCH_TURN_MUTATION_ERROR,
-    }
-    assert (await _call(tool, ctx_watch, action="list"))["status"] == "ok"
-
 
 @pytest.mark.asyncio
 async def test_metadata_only_update_list_redaction_history_and_test(tmp_path: Path) -> None:
@@ -522,7 +558,7 @@ async def test_metadata_only_update_list_redaction_history_and_test(tmp_path: Pa
     assert "tok-1" not in json.dumps(owner_list)
     assert "def check" not in json.dumps(owner_list)
 
-    admin_ctx = replace(ctx, requester_id=_OTHER)
+    admin_ctx, _ = _make_ctx(tmp_path, requester_id=_OTHER, joined_users=(_OTHER,))
     admin_list = await _call(tool, admin_ctx, action="list")
     admin_hist = await _call(tool, admin_ctx, action="history", trigger_id="sc_u")
     assert "health" not in admin_list["reactive_triggers"][0]
@@ -1155,6 +1191,15 @@ async def test_unsupported_worker_backend_rejected_at_create_and_reenable(tmp_pa
         ("monty", False, True, "def check():\n    seen = {}\n    del seen['a']\n", "'del' statement"),
         ("monty", False, True, "tool('feed', 'read')\n" + _SRC, "tool() is not allowed during module load"),
         ("monty", False, True, "state.set('x', True)\n" + _SRC, "state mutations are not allowed during module load"),
+        ("monty", False, True, "state['x'] = 1\n" + _SRC, "state mutations are not allowed during module load"),
+        ("monty", False, True, "state.update({'x': 1})\n" + _SRC, "state mutations are not allowed during module load"),
+        (
+            "monty",
+            False,
+            True,
+            "state.setdefault('x', 1)\n" + _SRC,
+            "state mutations are not allowed during module load",
+        ),
     ],
 )
 async def test_watch_script_runtime_selection(
@@ -1215,3 +1260,14 @@ async def test_monty_authoring_probe_reports_module_load_timeout() -> None:
     pytest.importorskip("pydantic_monty")
     with pytest.raises(MontyScriptCheckError, match="exceeded its time limit during module load"):
         await _probe_monty_script_check_source("while True: pass\n" + _SRC, timeout_seconds=1)
+
+
+@pytest.mark.asyncio
+async def test_shared_room_can_author_a_local_script_check(tmp_path: Path) -> None:
+    """A shared multi-user room can watch a check written for its own agent and room."""
+    context, _ = _make_ctx(tmp_path, joined_users=(_OWNER, _OTHER))
+    created = await _call(TriggersTools(), context, action="watch_script", prompt="Watch", source=_SRC)
+    assert created["status"] == "ok", created
+    trigger = created["trigger"]
+    assert trigger["source"]["room_id"] == trigger["target"]["room_id"] == context.room_id
+    assert trigger["source"]["agent"] == trigger["target"]["agent"] == context.agent_name

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from mindroom.constants import EXACT_MENTIONS_KEY, HOOK_SOURCE_KEY, SOURCE_KIND_KEY, WAKE_MENTIONED_KEY
 from mindroom.dispatch_source import HOOK_DISPATCH_SOURCE_KIND, HOOK_SOURCE_KIND
 from mindroom.hooks.types import HookMessageSender  # noqa: TC001
+from mindroom.matrix.source_provenance import SYSTEM_OUTPUT
+from mindroom.turn_restrictions import TurnRestrictions, extract_derived_turn_restrictions
 
 if TYPE_CHECKING:
     import nio
@@ -15,6 +18,7 @@ if TYPE_CHECKING:
     from mindroom.constants import RuntimePaths
     from mindroom.matrix.client_delivery import DeliveredMatrixEvent
     from mindroom.matrix.conversation_reads import ConversationReader
+    from mindroom.matrix.provenance import OutboundProvenance
 
 
 async def send_matrix_message(
@@ -22,6 +26,7 @@ async def send_matrix_message(
     room_id: str,
     content: dict[str, Any],
     *,
+    provenance: OutboundProvenance,
     message_type: str = "m.room.message",
     transaction_id: str | None = None,
 ) -> DeliveredMatrixEvent | None:
@@ -33,6 +38,7 @@ async def send_matrix_message(
         client,
         room_id,
         content,
+        provenance=provenance,
         message_type=message_type,
         transaction_id=transaction_id,
     )
@@ -52,6 +58,7 @@ async def send_hook_message(
     mentions: list[str] | None = None,
     wake_mentioned: bool = True,
     conversation_reader: ConversationReader,
+    provenance: OutboundProvenance | None = None,
 ) -> str | None:
     """Send one hook-originated Matrix message."""
     # why-lazy: mentions imports config during hooks facade startup.
@@ -78,7 +85,11 @@ async def send_hook_message(
     if not wake_mentioned:
         # Receivers keep the people this message mentions and drop the agents, so no agent is woken by it.
         content[WAKE_MENTIONED_KEY] = False
-    delivered = await send_matrix_message(client, room_id, content)
+    output = provenance or SYSTEM_OUTPUT
+    denials = extract_derived_turn_restrictions(content_extra)
+    if denials.is_restricted:
+        output = replace(output, restrictions=TurnRestrictions.combine((output.restrictions, denials)))
+    delivered = await send_matrix_message(client, room_id, content, provenance=output)
     if delivered is not None:
         return delivered.event_id
     return None

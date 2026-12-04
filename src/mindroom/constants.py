@@ -1144,6 +1144,9 @@ AGENT_AUTHORED_KEY = "io.mindroom.agent_authored"
 # The human or configured bot account an entity's reply was written for; entities it mentions act for that requester.
 ACTING_REQUESTER_KEY = "com.mindroom.acting_requester"
 SOURCE_KIND_KEY = "com.mindroom.source_kind"
+# Outbound notice metadata, not an inbound turn source.
+TRIGGER_HEALTH_SOURCE_KIND = "trigger_health"
+TRIGGER_HEALTH_KEY = "io.mindroom.trigger_health"
 # Preserves a trusted automation source kind across router relays whose SOURCE_KIND_KEY is "trusted_internal_relay".
 AUTOMATION_ORIGIN_KEY = "com.mindroom.automation_origin"
 PER_FIRE_THREAD_ROOT_KEY = "com.mindroom.per_fire_thread_root"
@@ -1180,6 +1183,7 @@ ROUTE_VOICE_TRANSCRIPTS_LIMIT = 16 * 1024
 SCHEDULED_TASK_EVENT_TYPE = "com.mindroom.scheduled.task"
 SILENT_SCHEDULE_NO_REPLY_TOKEN = "NO_REPLY"  # noqa: S105 - Public no-report marker, not a credential.
 HOOK_SOURCE_KEY = "com.mindroom.hook_source"
+TURN_RESTRICTIONS_KEY = "com.mindroom.turn_restrictions"
 HOOK_MESSAGE_RECEIVED_DEPTH_KEY = "com.mindroom.message_received_depth"
 SKIP_MENTIONS_KEY = "com.mindroom.skip_mentions"
 # On a thread-move copy, which is skip-marked: the user IDs its original counted as mentioning earlier in its thread,

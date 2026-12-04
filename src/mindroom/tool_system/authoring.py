@@ -10,18 +10,20 @@ The module keeps its import surface lean so plugin code importing ``mindroom.plu
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Sequence  # noqa: TC003 - Toolkit.__init__ is introspected at runtime.
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, overload
 
 from mindroom.tool_system.context_scope import CurrentCall, current_call
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from mindroom.tool_system.construction import ToolConstruction
+    from mindroom.tool_system.runtime_context import ToolRuntimeContext
     from mindroom.tool_system.tool_function import ToolFunction
     from mindroom.tool_system.toolkits import ToolkitFinishing
+    from mindroom.turn_restrictions import TurnRestrictions
+
+type CapabilityRequirement = str | tuple[str, ...] | Callable[[Mapping[str, Any]], str | tuple[str, ...] | None] | None
 
 _TOOL_MARK = "__mindroom_tool__"
 
@@ -39,6 +41,9 @@ class ToolMark:
     offer_background_after: bool | None = None
     offer_output_path: bool | None = None
     read_only: bool = False
+    required_capability: CapabilityRequirement = None
+    capability_verifier: Callable[[ToolRuntimeContext, Mapping[str, Any], TurnRestrictions], str | None] | None = None
+    capability_error_formatter: Callable[[str], str] | None = None
 
 
 def _marking[F](mark: ToolMark) -> Callable[[F], F]:
@@ -62,6 +67,9 @@ def tool[F](
     offer_background_after: bool | None = None,
     offer_output_path: bool | None = None,
     read_only: bool = False,
+    required_capability: CapabilityRequirement = None,
+    capability_verifier: Callable[[ToolRuntimeContext, Mapping[str, Any], TurnRestrictions], str | None] | None = None,
+    capability_error_formatter: Callable[[str], str] | None = None,
 ) -> Callable[[F], F]: ...
 
 
@@ -75,6 +83,9 @@ def tool[F](
     offer_background_after: bool | None = None,
     offer_output_path: bool | None = None,
     read_only: bool = False,
+    required_capability: CapabilityRequirement = None,
+    capability_verifier: Callable[[ToolRuntimeContext, Mapping[str, Any], TurnRestrictions], str | None] | None = None,
+    capability_error_formatter: Callable[[str], str] | None = None,
 ) -> F | Callable[[F], F]:
     """Mark a method as one of its toolkit's functions and return it unchanged, so it stays directly callable.
 
@@ -82,6 +93,10 @@ def tool[F](
     ``returns`` is a short hint about the return value for discovery, not shown in model tool definitions.
     ``offer_background_after`` and ``offer_output_path`` override the toolkit's defaults for advertising those reserved
     parameters in the schema. ``read_only=True`` promises the function can be replayed after it started.
+    ``required_capability`` names one capability, all capabilities in a tuple, or no requirement (``None``).
+    It may also be a callable that determines the requirement from the arguments. A verifier may allow a scoped
+    exception to the primary capability (the first entry of a tuple), but never to additional capabilities or a
+    deny-all policy. An error formatter can preserve the tool's response format on refusal.
     A static or class method may be marked before or after it becomes one.
     """
     mark: Callable[[F], F] = _marking(
@@ -92,6 +107,9 @@ def tool[F](
             offer_background_after=offer_background_after,
             offer_output_path=offer_output_path,
             read_only=read_only,
+            required_capability=required_capability,
+            capability_verifier=capability_verifier,
+            capability_error_formatter=capability_error_formatter,
         ),
     )
     return mark if function is None else mark(function)
@@ -238,6 +256,7 @@ def tool_attributes(cls: type[Toolkit]) -> tuple[str, ...]:
 
 
 __all__ = [
+    "CapabilityRequirement",
     "CurrentCall",
     "ToolMark",
     "Toolkit",

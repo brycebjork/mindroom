@@ -50,6 +50,7 @@ from mindroom.tool_system.worker_routing import (
     parse_tool_execution_identity_payload,
     serialize_tool_execution_identity,
 )
+from mindroom.turn_restrictions import AUTOMATION_WRITE_CAPABILITY, TurnRestrictions
 from mindroom.workflow_runs import engine as engine_module
 from mindroom.workflow_runs import nodes as nodes_module
 from mindroom.workflow_runs.engine import SupersededAttemptError
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
     from mindroom.script_runs.models import ScriptCallRecord, ScriptRunRecord
     from mindroom.tool_jobs.runtime import BackgroundJob
     from mindroom.tool_system.runtime_context import ToolRuntimeContext
+    from mindroom.tool_system.worker_routing import ToolExecutionIdentity
     from mindroom.workflow_runs.limits import WorkflowLimits
     from mindroom.workflow_runs.models import WorkflowRun
 
@@ -285,6 +287,8 @@ async def test_inherited_attempt_is_refused_before_anything_recovers(stack: Work
 @pytest.mark.asyncio
 async def test_restart_keeps_the_job_running_and_delivers_one_report(stack: WorkflowStack) -> None:
     """An orderly restart: the run gets its next attempt, reuses what finished, and its one job delivers the report."""
+    restrictions = TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}))
+    stack.context = replace(stack.context, turn_restrictions=restrictions)
     handle = await _started(stack)
     assert await stack.result("@0", "tool", _A) == "appended"
     first = stack.attempt.run_id
@@ -297,6 +301,8 @@ async def test_restart_keeps_the_job_running_and_delivers_one_report(stack: Work
     assert stack.script_store.get_run(first).cancellation_reason == RUNTIME_SHUTDOWN
     run = stack.store.get_run(stack.run_id)
     assert (run.state, run.attempt, run.idle_resumes) == (WorkflowRunState.RUNNING, 2, 1)
+    assert not stack.context.turn_restrictions.is_restricted
+    assert run.turn_restrictions == stack.attempt.turn_restrictions == restrictions
     assert (await stack.submit("@0", "tool", _A)).cached
     assert await stack.result("@1", "tool", _B) == "appended"
     assert stack.store.get_run(stack.run_id).idle_resumes == 0
@@ -1282,7 +1288,7 @@ def _script_runtime(
         client=SimpleNamespace(rooms=dict.fromkeys((stack.context.room_id,) if rooms is None else rooms)),
         config=config,
         orchestrator=SimpleNamespace(agent_reply_memberships=object()),
-        tool_runtime_support=SimpleNamespace(build_context=lambda _target, **_owner: stack.context),
+        tool_runtime_support=SimpleNamespace(context_for_identity=lambda _identity, **_owner: stack.context),
     )
     paths = stack.context.runtime_paths
     resolver = _LiveScriptRuntimeResolver(
@@ -1387,7 +1393,7 @@ async def test_run_that_a_teams_member_started_is_answered_for_by_the_team(stack
             client=SimpleNamespace(rooms=dict.fromkeys(rooms)),
             config=config,
             orchestrator=SimpleNamespace(agent_reply_memberships=AgentReplyMembershipIndex()),
-            tool_runtime_support=SimpleNamespace(build_context=lambda _target, **_owner: context),
+            tool_runtime_support=SimpleNamespace(context_for_identity=lambda _identity, **_owner: context),
         )
 
     bots = {context.agent_name: bot(), "crew": bot(context.room_id)}
@@ -1428,15 +1434,16 @@ async def test_run_that_a_named_child_started_is_served_by_the_bot_its_turn_ran_
         built: list[str] = []
 
         def bot(name: str) -> SimpleNamespace:
-            def build(target: object, *, user_id: str, agent_name: str, correlation_id: str) -> ToolRuntimeContext:
+            def build(identity: ToolExecutionIdentity, *, correlation_id: str) -> ToolRuntimeContext:
                 built.append(name)
-                moved = {"target": target, "requester_id": user_id, "agent_name": agent_name}
-                return replace(caller, transport_agent_name=name, correlation_id=correlation_id, **moved)
+                assert identity.agent_name == caller.agent_name
+                assert identity.requester_id == caller.requester_id
+                return replace(caller, transport_agent_name=name, correlation_id=correlation_id)
 
             return SimpleNamespace(
                 running=True,
                 config=caller.config,
-                tool_runtime_support=SimpleNamespace(build_context=build),
+                tool_runtime_support=SimpleNamespace(context_for_identity=build),
             )
 
         bots = {name: bot(name) for name in ("watcher", "helper")}
@@ -1483,7 +1490,7 @@ async def test_run_of_a_named_child_answers_to_the_childs_access_and_to_the_room
             client=SimpleNamespace(rooms=rooms),
             config=config,
             orchestrator=SimpleNamespace(agent_reply_memberships=AgentReplyMembershipIndex()),
-            tool_runtime_support=SimpleNamespace(build_context=lambda _target, **_owner: stack.context),
+            tool_runtime_support=SimpleNamespace(context_for_identity=lambda _identity, **_owner: stack.context),
         )
         resolver = _LiveScriptRuntimeResolver(context.runtime_paths, lambda _name: bot, lambda _run: None)  # type: ignore[arg-type]
         script_runtime = SimpleNamespace(resolver=resolver, config_provider=lambda: config)

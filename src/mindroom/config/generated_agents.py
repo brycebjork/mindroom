@@ -13,6 +13,8 @@ from mindroom.constants import RESERVED_ENTITY_NAMES
 from mindroom.logging_config import get_logger
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from mindroom.config.main import Config
     from mindroom.config.personal_agents import CreatedAgentEntry, GeneratedAgentEdits, PersonalAgentRoster
 
@@ -28,6 +30,18 @@ class GeneratedAgentInfo:
     allowed_tools: tuple[str, ...]
 
 
+def resolve_generated_tool_choices(
+    config: Config,
+    choices: list[str],
+    allowed: Collection[str],
+) -> tuple[list[str], list[str]]:
+    """Return effective tool names and dropped choices, reading saved names as written."""
+    chosen = dict.fromkeys(choices)
+    dropped = [name for name in chosen if name not in allowed]
+    kept = [name for name in chosen if name in allowed]
+    return [name for name in config.expand_tool_names(kept) if name in allowed], dropped
+
+
 def _generated_agent_data(
     base: Config,
     base_agent: str,
@@ -36,7 +50,8 @@ def _generated_agent_data(
     created: CreatedAgentEntry | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Build the raw agent entry of a generated agent and the chosen tool names the base does not offer."""
-    data = base.agents[base_agent].model_dump(mode="json", exclude_unset=True)
+    creator_config = base.agents[base_agent]
+    data = creator_config.model_dump(mode="json", exclude_unset=True)
     dropped: list[str] = []
     if edits is not None:
         for field in ("display_name", "role", "instructions"):
@@ -44,9 +59,7 @@ def _generated_agent_data(
                 data[field] = value
         if edits.tools is not None:
             offered = {entry.name: entry for entry in authored_tool_entries(base, base_agent)}
-            chosen = list(dict.fromkeys(edits.tools))
-            dropped = [name for name in chosen if name not in offered]
-            kept = [name for name in chosen if name in offered]
+            names, dropped = resolve_generated_tool_choices(base, edits.tools, offered)
             # Each entry is copied whole and defaults stay off, so no tool comes back with other settings.
             # Tools that a chosen preset or tool brings along take the base's entry too, or they would run unrestricted.
             # A flag is written only when set, because presets and control-plane tools may not carry one at all.
@@ -60,12 +73,13 @@ def _generated_agent_data(
                         if (flag_value := getattr(offered[name], flag))
                     },
                 }
-                for name in base.expand_tool_names(kept)
-                if name in offered
+                for name in names
             ]
             data["include_default_tools"] = False
     if created is not None:
         owners = created.owners
+        # Grant only self-delegation, never the creator's other targets.
+        can_self_delegate = base_agent in creator_config.delegate_to
         # credential_managers stays the creator's, because an unscoped agent shares its creator's credentials.
         # matrix_username names the creator's account; a created agent registers its own default one.
         data |= {
@@ -75,8 +89,8 @@ def _generated_agent_data(
             "rooms": [],
             "automations": None,
             "contacts": None,
-            "delegate_to": [],
-            "dedicated_subagent_workers": False,
+            "delegate_to": [created.agent_name] if can_self_delegate else [],
+            "dedicated_subagent_workers": bool(can_self_delegate and creator_config.dedicated_subagent_workers),
             "named_workers": 0,
             "allow_self_config": False,
             "created_agents_per_owner": 0,

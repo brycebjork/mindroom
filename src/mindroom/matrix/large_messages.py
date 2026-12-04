@@ -18,7 +18,6 @@ import nio
 from aiohttp import ClientConnectionError
 
 from mindroom.constants import (
-    ACTING_REQUESTER_KEY,
     AI_RUN_METADATA_KEY,
     ATTACHMENT_IDS_KEY,
     CALL_TRANSCRIPT_CONTENT_KEY,
@@ -59,6 +58,7 @@ from mindroom.matrix.media import (
     upload_media_bytes,
 )
 from mindroom.matrix.message_builder import markdown_to_html
+from mindroom.matrix.provenance import PROVENANCE_CONTENT_KEYS
 from mindroom.matrix.utf16 import utf16_length
 from mindroom.matrix_identifiers import has_agent_username
 from mindroom.tool_system.events import has_placeholder_body, html_block_spans, tool_markers_out_of_text
@@ -76,8 +76,8 @@ _PROGRESS_SIDECAR_REASONING_CHARACTERS = 16_000
 _LARGE_MESSAGE_PREVIEW_OVERHEAD_BYTES = 5000  # Reserve room for Matrix relation and preview metadata.
 _PASSTHROUGH_CONTENT_KEYS = frozenset(
     {
+        *PROVENANCE_CONTENT_KEYS,
         "m.mentions",
-        ACTING_REQUESTER_KEY,
         HOOK_SOURCE_KEY,
         SKIP_MENTIONS_KEY,
         SOURCE_KIND_KEY,
@@ -148,7 +148,9 @@ def _is_passthrough_preview_key(key: object) -> bool:
 
 def _is_passthrough_edit_wrapper_key(key: object) -> bool:
     """Return whether one source key should be mirrored onto the edit wrapper."""
-    return isinstance(key, str) and _is_mindroom_passthrough_key(key, _EDIT_WRAPPER_EXCLUDED_KEYS)
+    return isinstance(key, str) and (
+        key in PROVENANCE_CONTENT_KEYS or _is_mindroom_passthrough_key(key, _EDIT_WRAPPER_EXCLUDED_KEYS)
+    )
 
 
 def _copy_preview_metadata(source_content: dict[str, Any], target_content: dict[str, Any]) -> None:

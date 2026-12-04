@@ -15,7 +15,6 @@ from mindroom.authorization import ReplyMembershipPendingError, is_sender_allowe
 from mindroom.background_tasks import run_coroutine_until_complete
 from mindroom.logging_config import get_logger
 from mindroom.matrix.room_reconciliation import read_room_state
-from mindroom.message_target import MessageTarget
 from mindroom.reactive_triggers.models import ReactiveTriggerRecord, ScriptCheckCheckpoint, ScriptCheckSourceSpec
 from mindroom.reactive_triggers.monty_check import (
     MontyScriptCheckError,
@@ -29,7 +28,12 @@ from mindroom.reactive_triggers.script_check import (
     sanitize_script_check_output_excerpt,
 )
 from mindroom.reactive_triggers.script_check_poller import ScriptCheckTickOutcome, ScriptCheckTickRunner
-from mindroom.script_runs.manager import ScriptRunManager, ScriptRunManagerError, ScriptRuntimeNotReadyError
+from mindroom.script_runs.manager import (
+    ScriptRunManager,
+    ScriptRunManagerError,
+    ScriptRuntimeNotReadyError,
+    workflow_placement,
+)
 from mindroom.script_runs.models import TERMINAL_SCRIPT_RUN_STATES, ScriptRunRecord, ScriptRunState
 from mindroom.script_runs.reasons import (
     MAX_RUNTIME_EXCEEDED,
@@ -38,11 +42,14 @@ from mindroom.script_runs.reasons import (
     RUNTIME_SHUTDOWN,
 )
 from mindroom.script_runs.store import ScriptRunNotFoundError, ScriptRunStoreError, mint_script_capability
+from mindroom.tool_system.runtime_context import with_derived_turn_restrictions
 from mindroom.tool_system.worker_routing import (
     ToolExecutionIdentity,
     parse_tool_execution_identity_payload,
     serialize_tool_execution_identity,
 )
+from mindroom.turn_restrictions import UNATTENDED_TURN_RESTRICTIONS
+from mindroom.workers.backend import WorkerStartTimeoutError, worker_startup_timeout_seconds
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -63,6 +70,11 @@ _EXIT_GRACE_SECONDS = 2.0
 _EXIT_GRACE_POLL_SECONDS = 0.05
 _CLEANUP_TASK_TIMEOUT_SECONDS = 30.0
 _STOP_DRAIN_TIMEOUT_SECONDS = 5.0
+
+
+def script_check_launch_timeout_seconds(backend: object) -> float:
+    """Return the launch watchdog budget, including startup when placed on a worker backend."""
+    return _LAUNCH_TIMEOUT_SECONDS + (worker_startup_timeout_seconds(backend) or 0.0)
 
 
 def _is_clean_exit(final: ScriptRunRecord | None) -> bool:
@@ -279,26 +291,15 @@ class _ScriptCheckRunner:
         agent_bot: AgentBot,
         run_id: str,
     ) -> ToolRuntimeContext | ScriptCheckTickOutcome:
-        assert identity.room_id is not None
-        assert identity.session_id is not None
-        target = MessageTarget(
-            room_id=identity.room_id,
-            source_thread_id=identity.thread_id,
-            resolved_thread_id=identity.resolved_thread_id,
-            reply_to_event_id=None,
-            session_id=identity.session_id,
-        )
-        context = agent_bot.tool_runtime_support.build_context(
-            target,
-            user_id=identity.requester_id,
-            agent_name=identity.agent_name,
+        context = agent_bot.tool_runtime_support.context_for_identity(
+            identity,
             correlation_id=f"script-check:{rule.trigger_id}:{run_id}",
         )
         if context is None:
             return ScriptCheckTickOutcome(status="deferred", error_code="runtime_unavailable")
         if context.execution_identity.resolved_thread_id != identity.resolved_thread_id:
             return ScriptCheckTickOutcome(status="unauthorized", error_code="identity_mismatch")
-        return context
+        return with_derived_turn_restrictions(context, UNATTENDED_TURN_RESTRICTIONS)
 
     async def _check_room_access(
         self,
@@ -414,6 +415,11 @@ class _ScriptCheckRunner:
         *,
         timeout_seconds: int,
     ) -> ScriptCheckTickOutcome | None:
+        backend = manager.worker_backend
+        if backend is not None and workflow_placement(context.config, context.runtime_paths) != "worker":
+            backend = None
+        launch_timeout = script_check_launch_timeout_seconds(backend)
+        # The process manager persists the rebuilt context's derived restrictions.
         launch_task: asyncio.Task[ScriptRunRecord] = asyncio.create_task(
             manager.run(
                 context,
@@ -425,7 +431,7 @@ class _ScriptCheckRunner:
             name=f"script_check_launch_{run_id}",
         )
         try:
-            done, _ = await asyncio.wait({launch_task}, timeout=_LAUNCH_TIMEOUT_SECONDS)
+            done, _ = await asyncio.wait({launch_task}, timeout=launch_timeout)
         except asyncio.CancelledError:
             await self._revoke_and_cleanup(manager, run_id, reason=RUNTIME_SHUTDOWN, launch_task=launch_task)
             raise
@@ -438,7 +444,8 @@ class _ScriptCheckRunner:
             return ScriptCheckTickOutcome(status="deferred", run_id=run_id, error_code="runtime_unavailable")
         except ScriptRunManagerError as exc:
             await self._revoke_and_cleanup(manager, run_id, reason=OWNER_CANCELLATION)
-            return _failed_tick("launch_failed", str(exc), run_id=run_id)
+            code = "launch_timeout" if isinstance(exc.__cause__, WorkerStartTimeoutError) else "launch_failed"
+            return _failed_tick(code, str(exc), run_id=run_id)
         return None
 
     async def _wait_for_tick(
@@ -506,6 +513,7 @@ class _ScriptCheckRunner:
                         script_check_rule_uid=rule.rule_uid,
                         max_runtime_seconds=timeout_seconds,
                         runtime="monty",
+                        turn_restrictions=context.turn_restrictions,
                     ),
                     slot,
                 )

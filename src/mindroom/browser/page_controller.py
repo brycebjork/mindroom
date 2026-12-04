@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -13,6 +14,7 @@ from mindroom.browser.browser_settle import (
     normalize_settle_ms,
     wait_for_browser_settle,
 )
+from mindroom.browser.input_authority import dispatch_browser_input
 from mindroom.browser.page_act import BrowserActionNotSentError, evaluate_script, execute_act
 from mindroom.browser.page_act_schema import (
     ACT_REQUEST_KINDS,
@@ -33,6 +35,7 @@ from mindroom.browser.page_snapshot import (
     VIEWPORT_HEIGHT,
     VIEWPORT_WIDTH,
     ActiveDialog,
+    BrowserDialogOpenError,
     BrowserTabState,
     PendingDialog,
     ResolvedRef,
@@ -53,6 +56,7 @@ from mindroom.browser.page_snapshot import (
     friendly_playwright_browser_error_message,
     give_chromium_a_short_tmpdir,
     is_playwright_error,
+    is_session_detach_error,
     record_active_dialog,
     record_console,
     record_page_error,
@@ -75,16 +79,19 @@ if TYPE_CHECKING:
 TAB_TITLE_TIMEOUT_SECONDS = 2.0
 
 
-async def _answer_pending_dialog(dialog: Dialog, behavior: PendingDialog) -> None:
+async def _answer_pending_dialog(tab: BrowserTabState, dialog: Dialog, behavior: PendingDialog) -> None:
+    if behavior.may_answer is not None and not behavior.may_answer():
+        record_active_dialog(tab, dialog)
+        return
     if behavior.accept:
         await (dialog.accept(behavior.prompt_text) if behavior.prompt_text is not None else dialog.accept())
         return
     await dialog.dismiss()
 
 
-async def _answer_pending_dialog_safe(dialog: Dialog, behavior: PendingDialog) -> None:
+async def _answer_pending_dialog_safe(tab: BrowserTabState, dialog: Dialog, behavior: PendingDialog) -> None:
     with suppress(Exception):
-        await _answer_pending_dialog(dialog, behavior)
+        await _answer_pending_dialog(tab, dialog, behavior)
 
 
 async def _dismiss_then_close_cdp(tab: BrowserTabState, active: ActiveDialog) -> None:
@@ -92,16 +99,27 @@ async def _dismiss_then_close_cdp(tab: BrowserTabState, active: ActiveDialog) ->
     await tab.cdp_session.close(fast=True)
 
 
+def _take_pending_dialog(tab: BrowserTabState) -> PendingDialog | None:
+    behavior, tab.pending_dialog = tab.pending_dialog, None
+    if behavior is not None and (behavior.deadline is None or time.monotonic() < behavior.deadline):
+        return behavior
+    return None
+
+
 def _on_page_dialog(tab: BrowserTabState, dialog: Dialog) -> None:
-    if (behavior := tab.pending_dialog) is None:
+    if (behavior := _take_pending_dialog(tab)) is None:
         record_active_dialog(tab, dialog)
         return
-    tab.pending_dialog = None
-    spawn_dialog_task(_answer_pending_dialog_safe(dialog, behavior))
+    spawn_dialog_task(_answer_pending_dialog_safe(tab, dialog, behavior))
 
 
 def _on_page_dialog_closed(tab: BrowserTabState, dialog: Dialog) -> None:
     clear_active_dialog(tab, expected_dialog=dialog)
+
+
+def _observe_dialogs(tab: BrowserTabState) -> None:
+    tab.page.on("dialog", lambda dialog: _on_page_dialog(tab, dialog))
+    tab.page.on("dialogclosed", lambda dialog: _on_page_dialog_closed(tab, dialog))
 
 
 class TabRegistryState(Protocol):
@@ -120,6 +138,20 @@ class BrowserTabRegistry:
     fallback_active_on_close: bool = True
     fallback_to_any_tab: bool = True
     retired_target_ids: set[str] = field(default_factory=set)
+    retire_on_page_close: bool = True
+    _unbound_pages: dict[Page, BrowserTabState] = field(default_factory=dict, init=False)
+
+    def observe_page(self, page: Page) -> None:
+        """Listen for dialogs without assigning an address or taking ownership of the page."""
+        if page.is_closed() or page in self._unbound_pages or any(tab.page is page for tab in self.tabs.values()):
+            return
+        tab = self._unbound_pages[page] = BrowserTabState(target_id="", page=page, owns_tab=False)
+        _observe_dialogs(tab)
+
+        def on_close(_: Page) -> None:
+            self._unbound_pages.pop(page, None)
+
+        page.once("close", on_close)
 
     def register(
         self,
@@ -130,19 +162,23 @@ class BrowserTabRegistry:
         target_id: str | None = None,
     ) -> str:
         """Register one page with an immutable target ID, returning the existing ID if already tracked."""
-        return register_tab(
+        registered_id = register_tab(
             self,
             page,
             on_download=on_download,
             fallback_active_on_close=self.fallback_active_on_close,
             attach_dialog_handler=attach_dialog_handler,
             retired_target_ids=self.retired_target_ids,
+            retire_on_close=self.retire_on_page_close,
             target_id=target_id,
+            observed=self._unbound_pages.get(page),
         )
+        self._unbound_pages.pop(page, None)
+        return registered_id
 
-    def remove(self, target_id: str) -> None:
-        """Remove one tab, retire its target ID, and clean up any staged upload directories."""
-        if target_id in self.tabs:
+    def remove(self, target_id: str, *, retire: bool = True) -> None:
+        """Remove one tab and optionally retire its ID, even if a close event already removed the page."""
+        if retire:
             self.retired_target_ids.add(target_id)
         remove_tab(self, target_id, fallback_active=self.fallback_active_on_close)
 
@@ -168,10 +204,11 @@ class BrowserTabRegistry:
             fallback_active_on_close=self.fallback_active_on_close,
         )
 
-    def clear(self) -> None:
+    def clear(self, *, retire: bool = True) -> None:
         """Remove all tabs and release all staged upload directories."""
         for target_id in tuple(self.tabs):
-            self.remove(target_id)
+            self.remove(target_id, retire=retire)
+        self._unbound_pages.clear()
         self.active_target_id = None
 
 
@@ -190,7 +227,7 @@ async def tab_title(page: Page, *, timeout_seconds: float = TAB_TITLE_TIMEOUT_SE
 async def goto_page(page: Page, target_url: str, *, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> None:
     """Load one URL, saying when the relay or egress proxy may have refused its destination."""
     try:
-        await page.goto(target_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        await dispatch_browser_input(page.goto, target_url, wait_until="domcontentloaded", timeout=timeout_ms)
     except Exception as exc:
         if not is_playwright_error(exc):
             raise
@@ -245,7 +282,7 @@ def _next_target_id(existing: Mapping[str, object], retired: set[str] | None) ->
     return target_id
 
 
-def register_tab(
+def register_tab(  # noqa: C901 - one registry transition for passive and already-bound Pages
     state: TabRegistryState,
     page: Page,
     *,
@@ -253,7 +290,9 @@ def register_tab(
     fallback_active_on_close: bool = True,
     attach_dialog_handler: bool = True,
     retired_target_ids: set[str] | None = None,
+    retire_on_close: bool = True,
     target_id: str | None = None,
+    observed: BrowserTabState | None = None,
 ) -> str:
     """Register one page with an immutable collision-safe target ID, returning the existing ID if already tracked."""
     for tab in state.tabs.values():
@@ -269,15 +308,22 @@ def register_tab(
             raise ValueError(msg)
         resolved_target_id = target_id
     target_id = resolved_target_id
-    tab = BrowserTabState(target_id=target_id, page=page, owns_tab=attach_dialog_handler)
+    if observed is None:
+        tab = BrowserTabState(target_id=target_id, page=page, owns_tab=attach_dialog_handler)
+        _observe_dialogs(tab)
+    else:
+        tab = observed
+        tab.target_id = target_id
+        tab.owns_tab = attach_dialog_handler
     state.tabs[target_id] = tab
     page.on("console", lambda message: record_console(tab, message))
     page.on("pageerror", lambda error: record_page_error(tab, error))
-    page.on("dialog", lambda dialog: _on_page_dialog(tab, dialog))
-    page.on("dialogclosed", lambda dialog: _on_page_dialog_closed(tab, dialog))
 
     def on_close(_: object) -> None:
-        if retired_target_ids is not None:
+        # A delayed event from a previous transport must not remove a replacement Page.
+        if state.tabs.get(target_id) is not tab:
+            return
+        if retire_on_close and retired_target_ids is not None:
             retired_target_ids.add(target_id)
         remove_tab(state, target_id, fallback_active=fallback_active_on_close)
 
@@ -345,10 +391,10 @@ async def list_tabs(
 ) -> list[dict[str, Any]]:
     """Return metadata for live tabs while pruning closed ones."""
     payload_tabs: list[dict[str, Any]] = []
-    stale: list[str] = []
+    stale: dict[str, BrowserTabState] = {}
     for target_id, tab in list(state.tabs.items()):
         if tab.page.is_closed():
-            stale.append(target_id)
+            stale[target_id] = tab
             continue
         entry: dict[str, Any] = {
             "active": target_id == state.active_target_id,
@@ -364,18 +410,18 @@ async def list_tabs(
             if title is None:
                 entry["unresponsive"] = True
         payload_tabs.append(entry)
-    for target_id in stale:
-        remove_tab(state, target_id, fallback_active=fallback_active_on_close)
+    for target_id, tab in stale.items():
+        if state.tabs.get(target_id) is tab:
+            remove_tab(state, target_id, fallback_active=fallback_active_on_close)
     return payload_tabs
 
 
 async def handle_dialog(tab: BrowserTabState, dialog: Dialog) -> None:
     """Answer one browser dialog if pre-armed; otherwise record it passively as ``tab.active_dialog``."""
-    if (behavior := tab.pending_dialog) is None:
+    if (behavior := _take_pending_dialog(tab)) is None:
         record_active_dialog(tab, dialog)
         return
-    tab.pending_dialog = None
-    await _answer_pending_dialog(dialog, behavior)
+    await _answer_pending_dialog(tab, dialog, behavior)
 
 
 async def resolve_dialog_and_settle(
@@ -391,9 +437,17 @@ async def resolve_dialog_and_settle(
     return resolved
 
 
-def arm_dialog(tab: BrowserTabState, *, accept: bool, prompt_text: str | None) -> None:
-    """Arm how the next browser dialog on one tab should be handled."""
-    tab.pending_dialog = PendingDialog(accept=accept, prompt_text=prompt_text)
+def arm_dialog(
+    tab: BrowserTabState,
+    *,
+    accept: bool,
+    prompt_text: str | None,
+    timeout_ms: int | None = None,
+    may_answer: Callable[[], bool] | None = None,
+) -> None:
+    """Arm how the next browser dialog on one tab should be handled, optionally until a deadline."""
+    deadline = None if timeout_ms is None else time.monotonic() + timeout_ms / 1000
+    tab.pending_dialog = PendingDialog(accept=accept, prompt_text=prompt_text, deadline=deadline, may_answer=may_answer)
 
 
 __all__ = [
@@ -410,6 +464,7 @@ __all__ = [
     "VIEWPORT_WIDTH",
     "ActiveDialog",
     "BrowserActionNotSentError",
+    "BrowserDialogOpenError",
     "BrowserRefError",
     "BrowserTabRegistry",
     "BrowserTabState",
@@ -440,6 +495,7 @@ __all__ = [
     "goto_page",
     "handle_dialog",
     "is_playwright_error",
+    "is_session_detach_error",
     "list_tabs",
     "load_tab_interruptible",
     "navigate_tab",

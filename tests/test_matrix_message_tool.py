@@ -29,6 +29,7 @@ from mindroom.constants import (
     STREAM_VISIBLE_BODY_KEY,
     SUPPRESS_PUSH_KEY,
     THREAD_SUMMARY_CONTENT_KEY,
+    TURN_RESTRICTIONS_KEY,
 )
 from mindroom.custom_tools.attachments import AttachmentTools
 from mindroom.custom_tools.matrix_agent_discovery import _MatrixRoomAgent
@@ -42,6 +43,7 @@ from mindroom.matrix.client_delivery import build_edit_event_content
 from mindroom.matrix.client_visible_messages import trusted_visible_sender_ids
 from mindroom.matrix.conversation_hydration import HYDRATED_PROMPT_WINDOW_MESSAGES
 from mindroom.matrix.journal_ingress import ingestion_timeline_views
+from mindroom.matrix.provenance import TurnOutput, stamped
 from mindroom.matrix.state import MatrixState
 from mindroom.matrix.thread_history_result import ThreadHistoryResult, thread_history_result
 from mindroom.message_target import MessageTarget
@@ -54,6 +56,12 @@ from mindroom.tool_system.metadata import get_tool_by_name
 from mindroom.tool_system.registry import builtin_tool_registry
 from mindroom.tool_system.runtime_context import ToolRuntimeContext, tool_runtime_context
 from mindroom.tool_system.toolkits import adapt_toolkit
+from mindroom.turn_restrictions import (
+    AUTOMATION_WRITE_CAPABILITY,
+    SLACK_WRITE_CAPABILITY,
+    GitHubPRScope,
+    TurnRestrictions,
+)
 from tests.agent_tool_helpers import toolkit_offers
 from tests.authorization_helpers import (
     make_test_tool_runtime_context,
@@ -197,9 +205,10 @@ async def test_matrix_message_requires_runtime_context() -> None:
 
 @pytest.mark.asyncio
 async def test_matrix_message_send_defaults_to_current_conversation() -> None:
-    """Send should inherit the current conversation."""
+    """A recipientless send inherits its target and stays restricted for room watchers."""
     tool = MatrixMessageTools()
     ctx = _make_context(thread_id="$ctx-thread:localhost")
+    ctx = replace(ctx, turn_restrictions=TurnRestrictions(frozenset({SLACK_WRITE_CAPABILITY})))
 
     with (
         patch(
@@ -213,19 +222,22 @@ async def test_matrix_message_send_defaults_to_current_conversation() -> None:
     assert payload["status"] == "ok"
     assert payload["action"] == "send"
     assert payload["thread_id"] == "$ctx-thread:localhost"
-    sent_content = mock_send.await_args.args[2]
+    sent_content = stamped(mock_send.await_args.args[2], mock_send.await_args.kwargs["provenance"])
     assert sent_content["body"] == "hello"
     assert sent_content["m.relates_to"]["event_id"] == "$ctx-thread:localhost"
     assert sent_content[SKIP_MENTIONS_KEY] is True
     assert ORIGINAL_SENDER_KEY not in sent_content
     assert SOURCE_KIND_KEY not in sent_content
+    assert sent_content[TURN_RESTRICTIONS_KEY] == {"denied": [SLACK_WRITE_CAPABILITY]}
 
 
 @pytest.mark.asyncio
 async def test_matrix_message_active_mentions_mark_trusted_human_relay() -> None:
-    """Intentional mention dispatch should preserve a trusted human requester."""
+    """Intentional mention dispatch preserves its requester and denials, but not a PR exception."""
     tool = MatrixMessageTools()
     ctx = _make_context(thread_id=None)
+    scope = GitHubPRScope("github", ctx.requester_id, ctx.agent_name, ctx.room_id, "$root", "1" * 64)
+    ctx = replace(ctx, turn_restrictions=TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}), scope))
 
     with (
         patch(
@@ -243,11 +255,12 @@ async def test_matrix_message_active_mentions_mark_trusted_human_relay() -> None
         )
 
     assert payload["status"] == "ok"
-    sent_content = mock_send.await_args.args[2]
+    sent_content = stamped(mock_send.await_args.args[2], mock_send.await_args.kwargs["provenance"])
     assert sent_content["m.mentions"] == {"user_ids": [ctx.client.user_id]}
     assert SKIP_MENTIONS_KEY not in sent_content
     assert sent_content[ORIGINAL_SENDER_KEY] == ctx.requester_id
     assert sent_content[SOURCE_KIND_KEY] == TRUSTED_INTERNAL_RELAY_SOURCE_KIND
+    assert sent_content[TURN_RESTRICTIONS_KEY] == {"denied": [AUTOMATION_WRITE_CAPABILITY]}
 
 
 @pytest.mark.asyncio
@@ -327,7 +340,7 @@ async def test_matrix_message_active_mentions_do_not_promote_non_human_requester
         )
 
     assert payload["status"] == "ok"
-    sent_content = mock_send.await_args.args[2]
+    sent_content = stamped(mock_send.await_args.args[2], mock_send.await_args.kwargs["provenance"])
     assert sent_content["m.mentions"] == {"user_ids": ["@mindroom_code:localhost"]}
     assert SKIP_MENTIONS_KEY not in sent_content
     assert ORIGINAL_SENDER_KEY not in sent_content
@@ -639,6 +652,7 @@ async def test_matrix_message_send_supports_context_attachments(tmp_path: Path) 
         mimetype=attachment.mime_type,
         thread_id=ctx.resolved_thread_id,
         latest_thread_event_id="$evt",
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -693,6 +707,7 @@ async def test_matrix_message_send_with_attachment_in_room_mode_stays_room_level
         mimetype=attachment.mime_type,
         thread_id=None,
         latest_thread_event_id=None,
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -799,6 +814,7 @@ async def test_matrix_message_send_with_attachments_keeps_existing_thread(tmp_pa
         # The reply text this same call just sent, not the thread root a
         # projection read would still be answering with until its echo lands.
         latest_thread_event_id="$reply_evt",
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -856,6 +872,7 @@ async def test_matrix_message_send_with_explicit_thread_and_attachments_keeps_ex
         thread_id=explicit_thread_id,
         # The text this same call just sent into the explicit thread.
         latest_thread_event_id="$send_evt",
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -904,6 +921,7 @@ async def test_matrix_message_send_allows_attachment_only(tmp_path: Path) -> Non
         mimetype=attachment.mime_type,
         thread_id=ctx.resolved_thread_id,
         latest_thread_event_id=ctx.resolved_thread_id,
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -1026,6 +1044,7 @@ async def test_matrix_message_send_multiple_attachments_only_in_room_mode_stays_
     second_call = mock_send_file.await_args_list[1]
     assert first_call.args == (ctx.client, ctx.room_id, first_attachment.local_path)
     assert first_call.kwargs == {
+        "provenance": TurnOutput(ctx.turn_restrictions),
         "filename": "first.txt",
         "mimetype": None,
         "thread_id": None,
@@ -1034,6 +1053,7 @@ async def test_matrix_message_send_multiple_attachments_only_in_room_mode_stays_
     }
     assert second_call.args == (ctx.client, ctx.room_id, second_attachment.local_path)
     assert second_call.kwargs == {
+        "provenance": TurnOutput(ctx.turn_restrictions),
         "filename": "second.txt",
         "mimetype": None,
         "thread_id": None,
@@ -1084,6 +1104,7 @@ async def test_matrix_message_send_supports_attachment_file_paths(tmp_path: Path
         mimetype="text/plain",
         thread_id=ctx.resolved_thread_id,
         latest_thread_event_id="$evt",
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -1128,6 +1149,7 @@ async def test_matrix_message_send_resolves_relative_attachment_file_paths_from_
         mimetype="text/plain",
         thread_id=ctx.resolved_thread_id,
         latest_thread_event_id="$evt",
+        provenance=TurnOutput(ctx.turn_restrictions),
         extra_content={SKIP_MENTIONS_KEY: True},
     )
 
@@ -2639,6 +2661,8 @@ async def test_matrix_message_send_new_thread_with_title_pins_summary(
     """new_thread=True with title pins an initial manual thread summary and advances baselines."""
     tool = MatrixMessageTools()
     ctx = _make_context(thread_id="$ctx-thread:localhost")
+    scope = GitHubPRScope("github", ctx.requester_id, ctx.agent_name, ctx.room_id, "$root", "1" * 64)
+    ctx = replace(ctx, turn_restrictions=TurnRestrictions(frozenset({AUTOMATION_WRITE_CAPABILITY}), scope))
     sent_events = ["$root_evt", "$title_evt"]
     ctx.client.room_send = AsyncMock(
         side_effect=[nio.RoomSendResponse(event_id, ctx.room_id) for event_id in sent_events],
@@ -2663,6 +2687,8 @@ async def test_matrix_message_send_new_thread_with_title_pins_summary(
     assert payload["title_event_id"] == "$title_evt"
     assert thread_summary_baselines.count(ctx.room_id, "$root_evt") == 1
     assert ctx.client.room_send.await_count == 2
+    for sent in ctx.client.room_send.await_args_list:
+        assert sent.kwargs["content"][TURN_RESTRICTIONS_KEY] == {"denied": [AUTOMATION_WRITE_CAPABILITY]}
     notice_content = ctx.client.room_send.await_args_list[1].kwargs["content"]
     assert notice_content["msgtype"] == "m.notice"
     assert notice_content["body"] == "🚀 Deploy fix"

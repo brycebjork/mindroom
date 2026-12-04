@@ -66,6 +66,7 @@ from mindroom.llm.media import Audio
 from mindroom.logging_config import get_logger
 from mindroom.matrix.guarded_rooms import guarded_room, send_refused
 from mindroom.matrix.personal_room_store import PersonalRoomRecord, personal_room_record_path, write_personal_room
+from mindroom.matrix.source_provenance import SYSTEM_OUTPUT
 from mindroom.matrix.thread_history_result import thread_history_result
 from mindroom.matrix.users import AgentMatrixUser
 from mindroom.message_target import MessageTarget
@@ -1107,7 +1108,12 @@ async def test_acceptance_kickoff_gives_only_its_room_to_the_dispatched_model(
         room.add_member(member, member, None)
 
     bot.client.rooms[OTHER_ROOM] = room
-    await announce_acceptance(ContactActor(OWNER, None, config, paths, lambda _name: bot), record, "mind_alice")
+    await announce_acceptance(
+        ContactActor(OWNER, None, config, paths, lambda _name: bot),
+        record,
+        "mind_alice",
+        provenance=SYSTEM_OUTPUT,
+    )
 
     [kickoff] = bot.client.room_send.await_args_list
     content = kickoff.kwargs["content"]
@@ -1545,7 +1551,7 @@ def test_only_another_deployments_agent_itself_speaks_for_it(tmp_path: Path) -> 
     config, paths = _setup(tmp_path)
     _contact(paths, _record(requester=remote_party(REMOTE)))
     admitted = contact_admission(config, paths, room_id=CONTACT_ROOM, agent_name="mind_bob", sender_ids=[REMOTE])
-    assert admitted == _ContactAdmission(CO_OWNER)
+    assert admitted == _ContactAdmission(CO_OWNER, remote_agent_id=REMOTE)
     refused = contact_admission(config, paths, room_id=CONTACT_ROOM, agent_name="mind_bob", sender_ids=[REMOTE_OWNER])
     assert refused == _ContactAdmission(None)
 

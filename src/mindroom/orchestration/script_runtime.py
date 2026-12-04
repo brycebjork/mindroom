@@ -23,7 +23,6 @@ from mindroom.authorization import accessed_entities, is_sender_allowed_for_agen
 from mindroom.background_tasks import run_coroutine_until_complete
 from mindroom.delegation.lifecycle import bot_in_room
 from mindroom.logging_config import get_logger
-from mindroom.message_target import MessageTarget
 from mindroom.origins import configured_public_url
 from mindroom.reactive_triggers.script_check import agent_supports_script_check
 from mindroom.response_activity import ActiveScriptRunInfo
@@ -56,6 +55,7 @@ from mindroom.script_runs.reasons import (
 from mindroom.script_runs.recovery import run_matches_recovery_signature, script_process_authority
 from mindroom.script_runs.store import ScriptRunNotFoundError, ScriptRunStore, ScriptRunStoreError
 from mindroom.script_runs.worker_client import ScriptWorkerClient
+from mindroom.tool_system.runtime_context import with_derived_turn_restrictions
 from mindroom.tool_system.worker_routing import (
     parse_tool_execution_identity_payload,
     worker_log_id,
@@ -64,6 +64,7 @@ from mindroom.workers.backend import WorkerBackendError
 from mindroom.workers.backend_kinds import worker_backend_kind
 
 from .runtime import cancel_task, create_logged_task
+from .script_checks import script_check_launch_timeout_seconds
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -85,7 +86,7 @@ logger = get_logger(__name__)
 _SCRIPT_RETENTION_SECONDS_ENV = "MINDROOM_SCRIPT_RETENTION_SECONDS"
 _DEFAULT_SCRIPT_RETENTION_SECONDS = 30 * 24 * 60 * 60
 _DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 5.0
-_SCRIPT_CHECK_LAUNCH_GRACE_SECONDS = 60.0
+_SCRIPT_CHECK_EXECUTION_GRACE_SECONDS = 60.0
 
 
 class _ScriptRuntimeUnavailableError(RuntimeError):
@@ -268,23 +269,14 @@ class _LiveScriptRuntimeResolver:
         if bot is None:
             msg = f"Agent runtime '{run.agent_name}' is restarting."
             raise _ScriptRuntimeUnavailableError(msg)
-        target = MessageTarget(
-            room_id=identity.room_id,
-            source_thread_id=identity.thread_id,
-            resolved_thread_id=identity.resolved_thread_id,
-            reply_to_event_id=None,
-            session_id=identity.session_id,
-        )
-        context = bot.tool_runtime_support.build_context(
-            target,
-            user_id=identity.requester_id,
-            agent_name=identity.agent_name,
+        context = bot.tool_runtime_support.context_for_identity(
+            identity,
             correlation_id=correlation_id,
         )
         if context is None:
             msg = f"Agent runtime '{run.agent_name}' is restarting."
             raise _ScriptRuntimeUnavailableError(msg)
-        return context.with_run_watch_provenance(run.run_id, run.hook_source)
+        return with_derived_turn_restrictions(context, run.turn_restrictions)
 
     def resolve_worker_authority(
         self,
@@ -953,10 +945,13 @@ class ScriptRuntimeLifecycle:
             or not self.broker.has_active_check_tick(run.run_id)
         ):
             return False
-        started = datetime.fromisoformat(run.started_at or run.created_at)
-        return (self.manager.clock() - started).total_seconds() < (
-            run.max_runtime_seconds + _SCRIPT_CHECK_LAUNCH_GRACE_SECONDS
+        grace = (
+            script_check_launch_timeout_seconds(self.manager.worker_backend_for(run))
+            if run.started_at is None
+            else _SCRIPT_CHECK_EXECUTION_GRACE_SECONDS
         )
+        elapsed = (self.manager.clock() - datetime.fromisoformat(run.started_at or run.created_at)).total_seconds()
+        return elapsed < run.max_runtime_seconds + grace
 
     async def _startup_cleanup_pass(self) -> None:
         """Adopt compatible surviving workers and retire other inherited ownership."""

@@ -14,15 +14,26 @@ from mindroom.browser.cdp_session import (
     is_session_detach_error,
     release_remote_object,
 )
+from mindroom.browser.input_authority import (
+    BROWSER_INPUT_GUARD,
+    CDP_ACTION_TIMEOUT_SECONDS,
+    INPUT_RELEASE_TIMEOUT_SECONDS,
+    BrowserInputDeniedError,
+    check_browser_input,
+    dispatch_atomic_browser_gesture,
+    dispatch_browser_input,
+)
 from mindroom.browser.page_forms import (
     DOM_POINTER_HELPERS_JS,
     BrowserActionNotSentError,
     dispatch_mouse_click,
+    hold_mouse_button,
     raise_pointer_probe_error,
     resilient_click,
     resilient_drag,
     resilient_hover,
     scroll_into_view_safe,
+    suppress_pointer_preparation_errors,
 )
 
 if TYPE_CHECKING:
@@ -33,7 +44,6 @@ if TYPE_CHECKING:
 
     from mindroom.browser.browser_snapshot_models import SnapshotElement
 
-CDP_ACTION_TIMEOUT_SECONDS = 30.0
 _OOPIF_PAINT_SYNC_TIMEOUT_SECONDS = 0.25
 _CDP_MODIFIER_BITS: dict[str, int] = {"Alt": 1, "Control": 2, "Meta": 4, "Shift": 8}
 _CDP_MOUSE_BUTTONS: dict[Literal["left", "middle", "right"], int] = {"left": 1, "right": 2, "middle": 4}
@@ -264,6 +274,15 @@ def _raise_probe_error(target: ResolvedRef, probe: Mapping[str, Any]) -> NoRetur
     raise_pointer_probe_error(target.display_target or target.ref or "target", probe)
 
 
+_MUTATING_CDP_METHODS = frozenset(
+    {"DOM.focus", "DOM.scrollIntoViewIfNeeded", "DOM.setFileInputFiles", "Runtime.callFunctionOn"},
+)
+
+
+def _cdp_mutates(method: str) -> bool:
+    return method.startswith("Input.") or method in _MUTATING_CDP_METHODS
+
+
 async def _cdp_send(
     cdp: CDPSession,
     method: str,
@@ -271,7 +290,8 @@ async def _cdp_send(
     *,
     timeout_s: float = CDP_ACTION_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    call = cdp.send(method, params) if params is not None else cdp.send(method)
+    args = (method,) if params is None else (method, params)
+    call = dispatch_browser_input(cdp.send, *args) if _cdp_mutates(method) else cdp.send(*args)
     return await asyncio.wait_for(call, timeout=timeout_s)
 
 
@@ -283,7 +303,7 @@ async def _cdp_try(
     try:
         return await _cdp_send(cdp, method, params)
     except Exception as exc:
-        if is_session_detach_error(exc):
+        if is_session_detach_error(exc) or (BROWSER_INPUT_GUARD.get() is not None and _cdp_mutates(method)):
             raise
         return None
 
@@ -360,14 +380,14 @@ async def _scroll_node_into_view(
 ) -> None:
     if oopif_frame is not None:
         for ancestor in reversed(_oopif_frame_chain(oopif_frame)):
-            with suppress(Exception):
+            with suppress_pointer_preparation_errors():
                 fe = await asyncio.wait_for(ancestor.frame_element(), timeout=timeout_s)
                 try:
                     await scroll_into_view_safe(fe, timeout_s=timeout_s)
                 finally:
                     with suppress(Exception):
                         await fe.dispose()
-    with suppress(Exception):
+    with suppress_pointer_preparation_errors():
         await _cdp_send(cdp, "DOM.scrollIntoViewIfNeeded", {"backendNodeId": backend_node_id})
 
 
@@ -394,7 +414,7 @@ async def _oopif_offset(frame: Frame, *, timeout_s: float = CDP_ACTION_TIMEOUT_S
                     continue
                 box = await asyncio.wait_for(fe.bounding_box(), timeout=timeout_s)
                 if isinstance(box, dict):
-                    return float(box.get("x", 0.0)), float(box.get("y", 0.0))
+                    return total_x + float(box.get("x", 0.0)), total_y + float(box.get("y", 0.0))
             finally:
                 with suppress(Exception):
                     await fe.dispose()
@@ -422,7 +442,14 @@ async def _run_with_main_cdp[T](
     retry_on_detach: bool = True,
 ) -> T:
     if warm_cdp is not None:
-        return await warm_cdp.run(operation, timeout_s=CDP_ACTION_TIMEOUT_SECONDS, retry_on_detach=retry_on_detach)
+        guard = BROWSER_INPUT_GUARD.get()
+        before = guard.dispatches if guard is not None else 0
+        return await warm_cdp.run(
+            operation,
+            timeout_s=CDP_ACTION_TIMEOUT_SECONDS,
+            retry_on_detach=retry_on_detach,
+            can_retry=lambda: guard is None or guard.dispatches == before,
+        )
     async with _open_cdp_session(page, page, label="main page") as cdp:
         return await operation(cdp)
 
@@ -635,7 +662,7 @@ async def _same_process_hit_matches(
                 await _call_cdp_function(main_cdp, obj_id, _IS_HIT_TARGET_JS, arguments=[{"objectId": hit_obj_id}]),
             )
     except Exception as exc:
-        if is_session_detach_error(exc):
+        if isinstance(exc, BrowserInputDeniedError) or is_session_detach_error(exc):
             raise
         return False
 
@@ -693,6 +720,7 @@ async def _verify_subframe_click_on_main(
     oopif_frame: Frame | None = None,
     oopif_vp: tuple[float, float] | None = None,
     offset: tuple[float, float] = (0.0, 0.0),
+    inner_clip_box: tuple[float, float, float, float] | None = None,
     frame_id_hints: Sequence[str] = (),
     backend_node_id: int | None = None,
     obj_id: str | None = None,
@@ -716,7 +744,7 @@ async def _verify_subframe_click_on_main(
                 return None
             vp_x, vp_y = owner_box[0] + hidden_local[0], owner_box[1] + hidden_local[1]
             if metrics is not None and not (0.0 <= vp_x < metrics[2] and 0.0 <= vp_y < metrics[3]):
-                with suppress(Exception):
+                with suppress_pointer_preparation_errors():
                     await _cdp_send(main_cdp, "DOM.scrollIntoViewIfNeeded", {"backendNodeId": owner_bid})
                 assert target.frame_id is not None
                 owner_bid, owner_box = await _get_frame_owner(main_cdp, target.frame_id, with_box=True)
@@ -731,6 +759,17 @@ async def _verify_subframe_click_on_main(
         clip_box = (
             ((-ox, -oy, metrics[2] - ox, metrics[3] - oy) if metrics is not None else None) if is_oopif else owner_box
         )
+        if inner_clip_box is not None:
+            clip_box = (
+                inner_clip_box
+                if clip_box is None
+                else (
+                    max(clip_box[0], inner_clip_box[0]),
+                    max(clip_box[1], inner_clip_box[1]),
+                    min(clip_box[2], inner_clip_box[2]),
+                    min(clip_box[3], inner_clip_box[3]),
+                )
+            )
         try:
             vp_x, vp_y, _, _, _, _ = _select_element_box(
                 quads,
@@ -833,21 +872,34 @@ async def _dispatch_cdp_mouse_click(
     modifiers: Sequence[str] = (),
 ) -> None:
     """Dispatch trusted CDP mouse click events directly on a target session (bypassing stale OOPIF compositor state)."""
+
+    async def send(params: dict[str, Any], *, timeout_s: float = CDP_ACTION_TIMEOUT_SECONDS) -> None:
+        await asyncio.wait_for(cdp.send("Input.dispatchMouseEvent", params), timeout=timeout_s)
+
     mod_mask = _cdp_modifiers_mask(modifiers)
     btn_mask = _CDP_MOUSE_BUTTONS[button]
     move_params = {"type": "mouseMoved", "x": x, "y": y, "modifiers": mod_mask}
-    for count in range(1, max(1, click_count) + 1):
-        base = {"x": x, "y": y, "button": button, "clickCount": count, "modifiers": mod_mask}
-        press_params = {"type": "mousePressed", "buttons": btn_mask, **base}
-        if count == 1:
-            # Pipeline mouseMoved + first mousePressed so hidden-tab OOPIFs flush the move immediately instead of hitting Chromium's 5s ack timeout.
-            await asyncio.gather(
-                _cdp_send(cdp, "Input.dispatchMouseEvent", move_params),
-                _cdp_send(cdp, "Input.dispatchMouseEvent", press_params),
-            )
-        else:
-            await _cdp_send(cdp, "Input.dispatchMouseEvent", press_params)
-        await _cdp_send(cdp, "Input.dispatchMouseEvent", {"type": "mouseReleased", "buttons": 0, **base})
+
+    async def click() -> None:
+        for count in range(1, max(1, click_count) + 1):
+            base = {"x": x, "y": y, "button": button, "clickCount": count, "modifiers": mod_mask}
+            press = {"type": "mousePressed", "buttons": btn_mask, **base}
+            release = {"type": "mouseReleased", "buttons": 0, **base}
+            released = False
+            try:
+                if count == 1:
+                    # Pipeline the move and first press to flush hidden-tab OOPIF input before Chrome's ack timeout.
+                    await asyncio.gather(send(move_params), send(press))
+                else:
+                    await send(press)
+                await send(release)
+                released = True
+            finally:
+                if not released:
+                    with suppress(Exception):
+                        await send(release, timeout_s=INPUT_RELEASE_TIMEOUT_SECONDS)
+
+    await dispatch_atomic_browser_gesture(click, timeout=CDP_ACTION_TIMEOUT_SECONDS)
 
 
 async def _dispatch_cdp_mouse_hover(cdp: CDPSession, x: float, y: float) -> None:
@@ -864,6 +916,58 @@ async def _dispatch_cdp_mouse_hover(cdp: CDPSession, x: float, y: float) -> None
     )
 
 
+async def _verify_child_in_oopif(
+    oopif_cdp: CDPSession,
+    target: ResolvedRef,
+    *,
+    quads: Sequence[tuple[float, float, float, float]],
+    hidden_local: tuple[float, float] | None,
+    backend_node_id: int,
+    obj_id: str,
+) -> tuple[tuple[float, float] | None, tuple[float, float, float, float]]:
+    """Map a same-process child frame target into OOPIF-root viewport coords and verify intra-OOPIF hit testing."""
+    assert target.frame_id is not None
+    metrics = await _get_layout_metrics(oopif_cdp)
+    owner_bid, owner_box = await _get_frame_owner(oopif_cdp, target.frame_id, with_box=True)
+    if owner_bid is None or owner_box is None:
+        _raise_probe_error(target, {"status": "outside_viewport"})
+    if hidden_local is not None:
+        vp_x, vp_y = owner_box[0] + hidden_local[0], owner_box[1] + hidden_local[1]
+        if metrics is not None and not (0.0 <= vp_x < metrics[2] and 0.0 <= vp_y < metrics[3]):
+            with suppress_pointer_preparation_errors():
+                await _cdp_send(oopif_cdp, "DOM.scrollIntoViewIfNeeded", {"backendNodeId": owner_bid})
+            owner_bid, owner_box = await _get_frame_owner(oopif_cdp, target.frame_id, with_box=True)
+            metrics = await _get_layout_metrics(oopif_cdp)
+            if owner_bid is None or owner_box is None:
+                _raise_probe_error(target, {"status": "outside_viewport"})
+            vp_x, vp_y = owner_box[0] + hidden_local[0], owner_box[1] + hidden_local[1]
+        resolved_hidden: tuple[float, float] | None = (vp_x, vp_y)
+    else:
+        try:
+            vp_x, vp_y, _, _, _, _ = _select_element_box(
+                quads,
+                viewport_size=(metrics[2], metrics[3]) if metrics is not None else None,
+                clip_box=owner_box,
+                require_in_viewport=True,
+            )
+        except _OutsideViewportError:
+            _raise_probe_error(target, {"status": "outside_viewport"})
+        resolved_hidden = None
+    await _assert_main_frame_hit(
+        oopif_cdp,
+        target,
+        vp_x=vp_x,
+        vp_y=vp_y,
+        metrics=metrics,
+        owner_bid=owner_bid,
+        is_oopif=False,
+        allow_same_frame=hidden_local is not None,
+        backend_node_id=backend_node_id,
+        obj_id=obj_id,
+    )
+    return resolved_hidden, owner_box
+
+
 async def _probe_click_target(
     page: Page,
     cdp: CDPSession,
@@ -876,6 +980,8 @@ async def _probe_click_target(
     warm_cdp: WarmCDPSession | None = None,
 ) -> tuple[float, float] | None:
     await _scroll_node_into_view(cdp, backend_node_id, oopif_frame)
+    root_ids: tuple[str, ...] = ()
+    inner_clip_box: tuple[float, float, float, float] | None = None
     async with _resolved_object_id(cdp, backend_node_id) as obj_id:
         probe = await _call_cdp_function(
             cdp,
@@ -901,10 +1007,19 @@ async def _probe_click_target(
                 backend_node_id=backend_node_id,
                 obj_id=obj_id,
             )
+        if oopif_frame is not None:
+            root_ids = await _get_frame_tree_ids(cdp)
+            if target.frame_id and root_ids and target.frame_id != root_ids[0]:
+                hidden_local, inner_clip_box = await _verify_child_in_oopif(
+                    cdp,
+                    target,
+                    quads=quads,
+                    hidden_local=hidden_local,
+                    backend_node_id=backend_node_id,
+                    obj_id=obj_id,
+                )
     if oopif_frame is not None:
-        hints = [target.frame_id] if target.frame_id else []
-        if not hints or len(_oopif_frame_chain(oopif_frame)) > 1:
-            hints.extend(await _get_frame_tree_ids(cdp))
+        hints = [*([] if not target.frame_id else [target.frame_id]), *root_ids]
         oopif_metrics = await _get_layout_metrics(cdp) if hidden_local is None else None
         offset = await _oopif_offset(oopif_frame)
         coords = await _run_with_main_cdp(
@@ -919,6 +1034,7 @@ async def _probe_click_target(
                 oopif_frame=oopif_frame,
                 oopif_vp=(oopif_metrics[2], oopif_metrics[3]) if oopif_metrics is not None else None,
                 offset=offset,
+                inner_clip_box=inner_clip_box,
                 frame_id_hints=tuple(hints),
             ),
             retry_on_detach=True,
@@ -962,8 +1078,8 @@ async def _cdp_click(
                 is_plain_left=is_plain_left,
                 warm_cdp=warm_cdp,
             )
-        except TimeoutError:
-            raise  # Let the warm session invalidate itself before surfacing the timeout.
+        except (BrowserInputDeniedError, TimeoutError):
+            raise  # Preserve the denial; let the warm session handle timeout invalidation.
         except Exception as exc:
             # This probe (including the main-frame hit test) runs before both mouse and JS clicks.
             raise BrowserActionNotSentError(str(exc)) from exc
@@ -1072,7 +1188,8 @@ async def cdp_screenshot(
 ) -> bytes:
     """Capture an element screenshot via viewport clipping for a CDP-addressed target."""
     _, _, x, y, width, height = await _cdp_scroll_and_box(page, target, warm_cdp=warm_cdp)
-    return await page.screenshot(
+    return await dispatch_browser_input(
+        page.screenshot,
         type=image_type,
         clip={"x": max(0.0, x), "y": max(0.0, y), "width": max(1.0, width), "height": max(1.0, height)},
     )
@@ -1088,17 +1205,11 @@ async def cdp_set_input_files(
     """Attach files to a CDP-addressed ``<input type=file>`` element without auto-retrying side effects."""
     assert target.backend_dom_node_id is not None
     backend_node_id = target.backend_dom_node_id
-    await _run_with_target_cdp(
-        page,
-        target,
-        warm_cdp,
-        lambda cdp, _: _cdp_send(
-            cdp,
-            "DOM.setFileInputFiles",
-            {"files": staged_paths, "backendNodeId": backend_node_id},
-        ),
-        retry_on_detach=False,
-    )
+
+    async def set_files(cdp: CDPSession, _: Frame | None) -> None:
+        await _cdp_send(cdp, "DOM.setFileInputFiles", {"files": staged_paths, "backendNodeId": backend_node_id})
+
+    await _run_with_target_cdp(page, target, warm_cdp, set_files, retry_on_detach=False)
 
 
 async def dispatch_click(
@@ -1149,9 +1260,13 @@ async def dispatch_type(
     """Type or fill into a resolved target using Playwright locators or CDP targeting."""
     if not target.needs_cdp_targeting:
         locator = page.locator(_require_selector(target)).first
-        await (locator.type(text, delay=75) if slowly else locator.fill(text))
+        await (
+            dispatch_browser_input(locator.type, text, delay=75)
+            if slowly
+            else dispatch_browser_input(locator.fill, text)
+        )
         if submit:
-            await locator.press("Enter")
+            await dispatch_browser_input(locator.press, "Enter")
         return
     assert target.backend_dom_node_id is not None
     backend_node_id = target.backend_dom_node_id
@@ -1169,11 +1284,11 @@ async def dispatch_type(
                     )
 
         await _run_with_target_cdp(page, target, warm_cdp, _focus_node, retry_on_detach=True)
-        await page.keyboard.type(text, delay=75)
+        await dispatch_browser_input(page.keyboard.type, text, delay=75)
     else:
         await _cdp_fill(page, target, text, warm_cdp=warm_cdp)
     if submit:
-        await page.keyboard.press("Enter")
+        await dispatch_browser_input(page.keyboard.press, "Enter")
 
 
 async def dispatch_hover(
@@ -1205,7 +1320,7 @@ async def dispatch_hover(
             await _run_with_target_cdp(page, target, warm_cdp, _run_oopif_hover, retry_on_detach=False)
             return
         cx, cy, _, _, _, _ = await _cdp_scroll_and_box(page, target, warm_cdp=warm_cdp)
-        await page.mouse.move(cx, cy)
+        await dispatch_browser_input(page.mouse.move, cx, cy)
         return
     await resilient_hover(page, _require_selector(target))
 
@@ -1221,20 +1336,16 @@ async def dispatch_drag(
     if not (start.has_cdp_target or end.has_cdp_target):
         await resilient_drag(page, _require_selector(start), _require_selector(end))
         return
+    check_browser_input()
     sx, sy = await _target_center(page, start, warm_cdp=warm_cdp)
     ex, ey = await _target_center(page, end, warm_cdp=warm_cdp)
-    pressed = False
-    try:
+
+    async def drag() -> None:
         await page.mouse.move(sx, sy)
-        await page.mouse.down()
-        pressed = True
-        await page.mouse.move(ex, ey, steps=5)
-        await page.mouse.up()
-        pressed = False
-    finally:
-        if pressed:
-            with suppress(Exception):
-                await page.mouse.up()
+        async with hold_mouse_button(page):
+            await page.mouse.move(ex, ey, steps=5)
+
+    await dispatch_atomic_browser_gesture(drag, timeout=CDP_ACTION_TIMEOUT_SECONDS)
 
 
 async def dispatch_select(
@@ -1246,7 +1357,7 @@ async def dispatch_select(
 ) -> None:
     """Select options on a resolved target using Playwright select_option or CDP targeting."""
     if not target.needs_cdp_targeting:
-        await page.select_option(_require_selector(target), values)
+        await dispatch_browser_input(page.select_option, _require_selector(target), values)
         return
     matched = await _call_target_js(
         page,
@@ -1272,7 +1383,7 @@ async def dispatch_fill(
     if target.needs_cdp_targeting:
         await _cdp_fill(page, target, value, warm_cdp=warm_cdp)
         return
-    await page.locator(_require_selector(target)).first.fill(value)
+    await dispatch_browser_input(page.locator(_require_selector(target)).first.fill, value)
 
 
 async def dispatch_scroll(
@@ -1286,7 +1397,7 @@ async def dispatch_scroll(
     """Scroll the viewport or a resolved container instantly by ``0.85 * size * pages``."""
     scroll_opts = {"direction": direction, "pages": pages}
     if target is None:
-        raw = await page.evaluate(f"(opts) => ({_SCROLL_JS}).call(null, opts)", scroll_opts)
+        raw = await dispatch_browser_input(page.evaluate, f"(opts) => ({_SCROLL_JS}).call(null, opts)", scroll_opts)
     elif target.has_cdp_target:
         raw = await _call_target_js(
             page,
@@ -1298,7 +1409,11 @@ async def dispatch_scroll(
         )
     else:
         locator = page.locator(_require_selector(target)).first
-        raw = await locator.evaluate(f"(el, opts) => ({_SCROLL_JS}).call(el, opts)", scroll_opts)
+        raw = await dispatch_browser_input(
+            locator.evaluate,
+            f"(el, opts) => ({_SCROLL_JS}).call(el, opts)",
+            scroll_opts,
+        )
     if not isinstance(raw, dict):
         msg = "Scroll action did not return scroll metrics"
         raise RuntimeError(msg)  # noqa: TRY004

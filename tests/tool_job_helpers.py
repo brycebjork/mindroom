@@ -153,6 +153,10 @@ class NewerMessageWaits:
         """Hold no Steer of the reply's requester."""
         return ()
 
+    async def wait_for_requester_steer(self) -> None:
+        """Never signal a requester Steer."""
+        await asyncio.Event().wait()
+
 
 def tool_job_journal(storage_root: Path) -> EventJournalStore:
     """Open the event journal of one storage root, as one process does; another open is another process."""
@@ -779,7 +783,7 @@ def stopped_job_coordinator(
     Access is the coordinator's own check of ``config`` and ``memberships``.
     """
     bot = MagicMock(running=True, first_sync_complete=synced, admit_job_follow_up=AsyncMock())
-    bot.tool_runtime_support.build_context.return_value = context
+    bot.tool_runtime_support.context_for_identity.return_value = context
     bot.client.rooms.__contains__.return_value = joined
     bot.journal_principal.return_value = runtime.journal.principal(JOB_BOT_PRINCIPAL)
     coordinator = ToolJobRuntimeCoordinator(

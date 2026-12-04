@@ -62,6 +62,7 @@ from mindroom.contacts.store import ContactParty, ContactRecord, ContactSide, up
 from mindroom.conversation_resolver import ConversationResolver, ConversationResolverDeps, MessageContext
 from mindroom.conversation_state_writer import ConversationStateWriter, ConversationStateWriterDeps
 from mindroom.credentials.manager import get_runtime_credentials_manager
+from mindroom.desktop import DESKTOP_PAIRING_GUIDANCE
 from mindroom.desktop.credentials import load_desktop_credentials, save_desktop_credentials
 from mindroom.dispatch_callback_outcome import TurnDispatchOutcome
 from mindroom.dispatch_handoff import PreparedIngress
@@ -126,6 +127,7 @@ from mindroom.matrix.conversation_reads import ConversationReader  # noqa: TC001
 from mindroom.matrix.journal_ingress import _inbound_event, _projected_event
 from mindroom.matrix.large_messages import prepare_large_message
 from mindroom.matrix.media import carried_media_content
+from mindroom.matrix.provenance import OutboundProvenance, stamped
 from mindroom.matrix.room_history_reads import UnresolvedOpaqueRoomHistoryError
 from mindroom.matrix.segmented_messages import segment_matrix_content
 from mindroom.matrix.thread_history_result import thread_history_result
@@ -155,6 +157,7 @@ from mindroom.tool_system.runtime_context import ToolRuntimeSupport
 from mindroom.turn_origin import TurnIntent
 from mindroom.turn_policy import PreparedDispatch, ResponseAction, TurnPolicy
 from mindroom.turn_record import PreparedVoiceSource, SourceDisposition, TurnRecord
+from mindroom.turn_restrictions import TurnRestrictions
 from mindroom.turn_store import (
     ClaimContended,
     ClaimRefused,
@@ -447,8 +450,8 @@ class _RecordingDeliveryGateway:
         self.sent.append(request)
         return f"$sent-{len(self.sent)}:localhost"
 
-    async def send_route(self, _room_id: str, content: dict[str, Any]) -> str | None:
-        self.routes.append(content)
+    async def send_route(self, _room_id: str, content: dict[str, Any], *, provenance: OutboundProvenance) -> str | None:
+        self.routes.append(stamped(content, provenance, event_type=constants.ROUTE_EVENT_TYPE))
         return f"$route-{len(self.routes)}:localhost"
 
     async def sent_route(self, _room_id: str, _source_event_ids: object) -> str | None:
@@ -4530,7 +4533,7 @@ async def test_agent_reply_finished_through_a_sidecar_still_acts_for_its_request
     body = "@general please take this over. " + "Details. " * 4_000
     edit = _final_reply_edit(config, placeholder_id=placeholder_id, event_id="$final:localhost", body=body)
     sidecar_content = await prepare_large_message(upload_client, _ROOM_ID, edit.source["content"], room_encrypted=False)
-    assert constants.ACTING_REQUESTER_KEY not in sidecar_content
+    assert sidecar_content[constants.ACTING_REQUESTER_KEY] == _OWNER
     harness.ingress._client().download = AsyncMock(
         return_value=MagicMock(spec=nio.DownloadResponse, body=uploads[0]),
     )
@@ -7089,6 +7092,7 @@ async def test_router_relay_replay_picks_nobody_new_past_its_own_unreadable_hist
             event,
             (),
             requester_user_id=_SENDER,
+            restrictions=TurnRestrictions(),
             handled_turn=handled_turn,
         )
 
@@ -7128,6 +7132,7 @@ async def test_router_relay_replay_adopts_durable_response(config: Config, tmp_p
             event,
             (),
             requester_user_id=_SENDER,
+            restrictions=TurnRestrictions(),
             handled_turn=handled_turn,
         )
 
@@ -7142,6 +7147,7 @@ async def test_router_relay_replay_adopts_durable_response(config: Config, tmp_p
         event,
         (),
         requester_user_id=_SENDER,
+        restrictions=TurnRestrictions(),
         handled_turn=handled_turn,
     )
 
@@ -7212,7 +7218,7 @@ async def test_normal_desktop_agent_owns_desktop_command(tmp_path: Path) -> None
     harness = _build_harness(config, tmp_path, agent_name="computer")
     room = _room_with_members(config, "computer")
     room.members_synced = True
-    event = _text_event("!desktop status", event_id="$desktop-command:localhost")
+    event = _text_event("/desktop status", event_id="$desktop-command:localhost")
 
     await harness.deliver(room, event)
 
@@ -7221,6 +7227,7 @@ async def test_normal_desktop_agent_owns_desktop_command(tmp_path: Path) -> None
     assert harness.gate_batches == []
     assert len(harness.gateway.sent) == 1
     assert "Desktop setup is required" in harness.gateway.sent[0].response_text
+    assert DESKTOP_PAIRING_GUIDANCE in harness.gateway.sent[0].response_text
     assert await harness.turn_store.is_handled(_ROOM_ID, event.event_id) is True
 
 
@@ -10406,6 +10413,7 @@ async def test_a_route_names_every_message_of_the_batch_it_routes(
         event,
         (),
         requester_user_id=_SENDER,
+        restrictions=TurnRestrictions(),
         handled_turn=TurnRecord.create(["$first:localhost", "$second:localhost"], completed=False),
     )
 
@@ -10421,7 +10429,14 @@ async def test_a_steward_routes_an_event_without_content_with_no_revision(config
     room = _room_with_members(config, ROUTER_AGENT_NAME, "general")
     event = PreparedIngress(sender=_SENDER, event_id="$question:localhost", body="who can help?", source={})
 
-    await execute_router_relay(harness.dispatcher.deps, room, event, (), requester_user_id=_SENDER)
+    await execute_router_relay(
+        harness.dispatcher.deps,
+        room,
+        event,
+        (),
+        requester_user_id=_SENDER,
+        restrictions=TurnRestrictions(),
+    )
 
     [route] = harness.gateway.routes
     assert route["body"] == "who can help?"
@@ -10690,6 +10705,7 @@ async def test_steward_routes_only_participants_and_answers_or_relays_with_exact
             (),
             _THREAD_ROOT,
             requester_user_id=_SENDER,
+            restrictions=TurnRestrictions(),
         )
         assert resumed is not None
         assert resumed.kind == "team"
@@ -10729,6 +10745,7 @@ async def test_steward_relay_keeps_the_thread_with_its_only_available_participan
         history,
         _THREAD_ROOT,
         requester_user_id=_SENDER,
+        restrictions=TurnRestrictions(),
     )
 
     [content] = harness.gateway.routes

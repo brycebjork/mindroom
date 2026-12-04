@@ -45,6 +45,7 @@ from mindroom.matrix.health import (
 from mindroom.matrix.invited_rooms_store import read_invited_rooms
 from mindroom.matrix.personal_rooms import PersonalRoomService
 from mindroom.matrix.presence import build_agent_status_message, set_presence_status
+from mindroom.matrix.provenance import UNRESTRICTED_OUTPUT
 from mindroom.matrix.state import resolve_room_aliases
 from mindroom.matrix.sync_continuity import SyncContinuityStore
 from mindroom.matrix.sync_loop import bot_ingestion_config, subscribe_sliding_rooms
@@ -159,6 +160,7 @@ if TYPE_CHECKING:
     from mindroom.room_settings import RoomSetting
     from mindroom.runtime_protocols import OrchestratorRuntime
     from mindroom.tool_jobs.conversation_key import ConversationKey
+    from mindroom.turn_restrictions import TurnRestrictions
 
     from .delivery_gateway import ResponseIdentity
     from .dispatch_callback_outcome import TurnDispatchOutcome
@@ -372,6 +374,7 @@ class AgentBot:
         ) -> str | None:
             return await self._delivery_gateway.send_text(
                 SendTextRequest(
+                    provenance=UNRESTRICTED_OUTPUT,
                     target=target,
                     response_text=response_text,
                     skip_mentions=skip_mentions,
@@ -1090,6 +1093,14 @@ class AgentBot:
         """Return the threads of one room in which this bot holds an active reply."""
         return self._response_runner.lifecycle_coordinator.active_thread_ids_for_room(room_id)
 
+    def active_working_thread_ids_for_room(self, room_id: str) -> frozenset[str | None]:
+        """Use the Working signal, not lifecycle occupancy, which includes durable approval holds.
+
+        Quiet contact and silent-schedule turns don't publish progress; router/contact voice preparation and
+        selection acknowledgements also opt out of publishing a live run.
+        """
+        return self._active_runs.active_thread_ids_for_room(room_id)
+
     def is_conversation_busy(self, room_id: str, thread_id: str | None) -> bool:
         """Return whether a turn, approval or locked operation owns the conversation."""
         return self._response_runner.lifecycle_coordinator.is_conversation_busy(room_id, thread_id)
@@ -1202,7 +1213,7 @@ class AgentBot:
         follow_up_id: str,
         *,
         subagent_update: bool = False,
-        hook_source: str | None = None,
+        turn_restrictions: TurnRestrictions | None = None,
     ) -> None:
         """Admit a follow-up for ended jobs or subagent blockers, and wake the journal worker."""
         now_ms = int(time.time() * 1000)
@@ -1213,7 +1224,7 @@ class AgentBot:
                 sender_id=self.matrix_id.full_id,
                 now_ms=now_ms,
                 subagent_update=subagent_update,
-                hook_source=hook_source,
+                turn_restrictions=turn_restrictions,
             ),
         )
         self._journal_dispatcher.wake()

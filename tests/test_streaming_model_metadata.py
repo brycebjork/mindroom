@@ -38,9 +38,10 @@ from mindroom.constants import (
     STREAM_STATUS_ERROR,
     STREAM_STATUS_PENDING,
     STREAM_STATUS_STREAMING,
+    TURN_RESTRICTIONS_KEY,
 )
 from mindroom.delivery_gateway import FinalDeliveryRequest
-from mindroom.dispatch_source import INTERACTIVE_SELECTION_SOURCE_KIND
+from mindroom.dispatch_source import INTERACTIVE_SELECTION_SOURCE_KIND, SILENT_SCHEDULE_SOURCE_KIND
 from mindroom.event_journal import (
     ApprovalDecisionMetadata,
     CallKey,
@@ -52,6 +53,7 @@ from mindroom.llm.errors import STREAM_STALLED, ProviderUnavailable
 from mindroom.llm.provider import TextDelta
 from mindroom.llm.runs import RunStatus
 from mindroom.matrix.client_visible_messages import ResolvedVisibleMessage
+from mindroom.matrix.provenance import UNRESTRICTED_OUTPUT
 from mindroom.message_target import MessageTarget
 from mindroom.providers.identity import model_identity
 from mindroom.reply_presentation import (
@@ -59,6 +61,7 @@ from mindroom.reply_presentation import (
     TEAM_PLACEHOLDER,
     NoteKind,
     Presentation,
+    decode_presentation,
 )
 from mindroom.reply_scope import SpanHandle
 from mindroom.response_sources import Owned, ResponseSources
@@ -67,6 +70,12 @@ from mindroom.tool_system.events import FailedReply
 from mindroom.turn_model import resolve_turn_model
 from mindroom.turn_policy import ResponseAction
 from mindroom.turn_record import FixedReply
+from mindroom.turn_restrictions import (
+    AUTOMATION_WRITE_CAPABILITY,
+    SCRIPT_CHECK_WRITE_CAPABILITY,
+    GitHubPRScope,
+    TurnRestrictions,
+)
 from tests.approval_continuation_helpers import dispatch_approval
 from tests.budget_helpers import budget_monitor_with_spend
 from tests.conftest import (
@@ -284,6 +293,7 @@ async def test_streaming_initial_send_progress_switch_and_final_settled_metadata
         config,
         runtime_paths_for(config),
         chunks(),
+        provenance=UNRESTRICTED_OUTPUT,
         extra_content=run_metadata_content,
         active_model=lambda: active_model[0],
         **records.hooks(),
@@ -351,6 +361,7 @@ async def test_streaming_final_snapshots_read_only_metadata_and_stamps_terminal_
             config,
             runtime_paths_for(config),
             chunks(),
+            provenance=UNRESTRICTED_OUTPUT,
             extra_content=MappingProxyType(extra_content),
             active_model=lambda: model,
             **records.hooks(),
@@ -997,13 +1008,12 @@ async def test_terminal_notes_always_carry_terminal_ai_run_status(
         },
     }
 
-    # (c) Post-crash restart owed note (_flush_owed_write with write.handle=None)
+    # (c) Post-crash owed note via settle_reply_debt, without a live span handle.
     turn_owed = await _setup_turn(
         tmp_path / "owed",
         monkeypatch,
         scripts={"default": [answer("unused")]},
     )
-    gateway_owed = unwrap_extracted_collaborator(turn_owed.bot._delivery_gateway)
     request = _plain_request(_target())
     async with turn_owed.bot._reply_runtime.span_scope() as slot:
         handle = await turn_owed.bot._reply_runtime.claim(
@@ -1028,12 +1038,12 @@ async def test_terminal_notes_always_carry_terminal_ai_run_status(
         assert placeholder_id is not None
         reply_id = handle.reply_id
         span = handle.span
-    # Simulate a crash leaving an owed note on the reply, then flush with no running span handle (write.handle=None).
+    # Simulate a crash leaving an owed note on the reply.
     await turn_owed.bot.journal_principal().replies.update(
         reply_id,
         lambda current: rl.dispatch_failed(current, span, error_text="Crash before delivery", now_ns=time.time_ns()),
     )
-    await gateway_owed._flush_owed_write(reply_id)
+    assert await turn_owed.bot._delivery_gateway.settle_reply_debt(reply_id)
 
     owed_write = turn_owed.homeserver.writes[-1]
     assert _stream_status(owed_write) == STREAM_STATUS_ERROR
@@ -1129,6 +1139,65 @@ async def test_approval_pause_resumed_stream_progress_and_final_carry_model_meta
         assert final_ai_run is not None
         assert final_ai_run["status"] == "completed"
         assert final_ai_run["model"] == expected_model
+    finally:
+        await shutdown_approval_runtime()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quiet", [True, False], ids=["pause-creates-reply", "pause-edits-placeholder"])
+async def test_approval_pause_propagates_turn_denials(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    echo_tool: None,
+    *,
+    quiet: bool,
+) -> None:
+    """A real approval pause stamps its create or both layers of its replacement without the PR allowance."""
+    del echo_tool
+    turn = await _setup_turn(
+        tmp_path,
+        monkeypatch,
+        tools=[_ECHO_TOOL],
+        streaming=False,
+        scripts={"default": [calls(tool_call("echo", "call-1", text="hi"))]},
+    )
+    turn.bot.config.tool_approval = ToolApprovalConfig(
+        rules=[ApprovalRuleConfig(match="echo", action="require_approval")],
+    )
+    turn.bot.config.background_tool_jobs.enabled = False
+    request = _plain_request(_target())
+    envelope = request.response_envelope
+    denied = {AUTOMATION_WRITE_CAPABILITY}
+    if quiet:
+        denied.add(SCRIPT_CHECK_WRITE_CAPABILITY)
+    restrictions = TurnRestrictions(
+        frozenset(denied),
+        GitHubPRScope("github", _REQUESTER, "general", _ROOM, None, "1" * 64),
+    )
+    origin = replace(
+        envelope.origin,
+        restrictions=restrictions,
+        source_kind=SILENT_SCHEDULE_SOURCE_KIND if quiet else envelope.origin.source_kind,
+    )
+    request = replace(request, response_envelope=replace(envelope, origin=origin))
+    _install_approval_store(turn)
+    try:
+        assert await turn.runner.generate_response(request) == Owned()
+        principal = turn.bot.journal_principal()
+        continuation = await principal.approvals.approval_continuation_for_source(_SOURCE)
+        assert continuation is not None
+        assert continuation.state == "waiting"
+        assert continuation.origin.restrictions == restrictions
+        reply = await principal.replies.for_event(continuation.response_event_id)
+        assert reply is not None
+        assert decode_presentation(reply.presentation).turn_restrictions == restrictions.derived()
+        [pause] = [write for write in turn.homeserver.writes if _stream_status(write) == STREAM_STATUS_APPROVAL_PENDING]
+        assert pause[TURN_RESTRICTIONS_KEY] == {"denied": sorted(denied)}
+        if quiet:
+            assert "m.new_content" not in pause
+        else:
+            assert pause["m.relates_to"] == {"rel_type": "m.replace", "event_id": continuation.response_event_id}
+            assert pause["m.new_content"][TURN_RESTRICTIONS_KEY] == pause[TURN_RESTRICTIONS_KEY]
     finally:
         await shutdown_approval_runtime()
 
@@ -1647,6 +1716,7 @@ async def test_streaming_response_failed_reply_chunk_sets_error_ai_run_status(
         config,
         runtime_paths_for(config),
         chunks(),
+        provenance=UNRESTRICTED_OUTPUT,
         extra_content=run_metadata_content,
         active_model=(lambda: model) if with_model else None,
         **records.hooks(),
@@ -1751,6 +1821,7 @@ async def test_streaming_response_failed_reply_without_extra_content_populates_a
         config,
         runtime_paths_for(config),
         chunks(),
+        provenance=UNRESTRICTED_OUTPUT,
         extra_content=None,
         active_model=lambda: model,
         **records.hooks(),
@@ -1807,6 +1878,7 @@ async def test_streaming_response_empty_failed_reply_omits_error_fallback(tmp_pa
         config,
         runtime_paths_for(config),
         chunks(),
+        provenance=UNRESTRICTED_OUTPUT,
         extra_content=None,
         active_model=lambda: model,
         **records.hooks(),
@@ -1932,7 +2004,6 @@ async def test_delivery_gateway_error_notes_override_fallback_with_rendered_note
 
     # (b) Owed NoteKind.ERROR overrides stale fallback with the rendered owed note text.
     turn_owed = await _setup_turn(tmp_path / "owed", monkeypatch, scripts={"default": [answer("unused")]})
-    gateway_owed = unwrap_extracted_collaborator(turn_owed.bot._delivery_gateway)
     request = _plain_request(_target())
     async with turn_owed.bot._reply_runtime.span_scope() as slot:
         handle = await turn_owed.bot._reply_runtime.claim(
@@ -1964,7 +2035,7 @@ async def test_delivery_gateway_error_notes_override_fallback_with_rendered_note
             now_ns=time.time_ns(),
         ),
     )
-    await gateway_owed._flush_owed_write(reply_id)
+    assert await turn_owed.bot._delivery_gateway.settle_reply_debt(reply_id)
     owed_write = turn_owed.homeserver.writes[-1]
     assert _visible_content(owed_write).get("body") == "Rendered owed error note."
     assert (_ai_run(owed_write) or {})["error"] == {**stale_error, "fallback": "Rendered owed error note."}

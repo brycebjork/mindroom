@@ -19,6 +19,7 @@ from mindroom.error_handling import log_reply_error
 from mindroom.hooks import MessageEnvelope
 from mindroom.inbound_turn_normalizer import DispatchPayloadWithAttachmentsRequest
 from mindroom.matrix.member_display_names import room_member_display_names
+from mindroom.matrix.provenance import UNRESTRICTED_OUTPUT
 from mindroom.reply_turn.request import ResponseRequest
 from mindroom.response_lifecycle import response_lifecycle_reservation_context
 from mindroom.response_sources import Owned, ResponseSources
@@ -360,6 +361,7 @@ class InteractiveSelections:
                     response_target,
                     requester_id=facts.run_requester_id,
                 ),
+                turn_restrictions=facts.restrictions,
             )
             if not ack_event_id:
                 self.deps.logger.error(
@@ -487,6 +489,7 @@ class InteractiveSelections:
             return existing_event_id
         response_event_id = await self.deps.delivery_gateway.send_text(
             SendTextRequest(
+                provenance=UNRESTRICTED_OUTPUT,
                 target=target,
                 response_text=error_text,
                 extra_content={

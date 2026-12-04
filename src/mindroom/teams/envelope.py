@@ -35,6 +35,7 @@ from mindroom.history.native import with_native_history
 from mindroom.history.request_messages import build_request, replayed_history
 from mindroom.history.runtime import note_prepared_history_timing
 from mindroom.history.session_context import load_bound_scope_session
+from mindroom.history.tool_output_lookup import bind_tool_output_reader
 from mindroom.hooks import render_enrichment_block, render_system_enrichment_block, render_transient_context
 from mindroom.llm.messages import EMPTY_META, Message, wake_prompt_event
 from mindroom.llm.provider import ModelRequest, RequestOverrides
@@ -285,6 +286,7 @@ def _leader_run(
         ),
         model_name=prepared.runtime_model_name,
         on_usage_updated=on_usage_updated,
+        tool_output_reader=bind_tool_output_reader(storage, include_folded=True, replay_plan=history.replay_plan),
     )
 
 
@@ -726,7 +728,7 @@ class _TeamTurn:
         """Return the completed attempt: what its reply still has to show, what replays, and the turn's metadata.
 
         ``shown`` says whether the attempt's chunks showed a document; one that showed nothing ends with the
-        no-response line. ``silent_answer`` is the bare answer a quiet turn's team that reports nothing replies with.
+        no-response line unless it yielded for a follow-up. ``silent_answer`` is the bare answer of a quiet turn.
         """
         tool_executions = run_tool_executions(record)
         header = format_team_header(attempt.members.display_names)
@@ -737,6 +739,8 @@ class _TeamTurn:
         has_visible_output = bool(body_text)
         is_empty = is_empty_reply(record)
         rendered = header + (body_text or NO_TEAM_RESPONSE)
+        if not (shown or has_visible_output) and reply_ended_for_follow_up():
+            rendered = ""
         replayable_text = rendered if has_visible_output else ""
         if silent_answer is not None:
             replayable_text = silent_answer

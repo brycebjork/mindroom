@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 
 import nio
 
-from mindroom.constants import ACTING_REQUESTER_KEY
 from mindroom.custom_tools.attachment_helpers import room_access_allowed
 from mindroom.custom_tools.matrix_helpers import check_rate_limit
 from mindroom.custom_tools.tool_payloads import custom_tool_payload, tool_context_or_error
@@ -18,6 +17,7 @@ from mindroom.logging_config import get_logger
 from mindroom.matrix.client_delivery import send_room_event_result
 from mindroom.matrix.client_room_admin import room_admin_power_user
 from mindroom.matrix.inline_media import strip_inline_media_from_content
+from mindroom.matrix.provenance import TurnOutput
 from mindroom.matrix.reserved_content import MINDROOM_RESERVED_PREFIXES, reserved_content_keys
 from mindroom.matrix.state_failures import StateFailure, state_failure
 from mindroom.matrix.thread_mutation_impact import (
@@ -678,21 +678,6 @@ class MatrixApiTools(Toolkit):
             )
         return None
 
-    @staticmethod
-    def _with_acting_requester(
-        context: ToolRuntimeContext,
-        event_type: str,
-        content: dict[str, object],
-    ) -> dict[str, object]:
-        """Name a human or bot-account requester on a room message, so entities it mentions act for it as on replies."""
-        if event_type != "m.room.message" or not is_access_checked_requester_id(
-            context.requester_id,
-            context.config,
-            context.runtime_paths,
-        ):
-            return content
-        return {**content, ACTING_REQUESTER_KEY: context.requester_id}
-
     async def _send_event(  # noqa: PLR0911
         self,
         context: ToolRuntimeContext,
@@ -763,13 +748,20 @@ class MatrixApiTools(Toolkit):
                 message=limit_error,
             )
 
-        normalized_content = self._with_acting_requester(context, normalized_event_type, normalized_content)
+        acting_requester = None
+        if normalized_event_type == "m.room.message" and is_access_checked_requester_id(
+            context.requester_id,
+            context.config,
+            context.runtime_paths,
+        ):
+            acting_requester = context.requester_id
         try:
             response = await send_room_event_result(
                 context.client,
                 room_id,
                 normalized_event_type,
                 normalized_content,
+                provenance=TurnOutput(context.turn_restrictions, acting_requester=acting_requester),
                 operation="matrix_api_send_event",
             )
         except Exception as exc:
@@ -911,6 +903,15 @@ class MatrixApiTools(Toolkit):
 
         assert normalized_event_type is not None
         assert normalized_content is not None
+
+        if normalized_event_type == "m.room.message":
+            return self._error_payload(
+                action="put_state",
+                room_id=room_id,
+                event_type=normalized_event_type,
+                state_key=resolved_state_key,
+                message="m.room.message is a timeline event. Use send_event or matrix_message instead of put_state.",
+            )
 
         policy_error, dangerous = await self._state_write_policy_error(
             context,

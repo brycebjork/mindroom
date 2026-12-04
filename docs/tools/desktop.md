@@ -8,7 +8,7 @@ The `desktop` tool lets a cloud-hosted MindRoom agent use a local computer witho
 It can inspect and operate explicitly allowlisted applications, read explicitly selected folders, and run shell commands that a person at the computer approves.
 Applications, [read-only folders](#read-only-folders), and [shell commands](#shell-commands) are separate local choices, and each starts disabled.
 The computer runs an outbound Matrix client, and commands and responses are end-to-end encrypted between the paired devices.
-Set up and run the bridge from the [macOS app](../installation/macos-app.md#computer-access) or from the terminal; both use the same saved setup.
+Pair from MindRoom Chat for macOS, the [MindRoom macOS app](../installation/macos-app.md#computer-access), or the terminal. They share the same saved setup.
 
 ## Requirements
 
@@ -25,7 +25,8 @@ Set up and run the bridge from the [macOS app](../installation/macos-app.md#comp
   On Linux and Windows, coordinate input is not bound to an app window, so whatever window covers the point receives it.
 - **Read-only folders and shell commands**: These need no application selection or macOS permissions, and they require macOS or Linux.
   On Windows, `mindroom desktop access` refuses to save them and `mindroom desktop run` refuses to start while either is saved; run `mindroom desktop access --clear-folders --no-shell` to turn them off.
-- **Signed-in browser profile** (optional): A Chromium-based browser (Chrome, Brave, Edge, Arc, Vivaldi, or Chromium) with the first-party **MindRoom Browser Control** MV3 extension installed via `mindroom desktop install-browser-extension`.
+- **Signed-in browser profile** (optional): A Chromium-based browser (such as Chrome, Brave, Chromium, Edge, Arc on macOS, or Vivaldi), the local MindRoom Desktop bridge, and the first-party **MindRoom Browser Control** extension.
+  [Set it up](#use-the-signed-in-browser-profile) from MindRoom Chat for macOS or with `mindroom desktop install-browser-extension`. No separate Node.js installation is required.
 
 Application access needs an unlocked graphical session; folder and shell access also work on a headless computer or when macOS display mapping is unavailable (for example, with the lid closed).
 On macOS, GUI actions fail fast with a screen-locked error when the session is locked rather than clicking blindly, and active GUI control actions prevent idle display sleep until execution finishes.
@@ -59,10 +60,14 @@ To drive the user's signed-in browser, also configure the [`browser`](web-scrapi
 
 ## 2. Pair the Computer
 
+**In MindRoom Chat for macOS**, click the **Give Mac Access** button (shown as **Mac Access** once connected) in the room header, or send `/desktop` with no subcommand. Follow the prompts in the access sheet.
+
+**In a browser or another client**, or if you prefer the terminal, use the manual pairing flow:
+
 1. In a private Matrix room containing only you and one Desktop-enabled agent, plus the owner account if it is in the room, send `!desktop setup`.
    The reply contains setup data for the macOS app, an equivalent `mindroom desktop setup` command, and a short-lived pairing code.
    The pairing code is a secret, so MindRoom refuses `!desktop` when any other member or pending invite is in the room or when it cannot confirm the room's membership.
-2. In the macOS app, paste the reply's JSON setup data into **Computer access** and follow the [Computer Access steps](../installation/macos-app.md#computer-access).
+2. In the MindRoom macOS app, paste the reply's JSON setup data into **Computer access** and follow the [Computer Access steps](../installation/macos-app.md#computer-access).
    In a terminal, run the full `mindroom desktop setup` command from the reply once; it reuses a saved Desktop Matrix session or logs in first, then claims the pairing.
    With a dedicated bridge account, change only the command's `--user-id` to that account; its `--allow-requester` keeps your chat account as the user allowed to drive the agent on this computer.
    Add `--allow-app com.apple.TextEdit` to save an app choice at the same time.
@@ -241,30 +246,40 @@ See [Local Approval](#local-approval) for what each choice covers.
 
 ### Use the Signed-In Browser Profile
 
-The `browser` tool's desktop target drives your signed-in Chromium-based browser (Chrome, Brave, Edge, Arc, Vivaldi, or Chromium) through the first-party **MindRoom Browser Control** MV3 extension and a local per-user Native Messaging CDP relay.
+The `browser` tool's desktop target uses **MindRoom Browser Control** to work in your signed-in Chromium profile.
+The extension connects to the MindRoom Desktop bridge on the same computer using Native Messaging.
 
-1. Install the extension files and register Native Messaging host manifests for detected browsers:
+1. **Set up the local host and extension files.** In MindRoom Chat for macOS, open **Settings → This Mac → Browser Control**, turn on **Allow desktop browser control**, and select **Browser extension** mode.
+   The app prepares the local host and extension files. Use **Copy Path** to get the extension folder path.
+   From a terminal, run `mindroom desktop install-browser-extension` to sync the extension folder, print its path, and register the host for detected browsers.
+2. **Load the extension in the profile you want to use.** Open the browser's extensions page (for example, `chrome://extensions` or `brave://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the synced folder.
+   Once the Chrome Web Store listing is available, you can install from the store instead if your version of MindRoom Desktop supports the listing. You still need the local host.
+   Enable **Allow access to file URLs** on the extension's details page only if you want agents to access `file://` pages or upload local files through the browser.
+3. **Start the bridge.** Start computer access in the macOS app, or run `mindroom desktop run --browser-extension` from a terminal.
+   The flag sets `browser.enabled` to `true` for that run; it does not switch a saved `profile` or `cdp` mode to `extension`.
+   For this setup, `browser.mode` must be `extension` (the default). If browser control is already enabled in that mode, `mindroom desktop run` uses your saved settings.
+   Starting the bridge still requires at least one allowed app, a read-only folder, or enabled shell access.
+   To use `browser_control`, you need an allowed app (saved or passed with `--allow-app`) and a local control lease (granted in the app or with `--allow-control`).
 
-```bash
-mindroom desktop install-browser-extension
-```
+Open the extension's toolbar popup to check that it shows **Connected**.
+Use **Attach Active Tab** to attach the current tab, **Pause** to detach debugger sessions and suspend new attachments, or **Detach** and **Detach all** to release tabs without pausing.
+The extension groups agent-created tabs under a blue **MindRoom** tab group where supported; use **Close agent tabs** to close them.
+If more than one browser is connected, choose **Use This Browser** to switch which one MindRoom uses.
+Restricted pages, such as browser settings and the Chrome Web Store, cannot be attached.
 
-2. Open your browser's extensions page (for example `chrome://extensions` or `brave://extensions`), turn on **Developer mode**, click **Load unpacked**, and select the extension directory printed by the installer.
-   If you want agents to access local `file://` pages or upload local files through the browser, also enable **Allow access to file URLs** on the extension's details page.
-3. Start the desktop bridge with `--browser-extension` (and `--allow-control` plus at least one saved or `--allow-app` application when using `browser_control`; without an allowed app, browser control fails with `Desktop GUI is unavailable for browser control`):
-
-```bash
-mindroom desktop run \
-  --allow-control \
-  --browser-extension
-```
-
-The extension connects automatically over local per-user Native Messaging and reconnects automatically across bridge restarts.
-Open the **MindRoom Browser Control** toolbar popup to check connection status, pause or resume automation, attach or detach tabs, or click **Use This Browser** to switch the active browser when more than one Chromium browser is connected.
-
-See [`browser`](web-scraping-and-browser.md#browser) for the desktop target's configuration and supported actions.
-Localhost and loopback destinations (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) are blocked by default on the desktop browser target. To allow local development servers without enabling `allow_private_networks` for LAN addresses, turn on **Allow localhost & loopback** in **Settings -> This Mac -> Browser Control** or set `browser.allow_loopback: true` in the desktop native config (default `false`) and restart the desktop bridge.
+See [`browser`](web-scraping-and-browser.md#browser) for desktop target configuration and supported actions, and the [Privacy Policy](../privacy.md#browser-extension) for what data the extension handles.
+To allow loopback destinations (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`) in the [desktop browser network checks](#security-model) without also allowing other private destinations, turn on **Allow localhost and loopback sites** in **Settings → This Mac → Browser Control** or set `browser.allow_loopback: true` in the desktop native config and restart the desktop bridge.
 For app-level control of the browser window, or for Safari and other browsers, allowlist the browser as an application.
+
+For independent browser calls in a parallel tool batch, list tabs first with `browser_read(action="tabs", target="desktop")`, then pass a different explicit `targetId` to each call.
+In extension mode, tabs attach lazily. A tab keeps its listed `targetId` when Playwright confirms its Chrome identity; a page that cannot be verified in the current connection cannot receive input.
+A compatible helper queues explicit reads of the same tab in arrival order; for example, you can submit a snapshot and screenshot together, but the helper runs them one at a time.
+Wait for each reply before sending input on that tab, including actions that use snapshot refs. Run tab or browser lifecycle commands, resize, evaluate, and native desktop actions separately.
+If the provider does not advertise `parallel_explicit_targets: true`, send browser calls one at a time or update the helper.
+When calls run one at a time, a successful `navigate` or non-closing `act` makes its still-open tab the default. After a failure, a tab closure, or overlapping calls, do not assume which tab is the default: pass a `targetId` verified in the tab list, or explicitly `focus` the intended still-open tab before omitting `targetId`.
+If physical `Esc` interrupts a browser action, wait for the interrupted calls to return and take a fresh browser snapshot before resuming (or list tabs if no tab is open); a browser-side effect may already have happened, so do not retry it automatically.
+Esc also blocks further input during browser startup or tab setup, but lets the helper settle that setup within its existing browser timeout.
+A pre-armed JavaScript dialog answer only runs under the same live control grant. Revoke and Stop Access invalidate the answer, as does physical Esc during active control. If the tab stays open, you can handle the dialog yourself.
 
 ## Security Model
 
@@ -280,7 +295,7 @@ For app-level control of the browser window, or for Safari and other browsers, a
 - **Ending or interrupting control**: **Revoke** in the macOS app or its menu, **Stop Access**, or stopping the terminal bridge ends a control lease; the pointer position never does.
   On macOS, when Accessibility event-tap monitoring is available, pressing physical `Esc` during an active desktop control action or batch immediately aborts in-flight control and returns `interrupted_by_user` with `requires_requery` so the agent stops and re-observes before resuming, without revoking idle leases or triggering on MindRoom's own synthetic `Esc` keypresses.
 - **Local audit log**: The bridge logs each completed or rejected command without its parameters, values, or typed text.
-- **One bridge per session**: While a shell command waits for local approval, the bridge refuses every control action except `launch_app`, so its own agents cannot click or type into the approval.
+- **One bridge per session**: While a shell command waits for local approval, the bridge refuses GUI input, app launches, and browser control so its own agents cannot interfere with the approval.
   Another bridge's agents could, so run at most one bridge in each logged-in graphical session.
 - **Not exposed**: The bridge offers no clipboard, microphone, webcam, unlock, privilege elevation, or arbitrary local RPC, and it cannot bypass operating-system permission prompts.
 
@@ -293,9 +308,17 @@ For app-level control of the browser window, or for Safari and other browsers, a
     Allowlist these only when you would also approve everything the agent could run or send as you.
 
 Enabling the browser extension grants access to every attachable tab and the signed-in state of the connected profile, not one tab or origin.
-In extension mode, read-only observation (`status`, `tabs`) lists open tabs without attaching the debugger, while tab-level reads (`snapshot`, `screenshot`) lazily attach `chrome.debugger` to the targeted tab with a stable `targetId`.
-Mutating browser actions (`browser_control`) require an active local control lease, and pausing in the extension toolbar popup or disconnecting the browser session detaches all debugger sessions immediately.
-It is not a network sandbox: MindRoom validates URLs passed to `open`, but redirects and page scripts keep the profile's normal network reach.
+In extension mode, `tabs` lists open tabs without attaching the debugger, while tab-level reads such as `snapshot` and `screenshot` attach `chrome.debugger` on demand to the tab identified by its `targetId`.
+An agent does not need you to attach an eligible tab first.
+Mutating browser actions (`browser_control`) require an active local control lease.
+**Pause** in the extension toolbar suspends new debugger attachments.
+**Disconnect** in the desktop app begins browser-session teardown, but pending browser work can delay detachment.
+A timeout in the desktop app does not confirm that detachment has completed.
+
+MindRoom validates the URLs explicitly passed to `open` and `navigate` regardless of tab ownership. The default policy blocks private-network and loopback destinations. Allowing private networks on the bridge does not enable loopback; `browser.allow_loopback` governs that separately.
+In **Browser extension** and **Local CDP** modes, MindRoom also applies that policy to intercepted HTTP requests and WebSocket connections in agent-owned tabs.
+Existing user tabs do not get those request guards and keep the profile's normal network access.
+These checks do not cover all browser traffic and are not a network sandbox.
 
 ### What Leaves the Computer
 
@@ -312,7 +335,10 @@ Locally, the bridge keeps command arguments and outcomes, including shell comman
 
 On macOS, `get_app_state` returns the app's accessibility tree with roles, names, values, bounds, and available actions, plus a screenshot of the app window.
 The agent normally acts on an element from that state instead of guessing a coordinate, and every completed action returns fresh state for the next step by default.
-On macOS, app screenshots and actions run in the background without bringing the selected app to the front or moving the physical cursor, including when the window is covered by other windows or on another Space.
+On macOS, app screenshots and routine input run in the background without bringing the selected app to the front or moving the physical cursor, including when the window is covered by other windows or on another Space.
+App-targeted Command shortcuts and paste stay in the background.
+A disabled menu item is not invoked; if the app exposes no matching menu item, a shortcut can use guarded input sent directly to the app. In a separately owned Open or Save panel, Command+A uses guarded keyboard input rather than native Accessibility selection.
+If paste is sent but the bridge cannot verify that it changed the target editor, it reports `action_outcome: unknown` instead of completion. This can happen on the primary screen or in a web area that does not expose an editable value through Accessibility.
 
 `desktop_read(action=...)` provides read-only observation actions: `status` (screen, lease, enabled capabilities, pending shell request, auto-approval time, and the caller's shell handles), `list_apps`, `get_app_state`, `screenshot`, and `request_status` (see [Uncertain Outcomes](#uncertain-outcomes)).
 With `return_attachment=true`, `screenshot` also returns an `att_*` handle that `matrix_message` can send in the same turn.
@@ -459,7 +485,9 @@ Adding a rule matching `run_desktop_shell` adds a chat confirmation before a she
   Use the native helper's `upsert_controller` and `remove_controller` actions (used by MindRoom Chat) to add or remove controllers while keeping existing saved access intact. Run `mindroom desktop setup` (or the legacy macOS menu bar app) to re-pair or rotate an existing controller in place, or to replace a single-controller setup; when multiple controllers are configured, adding another agent requires `upsert_controller` or MindRoom Chat.
 - **Identity mismatch**: A device ID or Ed25519 mismatch is a hard failure; treat it as a rotation or possible substitution and do not bypass it.
 - **Stop**: `Ctrl+C` in the terminal or **Stop Access** in the macOS app stops the bridge and its shell commands.
-  An app or browser action already in progress can still finish, so observe local state before retrying it.
+  **Stop Access** blocks fresh browser input at the driver handoff, including follow-up input in an action paused at a JavaScript dialog. **Revoke** also blocks new input under the revoked grant; re-granting control does not resume that action.
+  If browser startup or tab setup is already in progress, the helper lets it finish or reach its existing browser timeout, then cleans up before reporting that access has stopped.
+  An app action or browser input already handed off can still take effect. If the outcome is unknown, observe local state before deciding what to do next; do not retry automatically.
 - **Stronger isolation**: Run the bridge in a dedicated operating-system account and expose only a non-sensitive desktop session.
 
 ### `!desktop`
@@ -476,9 +504,10 @@ Run these commands in a private Matrix room containing only you and one Desktop-
 !desktop disconnect confirm
 ```
 
-`!desktop setup` starts pairing, and `!desktop confirm` completes it with the exact command that local setup prints.
+`!desktop setup` starts manual pairing, and `!desktop confirm` completes it with the exact command that local setup prints.
 `!desktop rotate` starts the same flow while leaving the current pairing active until confirmation.
 `!desktop status`, or `!desktop` alone, reports whether a Desktop target is configured for you and this agent.
+In MindRoom Chat for macOS, bare `/desktop` opens the access sheet instead of reporting status. Subcommands such as `/desktop status` still go to the agent.
 `!desktop disconnect` asks for confirmation, and `!desktop disconnect confirm` removes your pairing for this agent, so its `desktop` calls need setup again.
 The agent can report setup status, but it cannot start, confirm, rotate, or disconnect pairing on your behalf.
 

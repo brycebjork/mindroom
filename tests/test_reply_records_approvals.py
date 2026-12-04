@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, cast
@@ -23,6 +24,7 @@ from mindroom.constants import (
     STREAM_STATUS_APPROVAL_PENDING,
     STREAM_STATUS_KEY,
     STREAM_STATUS_STREAMING,
+    TURN_RESTRICTIONS_KEY,
 )
 from mindroom.dispatch_source import SILENT_SCHEDULE_SOURCE_KIND
 from mindroom.event_journal import (
@@ -64,6 +66,7 @@ from mindroom.tool_system.events import (
 )
 from mindroom.tool_system.runtime_context import ToolRuntimeContext, get_tool_runtime_context, tool_runtime_context
 from mindroom.tool_system.tool_function import POLICY_CONFIRMATION_APPROVAL_TYPE
+from mindroom.turn_restrictions import AUTOMATION_WRITE_CAPABILITY, SLACK_WRITE_CAPABILITY
 from tests.agent_tool_helpers import tool_policy
 from tests.approval_continuation_helpers import dispatch_approval
 from tests.bot_helpers import make_test_agent_bot
@@ -99,6 +102,7 @@ if TYPE_CHECKING:
 
     from mindroom.bot import AgentBot
     from mindroom.event_journal import MatrixDelivery
+    from mindroom.event_journal.backend import Transaction
     from mindroom.message_target import MessageTarget
     from mindroom.reply_presentation import Presentation
     from mindroom.reply_turn.request import ResponseRequest
@@ -357,7 +361,8 @@ async def test_a_handoff_that_fails_after_its_pause_committed_writes_nothing_beh
         assert _sent_bodies(bot) == ["Thinking...", "Reading document"]
 
 
-async def test_stop_on_a_paused_reply_cancels_it_through_its_approval(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy_watch", [False, True], ids=["ordinary", "legacy-watch"])
+async def test_stop_on_a_paused_reply_cancels_it_through_its_approval(tmp_path: Path, *, legacy_watch: bool) -> None:
     """A Stop fences the approval with the turn's durable Stop; the settlement shows the note and ends the reply.
 
     Its card ends saying the reply was stopped.
@@ -365,6 +370,27 @@ async def test_stop_on_a_paused_reply_cancels_it_through_its_approval(tmp_path: 
     cards: list[MatrixDelivery] = []
     async with _approval_bot(tmp_path, requires_human=True, cards=cards) as bot:
         await _respond(bot)
+        if legacy_watch:
+            paused = await _reply(bot)
+            assert paused.current_span_id is None
+            assert "turn_restrictions" not in json.loads(paused.presentation)
+            continuation = await bot.journal_principal().approvals.approval_continuation_for_source("$event")
+            assert continuation is not None
+
+            def write_legacy_context(tx: Transaction) -> None:
+                key = (continuation.approval_id,)
+                row = tx.fetchone("SELECT context_json FROM approval_continuations WHERE approval_id = ?", key)
+                assert row is not None
+                saved = json.loads(row["context_json"])
+                del saved["origin"]["restrictions"]
+                saved["hook_source"] = "event_source:slack"
+                tx.execute(
+                    "UPDATE approval_continuations SET context_json = ? WHERE approval_id = ?",
+                    (json.dumps(saved), *key),
+                )
+
+            await bot._journal_store.backend.write(write_legacy_context)
+        assert current_span() is None
         with _journal_wakes(bot) as wakes:
             stop = await _stop(bot, "$sent1", 5)
             assert await asyncio.wait_for(stop, timeout=5)
@@ -378,6 +404,11 @@ async def test_stop_on_a_paused_reply_cancels_it_through_its_approval(tmp_path: 
         assert await bot.journal_principal().approvals.approval_continuation_for_source("$event") is None
         # The Stop keeps what the reply showed and adds its note, as on any reply.
         assert _sent_bodies(bot)[-1] == "Reading document\n\n**[Response cancelled by user]**"
+        if legacy_watch:
+            edit = bot.client.room_send.await_args.kwargs["content"]
+            assert edit["m.relates_to"]["rel_type"] == "m.replace"
+            expected = {"denied": sorted((AUTOMATION_WRITE_CAPABILITY, SLACK_WRITE_CAPABILITY))}
+            assert edit[TURN_RESTRICTIONS_KEY] == edit["m.new_content"][TURN_RESTRICTIONS_KEY] == expected
     [ended] = [card for card in cards if card.stage is DeliveryStage.FINAL]
     assert ended.payload["status"] == "expired"
     assert ended.payload["resolution_reason"] == "Tool approval request ended because the reply was stopped."
@@ -525,20 +556,19 @@ async def test_a_message_in_another_conversation_is_answered_while_an_approval_w
 
 
 async def test_a_restart_keeps_the_conversation_of_a_pending_approval_busy(tmp_path: Path) -> None:
-    """The bot that takes over holds the conversation of every approval still pending, before it replays anything."""
+    """A restarted bot holds pending approvals before replay but doesn't publish them as Working."""
     async with _approval_bot(tmp_path, requires_human=True) as bot:
         await _respond(bot)
+        target = _target()
+        assert target.resolved_thread_id not in bot.active_working_thread_ids_for_room(target.room_id)
         # A restart replaces the bot inside the runtime that owns the journal.
         restarted = make_test_agent_bot(bot.agent_user, orchestrator=cast("ReadyRuntime", bot.orchestrator))
-        assert not restarted._response_runner.lifecycle_coordinator.approval_holds(
-            _target().room_id,
-            _target().resolved_thread_id,
-        )
+        coordinator = restarted._response_runner.lifecycle_coordinator
+        assert not coordinator.approval_holds(target.room_id, target.resolved_thread_id)
         await restarted._take_over_replies()
-        assert restarted._response_runner.lifecycle_coordinator.approval_holds(
-            _target().room_id,
-            _target().resolved_thread_id,
-        )
+        assert coordinator.approval_holds(target.room_id, target.resolved_thread_id)
+        assert target.resolved_thread_id in restarted.active_thread_ids_for_room(target.room_id)
+        assert target.resolved_thread_id not in restarted.active_working_thread_ids_for_room(target.room_id)
 
 
 async def test_a_stopped_bot_holds_no_conversation_for_an_approval_that_pauses_later(tmp_path: Path) -> None:
@@ -1118,7 +1148,7 @@ async def test_a_failure_note_that_could_not_be_sent_is_resent_not_written_again
         before = (await _reply(bot)).reply_sequence
 
         flaky = _FlakyHomeserver(failures=2)
-        with patch("mindroom.delivery_gateway.send_message_outcome", new=flaky.send):
+        with patch("mindroom.delivery_gateway.send_frozen_outcome", new=flaky.send):
             assert not await runner.approvals._settle(failing, _CARD_PUBLICATION_FAILED)
             assert not await runner.approvals._settle(failing, _CARD_PUBLICATION_FAILED)
             assert await runner.approvals._settle(failing, _CARD_PUBLICATION_FAILED)
@@ -1166,7 +1196,7 @@ async def test_a_pause_whose_send_failed_once_still_waits_for_its_approval(tmp_p
                 return MatrixDeliveryFailure(MatrixDeliveryFailureKind.SEND_EXCEPTION, "homeserver hiccup")
             return await real_send(*args, **kwargs)
 
-        with patch("mindroom.delivery_gateway.send_message_outcome", new=refuse_the_pause_once):
+        with patch("mindroom.delivery_gateway.send_frozen_outcome", new=refuse_the_pause_once):
             await _respond(bot)
 
         assert failed == ["pause"]

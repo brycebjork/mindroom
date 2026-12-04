@@ -8,7 +8,7 @@ import json
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from mindroom.attachments.storage import (
     AttachmentRecord,
@@ -33,6 +33,7 @@ from mindroom.matrix.client_delivery import (
 )
 from mindroom.matrix.inline_media import register_inline_media
 from mindroom.matrix.media import resolve_image_mime_type
+from mindroom.matrix.provenance import TurnOutput
 from mindroom.matrix.runtime_media import RuntimeEncryptedMediaAttachment
 from mindroom.media_delivery import MAX_SOURCE_BYTES, image_result, media_error, view_agent_image
 from mindroom.path_confinement import open_regular_file_within_root
@@ -474,7 +475,9 @@ async def send_resolved_attachments(
         thread_id=thread_id,
         known_latest_thread_event_id=known_latest_thread_event_id,
     )
-    extra_content: dict[str, Any] = {SKIP_MENTIONS_KEY: True}
+    extra_content = {
+        SKIP_MENTIONS_KEY: True,
+    }
     if suppress_push:
         extra_content[SUPPRESS_PUSH_KEY] = True
     for attachment in attachments:
@@ -483,6 +486,7 @@ async def send_resolved_attachments(
                 context.client,
                 room_id,
                 attachment.local_path,
+                provenance=TurnOutput(context.turn_restrictions),
                 filename=attachment.filename,
                 mimetype=attachment.mime_type,
                 thread_id=thread_id,
@@ -497,6 +501,7 @@ async def send_resolved_attachments(
                 context.client,
                 room_id,
                 attachment,
+                provenance=TurnOutput(context.turn_restrictions),
                 thread_id=thread_id,
                 latest_thread_event_id=latest_thread_event_id,
                 extra_content=dict(extra_content),

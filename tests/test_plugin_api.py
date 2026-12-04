@@ -398,7 +398,7 @@ _SIGNATURES = {
         "runtime_attachment_ids, runtime_media_attachments, hooks, correlation_id, message_received_depth, "
         "orchestrator, tool_function_filter, persona, membership, membership_turn_id, source_kind, config_provider, "
         "cli_approval_handler, hook_source, tool_output_paths, tool_calls_shown, turn_id, parent_turn_id, "
-        "fork_parent_scopes, automation_origin)"
+        "fork_parent_scopes, automation_origin, *, turn_restrictions)"
     ),
     "ToolValue": "(*, content, structured_content, images, audios, videos, files)",
     "Toolkit": "(*, name, tools, instructions)",
@@ -419,7 +419,7 @@ _SIGNATURES = {
     "WorkerServiceState": "(state, port, exit_code)",
     "TurnOrigin": (
         "(transport_sender_id, requester_id, sender_entity_name, requester_entity_name, sender_kind, requester_kind, "
-        "intent, source_kind, trust, acts_for_requester, automation_origin)"
+        "intent, source_kind, trust, acts_for_requester, automation_origin, restrictions)"
     ),
     "atlassian_connection_oauth_provider": "(connection)",
     "automation": "(name, *, requires_file_memory)",
@@ -475,7 +475,10 @@ _SIGNATURES = {
     "resolve_turn_model": "(config, runtime_paths, scope, budget)",
     "shared_room_ids": "(context, *, contact_room_ok)",
     "stop_worker_service": "(context, service, target)",
-    "tool": "(function, /, *, name, description, returns, offer_background_after, offer_output_path, read_only)",
+    "tool": (
+        "(function, /, *, name, description, returns, offer_background_after, offer_output_path, read_only, "
+        "required_capability, capability_verifier, capability_error_formatter)"
+    ),
     "toolkit_functions": "(toolkit)",
     "write_agent_file": "(raw_path, payload, *, workspace_root, file_access)",
     "write_file_within_root": "(root, relative_path, payload, *, file_mode, dir_mode, exclusive)",
@@ -788,7 +791,7 @@ _ELSEWHERE_SIGNATURES = {
     "mindroom.plugin_http.RoomReader": "(user, members)",
     "mindroom.plugin_http.client_origins": "(connection)",
     "mindroom.plugin_http.client_rooms": "(request, candidates)",
-    "mindroom.plugin_http.client_stream": "(websocket, room_id, *, admit)",
+    "mindroom.plugin_http.client_stream": "(websocket, room_id, *, admit, allow_native_bearer, on_invalidation)",
     "mindroom.plugin_http.client_user_oauth_access_token": "(request, user, provider_id, agent_name)",
     "mindroom.plugin_http.event_source_emitter": "(request, source_id)",
     "mindroom.plugin_http.plugin_context": "(connection)",
@@ -810,7 +813,7 @@ _ELSEWHERE_SIGNATURES = {
 }
 
 # The plugin API version these pins describe, and their digest.
-_PINNED_VERSION = ((1, 50), "b14292d1e1cd2fa0aa4c73191bd57fccbb10c5df2cd385e383d58843b89380f8")
+_PINNED_VERSION = ((1, 53), "496f464554941b9db27690fb95820c5f12f004fafe586268ea807fd3b94bf860")
 
 
 def _is_enum(obj: object) -> bool:

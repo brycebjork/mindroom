@@ -51,6 +51,7 @@ from mindroom.inbound_turn_normalizer import DispatchPayload, _VoiceNormalizatio
 from mindroom.matrix.client_visible_messages import ResolvedVisibleMessage
 from mindroom.matrix.conversation_hydration import HYDRATED_PROMPT_WINDOW_MESSAGES
 from mindroom.matrix.conversation_reads import ConversationReader
+from mindroom.matrix.provenance import TurnOutput
 from mindroom.matrix.thread_history_result import ThreadHistoryResult, thread_history_result
 from mindroom.matrix.users import AgentMatrixUser
 from mindroom.message_target import MessageTarget
@@ -63,6 +64,7 @@ from mindroom.teams.formation import TeamIntent, TeamMemberStatus, TeamResolutio
 from mindroom.teams.spec import TeamMode
 from mindroom.turn_policy import DispatchPlan, PreparedDispatch, ResponseAction, TurnPolicy
 from mindroom.turn_record import TurnRecord
+from mindroom.turn_restrictions import UNRESTRICTED
 from mindroom.turn_store import ClaimContended, TurnClaim
 from mindroom.turns.dispatch import TurnDispatcher
 from tests.access_schema_support import with_current_room_member_access
@@ -107,6 +109,7 @@ if TYPE_CHECKING:
 
     from mindroom.reply_turn.request import ResponseRequest
     from mindroom.response_lifecycle import QueuedHumanNoticeReservation, _Conversation
+    from mindroom.turn_restrictions import TurnRestrictions
 
 
 @pytest.fixture
@@ -772,6 +775,7 @@ class TestAgentBot(AgentBotTestBase):
             message: str | None = None,
             *,
             requester_user_id: str,
+            restrictions: TurnRestrictions,
             extra_content: dict[str, Any] | None = None,
             media_events: list[object] | None = None,
             handled_turn: TurnRecord | None = None,
@@ -781,6 +785,7 @@ class TestAgentBot(AgentBotTestBase):
             assert message is None
             assert mid_turn_mode is MidTurnMode.AUTO
             assert requester_user_id == "@user:localhost"
+            assert not restrictions.is_restricted
             assert extra_content is None
             assert media_events is None
             assert handled_turn is not None
@@ -2322,6 +2327,7 @@ class TestAgentBot(AgentBotTestBase):
         assert resolution == "$error"
         bot._delivery_gateway.send_text.assert_awaited_once_with(
             SendTextRequest(
+                provenance=TurnOutput(UNRESTRICTED),
                 target=MessageTarget.resolve("!test:localhost", "$thread_root", "$event"),
                 response_text="⚠️ boom",
                 extra_content={
@@ -2448,6 +2454,7 @@ class TestAgentBot(AgentBotTestBase):
 
         assert bot._delivery_gateway.send_text.await_args.args == (
             SendTextRequest(
+                provenance=TurnOutput(UNRESTRICTED),
                 target=MessageTarget.resolve("!test:localhost", "$thread_root", "$event"),
                 response_text="⚠️ boom",
                 extra_content={
