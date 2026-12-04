@@ -12980,6 +12980,7 @@ Use it to pick a tool, configure its connection, and understand why a tool is un
 | [`garmin_connect`](#garmin_connect) | Sleep, heart rate, HRV, stress, Body Battery, steps, activities, and weigh-ins from Garmin Connect | Garmin email and password |
 | [`hevy`](#hevy) | Workouts, exercise history, and body measurements from Hevy, and routines written to it | Hevy API key (Hevy Pro) |
 | [`alpaca`](#alpaca) | Practice trading stocks and crypto with simulated money in an Alpaca paper account, plus market data | Alpaca Paper account API keys |
+| [`function_health`](#function_health) | Lab results, biomarker ranges, recommendations, and clinician notes from Function Health | Function Health email and password |
 
 ## Setup and Trust
 
@@ -13436,6 +13437,22 @@ In the Alpaca dashboard, switch to your Paper account, generate API keys, and sa
 | `api_key` | `password` | `null` | Paper account API key ID. |
 | `secret_key` | `password` | `null` | Paper account secret key. |
 | `stock_feed` | `text` | `iex` | Stock market data feed: `iex` or `sip`. |
+
+## [`function_health`]
+
+`function_health` reads your [Function Health](https://www.functionhealth.com) membership through `get_lab_results(category=None, search=None, out_of_range_only=False)`, `get_biomarker(name)`, `get_categories()`, `get_recommendations()`, `get_clinician_notes()`, `get_health_scores()` (biological age and BMI), `get_test_status()` (results still pending, completed rounds, upcoming lab visits), and `get_profile()`.
+Each result carries its value, units, test date, Function's optimal range, and the lab's reference range.
+Function Health shows only each biomarker's latest result, so earlier test rounds are not available.
+Function has no public API for members, and its official AI connector shares only summary counts, so the tool signs in like the [member site](https://my.functionhealth.com) and reads the same data it shows.
+Those endpoints are undocumented and can change without notice.
+The tool only reads; it never books, cancels, or changes anything.
+Save the email and password you use on the member site as `email` and `password` in the dashboard, or set `FUNCTION_HEALTH_EMAIL` and `FUNCTION_HEALTH_PASSWORD`.
+An account that signs in with Google or Apple needs a password set on the member site first.
+
+| Option | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `email` | `text` | `null` | Function Health sign-in email. |
+| `password` | `password` | `null` | Function Health password. |
 
 ## Related Docs
 

@@ -222,6 +222,9 @@ financial_datasets_api = [
 firecrawl = [
   "firecrawl-py>=3",
 ]
+function_health = [
+  "httpx>=0.27",
+]
 garmin_connect = [
   "garminconnect>=0.3.20",
 ]
