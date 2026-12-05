@@ -3,7 +3,7 @@ name: Build deployment image
 # with Sigstore; the server deploys only images whose signature names this workflow
 # file running on refs/heads/main. Since 2026-12-05 the server follows
 # brycebjork/mindroom-deployment (GitOps): the propose-deploy job pins the new
-# digest in its images.lock with a pull request that merges itself once that
+# digest in its images.lock with a pull request and merges it once that
 # repository's validate check passes (which verifies the signature again).
 
 on:
@@ -113,5 +113,8 @@ jobs:
           git push -q origin "$branch"
           gh pr create --repo brycebjork/mindroom-deployment --base main --head "$branch" \
             --title "Deploy MindRoom ${SHA:0:12}" \
-            --body "Signed build of https://github.com/brycebjork/mindroom/commit/${SHA}. Merges by itself when validate passes (it re-verifies the signature); the server deploys it within two minutes."
-          gh pr merge --repo brycebjork/mindroom-deployment "$branch" --auto --squash
+            --body "Signed build of https://github.com/brycebjork/mindroom/commit/${SHA}. The deploy-image workflow merges it when validate passes (it re-verifies the signature); the server deploys it within two minutes."
+          # mindroom-deployment has no branch protection (private, free plan): wait for its validate check, merge only if it passed.
+          sleep 15
+          gh pr checks --repo brycebjork/mindroom-deployment "$branch" --watch --fail-fast --interval 20 || { echo "validate failed; the pull request stays open"; exit 1; }
+          gh pr merge --repo brycebjork/mindroom-deployment "$branch" --squash --delete-branch
