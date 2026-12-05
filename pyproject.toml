@@ -416,6 +416,9 @@ replicate = [
 resend = [
   "resend",
 ]
+roborock = [
+  "python-roborock>=7.38,<8",
+]
 scheduler = []
 script = []
 scrapegraph = [
