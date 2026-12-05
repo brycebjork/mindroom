@@ -17,6 +17,7 @@ from mindroom.browser.browser_dom_snapshot import SNAPSHOT_JS
 from mindroom.browser.browser_snapshot_models import (
     REDACTED_VALUE,
     SnapshotElement,
+    bounded_snapshot_name,
     build_dialog_snapshot_elements,
     format_dialog_snapshot_text,
     is_sensitive_field,
@@ -537,7 +538,7 @@ def _fallback_rows_to_elements(rows: list[Any]) -> tuple[SnapshotElement, ...]:
             SnapshotElement(
                 ref=f"e{index}",
                 role=clean_str(row.get("role")) or "",
-                name=redact_secrets(clean_str(row.get("name")) or ""),
+                name=bounded_snapshot_name(clean_str(row.get("name")) or ""),
                 value=value,
                 selector=selector_value,
                 tag=clean_str(row.get("tag")) or "",
@@ -815,7 +816,15 @@ async def capture_screenshot(
 async def capture_pdf(tab: BrowserTabState) -> bytes:
     """Render one bound tab as PDF bytes."""
     _require_no_active_dialog(tab, "render a PDF")
-    return await dispatch_browser_input(tab.page.pdf)
+    check_browser_input()
+    try:
+        return await tab.page.pdf()
+    except playwright_error_types() as exc:
+        detail = str(exc).lower()
+        if "printing is not available" in detail or "only supported for headless" in detail:
+            msg = "PDF export is unsupported by this browser. Try headless Chromium."
+            raise ValueError(msg) from exc
+        raise
 
 
 def copy_within_limit(source: BinaryIO, output: BinaryIO, max_bytes: int) -> int:

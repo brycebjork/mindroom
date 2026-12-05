@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from uuid import uuid4
 
 from mindroom.desktop import macos_skylight, os_safety
-from mindroom.desktop.input import DESKTOP_SCROLL_DIRECTIONS, MINDROOM_APP_IDS
+from mindroom.desktop.input import DESKTOP_SCROLL_DIRECTIONS, is_mindroom_app
 from mindroom.desktop.macos_ax_activation import (
     CHROMIUM_APP_IDS,
     SPARSE_TREE_INTERACTIVE_THRESHOLD,
@@ -33,7 +33,7 @@ from mindroom.desktop.macos_ax_helpers import (
     rect_coords_from_ax_values,
     resolve_title_ui_element_text,
 )
-from mindroom.desktop.os_safety import is_protected_system_app, protected_security_app_error
+from mindroom.desktop.os_safety import is_protected_app, protected_security_app_error
 from mindroom.desktop.state_diff import AccessibilityStateDiff, diff_accessibility_states, diff_result_fields
 
 if TYPE_CHECKING:
@@ -518,10 +518,8 @@ class DesktopApp:
 
 
 def app_targetable(app_id: str, allowed_app_ids: frozenset[str], *, all_apps: bool) -> bool:
-    """Return whether an app may be targeted: saved or ``all_apps``, never MindRoom or protected security apps."""
-    if is_protected_system_app(app_id):
-        return False
-    return app_id in allowed_app_ids or (all_apps and app_id not in MINDROOM_APP_IDS)
+    """Return whether an app may be targeted: saved or ``all_apps``, never MindRoom or protected apps."""
+    return not (is_mindroom_app(app_id) or is_protected_app(app_id)) and (all_apps or app_id in allowed_app_ids)
 
 
 class AccessibilityBackend(Protocol):
@@ -787,16 +785,14 @@ class MacAccessibilityBackend:
             str(app.bundleIdentifier()): str(app.localizedName() or app.bundleIdentifier()) for app in applications
         }
         apps: list[DesktopApp] = []
-        listed = {app_id for app_id in self._allowed_app_ids if not is_protected_system_app(app_id)}
+        listed = set(self._allowed_app_ids)
         if self.all_apps:
             # Only apps with a Dock presence; background agents and XPC services stay reachable by bundle id.
-            regular = {
-                str(app.bundleIdentifier())
-                for app in applications
-                if app.activationPolicy() == 0 and not is_protected_system_app(str(app.bundleIdentifier()))
-            }
-            listed = listed | (regular - MINDROOM_APP_IDS) | {PRIMARY_SCREEN_APP_ID}
+            listed.update(str(app.bundleIdentifier()) for app in applications if app.activationPolicy() == 0)
+            listed.add(PRIMARY_SCREEN_APP_ID)
         for app_id in sorted(listed):
+            if not app_targetable(app_id, self._allowed_app_ids, all_apps=self.all_apps):
+                continue
             if app_id == PRIMARY_SCREEN_APP_ID:
                 apps.append(DesktopApp(app_id, "Primary Screen", True))
                 continue
@@ -1516,7 +1512,8 @@ class MacAccessibilityBackend:
             if not isinstance(raw_value, str):
                 msg = f"Accessibility element {element_index} has no readable text value."
                 raise AccessibilityError(msg)
-            location = raw_value.find(text)
+            # A redaction marker does not map to selectable source characters.
+            location = -1 if _contains_redacted_sensitive_text(raw_value) else raw_value.find(text)
             if location < 0:
                 msg = "Requested text was not found in the target element."
                 raise AccessibilityError(msg)
@@ -2396,7 +2393,7 @@ class MacAccessibilityBackend:
             window_element=window_element,
             window=window,
             window_id=resolved_window_id,
-            window_title=_bounded_text(raw_window_title),
+            window_title=_bounded_public_label(raw_window_title),
             raw_window_title=raw_window_title,
             windows=windows,
             attached_sheets=attached_sheets,
@@ -2466,7 +2463,7 @@ class MacAccessibilityBackend:
             elements=elements,
             truncated=truncated,
             window_id=resolved.window_id,
-            window_title=_bounded_text(raw_window_title),
+            window_title=_bounded_public_label(raw_window_title),
             windows=resolved.windows,
             has_attached_sheet=resolved.has_attached_sheet,
         )
@@ -2513,7 +2510,7 @@ class MacAccessibilityBackend:
         enabled = enabled_value if isinstance(enabled_value, bool) else None
         rect_coords = rect_coords_from_ax_values(self._services, attrs.get("position"), attrs.get("size"))
         bounds = DesktopRect(*rect_coords) if rect_coords is not None else None
-        placeholder = None if secure else _bounded_text(attrs.get("placeholder"))
+        placeholder = None if secure else _bounded_public_label(attrs.get("placeholder"))
         element = AccessibilityElement(
             index=index,
             depth=depth,
@@ -2526,7 +2523,7 @@ class MacAccessibilityBackend:
             settable=resolved_settable,
             bounds=bounds,
             actions=actions,
-            description=_bounded_text(raw_labels[1]),
+            description=_bounded_public_label(raw_labels[1]),
             focused=attrs.get("focused") is True,
             selected=attrs.get("selected") is True,
             busy=attrs.get("busy") is True,
@@ -2574,9 +2571,9 @@ class MacAccessibilityBackend:
         actions = _public_action_names(raw_actions)
         raw_labels = (attrs.get("title"), attrs.get("description"), attrs.get("help"), attrs.get("identifier"))
         linked_title: str | None = None
-        if _bounded_text(raw_labels[0]) is None and _bounded_text(raw_labels[1]) is None:
+        if _stripped_title(raw_labels[0]) is None and _stripped_title(raw_labels[1]) is None:
             linked_title = resolve_title_ui_element_text(self._services, reference, attrs.get("title_ui_element"))
-        name = _bounded_text(linked_title) if linked_title is not None else _first_bounded_text(raw_labels)
+        name = _bounded_public_label(linked_title) if linked_title is not None else _first_public_label(raw_labels)
         secure = _is_secure_role(role, subrole)
         raw_value = None if secure else attrs.get("value")
         value = _bounded_value(raw_value)
@@ -2633,12 +2630,14 @@ class MacAccessibilityBackend:
                 and not children
                 and not self._attribute_settable(reference, self._services.kAXValueAttribute)
             ):
-                child_text = _first_bounded_text((value, name))
+                child_text = _first_public_label((value, name))
                 merged = merge_flattened_static_text(
                     elements[parent_index].name,
                     child_text,
                     max_length=_MAX_TEXT_LENGTH,
                 )
+                if merged is not None:
+                    merged = _bounded_public_text(merged)
                 if merged != elements[parent_index].name:
                     elements[parent_index] = replace(elements[parent_index], name=merged)
                 continue
@@ -2653,7 +2652,7 @@ class MacAccessibilityBackend:
                 focused=attrs.get("focused") is True,
                 selected=attrs.get("selected") is True,
                 busy=attrs.get("busy") is True,
-                placeholder=None if secure else _bounded_text(attrs.get("placeholder")),
+                placeholder=None if secure else _bounded_public_label(attrs.get("placeholder")),
             )
             current_parent = parent_index
             if include:
@@ -2696,13 +2695,14 @@ class MacAccessibilityBackend:
             )
         if sheet_queue or queue or visited >= _MAX_VISITED_ELEMENTS:
             truncated = True
-        if truncated and app_element is not None and elements:
+        if app_element is not None and elements:
             elements, references, identities = self._preserve_focus_tree(
                 app_element,
                 root,
                 elements,
                 references,
                 identities,
+                graft=truncated,
             )
         return tuple(elements), tuple(references), tuple(identities), truncated, root_title
 
@@ -2713,6 +2713,8 @@ class MacAccessibilityBackend:
         elements: list[AccessibilityElement],
         references: list[object],
         identities: list[_MacElementIdentity],
+        *,
+        graft: bool,
     ) -> tuple[list[AccessibilityElement], list[object], list[_MacElementIdentity]]:
         chain_result = collect_focus_ancestor_chain(
             self._services,
@@ -2727,6 +2729,11 @@ class MacAccessibilityBackend:
         try:
             anchor_index = references.index(anchor_ref)
         except ValueError:
+            return elements, references, identities
+
+        if not missing_chain or not graft:
+            if not missing_chain and not elements[anchor_index].focused:
+                elements[anchor_index] = replace(elements[anchor_index], focused=True)
             return elements, references, identities
 
         pending_nodes: list[tuple[object, tuple[object, ...], int, tuple[Any, ...], bool | None]] = []
@@ -2750,7 +2757,7 @@ class MacAccessibilityBackend:
                     focused=attrs.get("focused") is True,
                     selected=attrs.get("selected") is True,
                     busy=attrs.get("busy") is True,
-                    placeholder=None if secure else _bounded_text(attrs.get("placeholder")),
+                    placeholder=None if secure else _bounded_public_label(attrs.get("placeholder")),
                 )
             if include:
                 pending_nodes.append((ref, running_ancestors, current_depth, meta, settable))
@@ -2804,7 +2811,7 @@ class MacAccessibilityBackend:
                 settable=settable,
                 index=index,
             )
-            elements.append(element)
+            elements.append(replace(element, focused=True) if ref == missing_chain[-1] else element)
             references.append(ref)
             identities.append(identity)
             parent_index = index
@@ -2979,7 +2986,7 @@ class MacAccessibilityBackend:
             is_focused = focused is not None and (
                 candidate == focused or (focused_window_id is not None and candidate_id == focused_window_id)
             )
-            title = _bounded_text(self._copy_attribute(candidate, self._services.kAXTitleAttribute))
+            title = _bounded_public_label(self._copy_attribute(candidate, self._services.kAXTitleAttribute))
             listed.append(DesktopWindowInfo(window_id=candidate_id, title=title, focused=is_focused))
         return tuple(listed)
 
@@ -3274,6 +3281,7 @@ class ScreenshotOnlyAccessibilityBackend:
                 app_id == PRIMARY_SCREEN_APP_ID,
             )
             for app_id in sorted(self._allowed_app_ids | ({PRIMARY_SCREEN_APP_ID} if self.all_apps else frozenset()))
+            if app_targetable(app_id, self._allowed_app_ids, all_apps=self.all_apps)
         ]
 
     def launch_app(self, app_id: str) -> None:
@@ -3490,7 +3498,9 @@ def _primary_screen_keyboard_guard() -> None:
 
 
 def _application_name(application: _RunningApplication, app_id: str) -> str:
-    return _bounded_text(application.localizedName()) or _bounded_text(app_id) or app_id[:_MAX_TEXT_LENGTH]
+    return (
+        _bounded_public_label(application.localizedName()) or _bounded_public_label(app_id) or app_id[:_MAX_TEXT_LENGTH]
+    )
 
 
 def _require_valid_activation_app_id(app_id: str) -> None:
@@ -3578,18 +3588,14 @@ def _is_interactive_element(element: AccessibilityElement) -> bool:
 
 
 def _element_matches_query(element: AccessibilityElement, query_lower: str) -> bool:
-    candidates: list[str] = [element.role]
-    if element.subrole is not None:
-        candidates.append(element.subrole)
-    if element.name is not None:
-        candidates.append(element.name)
-    if element.description is not None:
-        candidates.append(element.description)
-    if element.placeholder is not None:
-        candidates.append(element.placeholder)
-    if element.value is not None:
-        candidates.append(str(element.value))
-    return any(query_lower in candidate.lower() for candidate in candidates)
+    if any(query_lower in label.lower() for label in (element.role, element.subrole) if label is not None):
+        return True
+    return any(
+        query_lower in os_safety.redact_sensitive_text(candidate).lower()
+        if isinstance(candidate, str)
+        else candidate is not None and query_lower in str(candidate).lower()
+        for candidate in (element.name, element.description, element.placeholder, element.value)
+    )
 
 
 def _subtree_elements(
@@ -3768,8 +3774,10 @@ def _element_matches_wait_condition(
         return False
     if needle is None:
         return True
-    return (isinstance(element.name, str) and needle in element.name.casefold()) or (
-        isinstance(element.value, str) and needle in element.value.casefold()
+    return any(
+        needle in os_safety.redact_sensitive_text(candidate).casefold()
+        for candidate in (element.name, element.value)
+        if isinstance(candidate, str)
     )
 
 
@@ -3820,9 +3828,9 @@ def _enqueue_children(
     return truncated
 
 
-def _first_bounded_text(values: tuple[object, ...]) -> str | None:
+def _first_public_label(values: tuple[object, ...]) -> str | None:
     for value in values:
-        text = _bounded_text(value)
+        text = _bounded_public_label(value)
         if text is not None:
             return text
     return None
@@ -3855,9 +3863,22 @@ def _bounded_text(value: object) -> str | None:
     return stripped[:_MAX_TEXT_LENGTH]
 
 
+def _bounded_public_text(text: str) -> str:
+    redacted = os_safety.redact_sensitive_text(text)
+    if len(redacted) <= _MAX_TEXT_LENGTH:
+        return redacted
+    # The new end of the clipped string can also form a token boundary.
+    return os_safety.redact_sensitive_text(redacted[:_MAX_TEXT_LENGTH])[:_MAX_TEXT_LENGTH]
+
+
+def _bounded_public_label(value: object) -> str | None:
+    text = _stripped_title(value)
+    return None if text is None else _bounded_public_text(text)
+
+
 def _bounded_value(value: object) -> str | int | float | bool | None:
     if isinstance(value, str):
-        return value[:_MAX_TEXT_LENGTH]
+        return _bounded_public_text(value)
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -3870,10 +3891,7 @@ def _bounded_value(value: object) -> str | int | float | bool | None:
 def _contains_redacted_sensitive_text(raw_value: str) -> bool:
     if os_safety.redact_sensitive_text(raw_value) != raw_value:
         return True
-    if len(raw_value) <= _MAX_TEXT_LENGTH:
-        return False
-    bounded_value = raw_value[:_MAX_TEXT_LENGTH]
-    return os_safety.redact_sensitive_text(bounded_value) != bounded_value
+    return _bounded_public_text(raw_value) != raw_value[:_MAX_TEXT_LENGTH]
 
 
 def _is_secure_role(role: str, subrole: str | None) -> bool:

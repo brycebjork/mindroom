@@ -181,6 +181,7 @@ from .response_admission import ResponseAdmissionRefusedError, admitted_response
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+    from contextlib import AbstractAsyncContextManager
 
     from mindroom.active_runs import ActiveRunPublisher
     from mindroom.agent_cli.cli_approval_waits import CliWaiters
@@ -685,10 +686,26 @@ class ResponseRunner:
                             # Contacts are excluded, and a hosted ad hoc team does not write the host's history.
                             notify_response_finished=request.contact is None
                             and (response_kind != "team" or self.deps.agent_name in self.deps.runtime.config.teams),
+                            on_lock_wait=self._lock_wait_indicator(request),
                         )
             finally:
                 gate.response_identities.remove(identity)
                 self._in_flight_response_count -= 1
+
+    def _lock_wait_indicator(
+        self,
+        request: ResponseRequest,
+    ) -> Callable[[], AbstractAsyncContextManager[object]] | None:
+        """Show Working only while a visible human reply waits on a busy conversation lock."""
+        if (
+            self.active_runs is None
+            or request.quiet
+            or request.participation is not None
+            or request.contact is not None
+            or request.response_envelope.origin.active_human_requester_id is None
+        ):
+            return None
+        return partial(self.active_runs.track, request.room_id, request.thread_id)
 
     async def _run_locked_ending_span(
         self,
@@ -793,6 +810,7 @@ class ResponseRunner:
                     span,
                     error_text=error_text,
                     error_info=error_info,
+                    silent_schedule=handle.silent_schedule,
                     now_ns=now_ns,
                 ),
             )
@@ -839,6 +857,7 @@ class ResponseRunner:
             # replays them, or the resolution of the reply's earlier writes retries them.
             return Owned()
         slot.handle = handle
+        handle.silent_schedule = request.silent_schedule
         if handle.span.kind in {rl.SpanKind.REPLAY, rl.SpanKind.REGENERATION}:
             # The retained answer can include inputs no longer present in the replayed source revision.
             envelope = request.response_envelope
@@ -2656,6 +2675,7 @@ class ResponseRunner:
                 response_text=response_text,
                 identity=response_identity,
                 tool_trace=tool_trace if runtime.show_tool_calls else None,
+                hidden_tool_trace=tuple(tool_trace) if request.silent_schedule and not runtime.show_tool_calls else (),
                 extra_content=final_extra_content(),
             ),
         )

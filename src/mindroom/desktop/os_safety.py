@@ -29,6 +29,17 @@ PROTECTED_SECURITY_APP_IDS: frozenset[str] = frozenset(
     },
 )
 _PROTECTED_SECURITY_APP_IDS_LOWER = frozenset(app_id.lower() for app_id in PROTECTED_SECURITY_APP_IDS)
+# Direct targeting only. Seeing one of these apps does not block primary-screen access.
+_PASSWORD_MANAGER_PREFIXES = (
+    "com.1password.",
+    "com.agilebits.onepassword",
+    "com.bitwarden.desktop",
+    "com.bitwarden.beta.desktop",
+    "org.keepassxc.",
+    "com.dashlane.dashlane",
+    "me.proton.pass.",
+    "in.sinew.enpass",
+)
 _PROTECTED_WINDOW_OWNER_NAMES: dict[str, str] = {
     "securityagent": "com.apple.SecurityAgent",
     "localauthenticationuiagent": "com.apple.LocalAuthentication.UIAgent",
@@ -59,7 +70,7 @@ _SK_PREFIXED = r"sk-(?:proj-|ant-|svcacct-|live-|test-)(?=[A-Za-z0-9_-]*[0-9])[A
 _SK_BARE = r"sk-(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{20,}"
 _API_KEY_BODY = (
     rf"{_SK_PREFIXED}|{_SK_BARE}|sk_(?:live|test)_[A-Za-z0-9]{{16,}}"
-    r"|gh[po]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}"
+    r"|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{20,}"
 )
 _PEM_KEY_RE = (
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
@@ -70,13 +81,22 @@ _STATIC_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(rf"(?i)\bBearer\s+(?:{_BEARER_VALUE})"), "[REDACTED_BEARER]"),
     (re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])"), "[REDACTED_AWS_KEY]"),
     (re.compile(rf"(?<![A-Za-z0-9_-])(?:{_API_KEY_BODY})(?![A-Za-z0-9_-])"), "[REDACTED_API_KEY]"),
+    (
+        re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])"),
+        "[REDACTED_JWT]",
+    ),
 )
 _ASSIGNMENT_NAME_PATTERN = (
     r"(?:[A-Z0-9]+[_-])*(?:password|passwd|secret|api[_-]?key|access[_-]?token|"
     r"auth[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret)"
     r"(?:[_-](?:key|token|value|val|hash|pass|pwd|secret|access_key|id))?"
 )
-_SECRET_ASSIGN_RE = re.compile(rf"(?i)(\b{_ASSIGNMENT_NAME_PATTERN}(\s*[:=]\s*))([\"']?)([^\s\"'`,;}}{{]{{8,}})\3")
+# If the closing quote opens a nested assignment, redact through the end of that line.
+_SECRET_ASSIGN_RE = re.compile(
+    rf"(?i)(\b{_ASSIGNMENT_NAME_PATTERN}(\s*[:=]\s*))"
+    rf"(?:([\"'])((?:(?!\3)[^\r\n])*?(?P<nested>\b{_ASSIGNMENT_NAME_PATTERN}[^\S\r\n]*[:=][^\S\r\n]*)|"
+    r"(?:(?!\3)[^\r\n]){8,})\3(?(nested)[^\r\n]*)|([^\s\"'`,;}{]{8,}))",
+)
 _DOTTED_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _CREDIT_CARD_RE = re.compile(r"(?<![0-9A-Za-z])(?:\d[ -]?){12,18}\d(?![0-9A-Za-z])")
 _BENIGN_PLACEHOLDERS = frozenset(
@@ -91,7 +111,7 @@ _MESSAGING_APP_HINT = (
 )
 _MAIL_APP_HINT = (
     "Mail hint: verify To, CC, and Subject and focus the message body before typing; "
-    "confirm with the user before clicking Send or pressing send shortcuts (Cmd+Shift+D / Cmd+Return)."
+    "confirm with the user before sending."
 )
 _TERMINAL_APP_HINT = (
     "Terminal hint: prefer the desktop shell tool for running commands and reading full output; "
@@ -99,7 +119,7 @@ _TERMINAL_APP_HINT = (
 )
 _CODE_EDITOR_HINT = (
     "Code editor hint: prefer desktop file/shell tools for reading or editing files; "
-    "in the UI, use Cmd+Shift+P or Cmd+P instead of fragile sidebar tree clicks."
+    "in the UI, use the app menus for commands instead of fragile sidebar tree clicks."
 )
 _SPREADSHEET_APP_HINT = (
     "Spreadsheet hint: select an exact cell or formula bar before typing, commit entries with Return or Tab, "
@@ -114,7 +134,7 @@ _NON_CHROMIUM_BROWSER_HINT = (
     "use Cmd+L to focus the address bar, wait for pages to load, and confirm before form submissions or logins."
 )
 _ELECTRON_WORKSPACE_HINT = (
-    "Workspace hint: custom web views often expose sparse AX trees; prefer command palettes (Cmd+K / Cmd+P), "
+    "Workspace hint: custom web views often expose sparse AX trees; try a command palette (Cmd+K where supported), "
     "focus the target editor before typing, and verify edits via fresh state or screenshot."
 )
 
@@ -194,8 +214,14 @@ def is_protected_system_app(bundle_id: str) -> bool:
     return bundle_id.strip().lower() in _PROTECTED_SECURITY_APP_IDS_LOWER
 
 
+def is_protected_app(bundle_id: str) -> bool:
+    """Return whether an app is blocked from direct targeting, regardless of control scope."""
+    normalized = bundle_id.strip().lower()
+    return normalized in _PROTECTED_SECURITY_APP_IDS_LOWER or normalized.startswith(_PASSWORD_MANAGER_PREFIXES)
+
+
 def protected_security_app_error(bundle_id: str, *, via_primary_screen: bool = False) -> str:
-    """Return a clear fail-closed error for direct or primary-screen access to a protected macOS security app."""
+    """Return a clear refusal for direct app targeting or the primary-screen visibility guard."""
     if bundle_id == _SECURITY_CHECK_UNAVAILABLE:
         return "Primary-screen access is blocked because macOS could not verify whether a protected security app is visible."
     if via_primary_screen:
@@ -203,7 +229,8 @@ def protected_security_app_error(bundle_id: str, *, via_primary_screen: bool = F
             f"Primary-screen access is blocked while protected macOS security app {bundle_id!r} "
             "is frontmost or visible on screen."
         )
-    return f"Desktop application {bundle_id!r} is a protected macOS security app and cannot be observed or controlled."
+    kind = "macOS security app" if is_protected_system_app(bundle_id) else "password manager"
+    return f"Desktop application {bundle_id!r} is a protected {kind} and cannot be observed or controlled."
 
 
 def _resolve_owner_bundle_id(
@@ -417,9 +444,11 @@ def _is_luhn_valid(digits: str) -> bool:
 
 
 def _replace_secret_assignment(match: re.Match[str]) -> str:
-    prefix, sep, quote, value = match.group(1), match.group(2), match.group(3), match.group(4)
+    prefix, sep, quoted, quoted_value, nested, bare_value = match.groups()
+    quote = quoted or ""
+    value = quoted_value if quoted else bare_value
     if (
-        value.startswith("[REDACTED_")
+        re.fullmatch(r"\[REDACTED_[A-Z_]+\]", value) is not None
         or value.lower() in _BENIGN_PLACEHOLDERS
         or set(value) <= _MASK_CHARS
         or _DOTTED_IDENT_RE.fullmatch(value) is not None
@@ -430,9 +459,11 @@ def _replace_secret_assignment(match: re.Match[str]) -> str:
     has_sep = "_" in value or "-" in value
     is_tight_eq = sep == "="
     looks_secret = (
-        has_digit
+        nested is not None
+        or "[REDACTED_" in value  # A token rule may have masked only part of this assignment.
+        or has_digit
         or has_punct
-        or (bool(quote) and (has_sep or len(value) >= 12))
+        or (bool(quote) and (has_sep or len(value) >= 12 or any(ch.isspace() for ch in value)))
         or (is_tight_eq and (has_sep or len(value) >= 16))
     )
     return f"{prefix}{quote}[REDACTED_SECRET]{quote}" if looks_secret else match.group(0)
@@ -642,6 +673,7 @@ __all__ = [
     "find_visible_protected_security_app",
     "is_macos_screen_locked",
     "is_physical_escape_event",
+    "is_protected_app",
     "is_protected_system_app",
     "per_app_guidance_hint",
     "protected_security_app_error",
