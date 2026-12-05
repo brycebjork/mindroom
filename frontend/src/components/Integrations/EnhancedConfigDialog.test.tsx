@@ -637,4 +637,69 @@ describe("EnhancedConfigDialog string arrays", () => {
       });
     },
   );
+
+  it("stays open with the server's message when a save needs another step", async () => {
+    const onClose = vi.fn();
+    const onSuccess = vi.fn();
+    (global.fetch as any)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ credentials: {} }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: "pending",
+          message: "Beeper emailed a sign-in code to me@example.com.",
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: "success",
+          message: "Signed in to Beeper as @me:beeper.com.",
+        }),
+      });
+
+    render(
+      <EnhancedConfigDialog
+        open={true}
+        onClose={onClose}
+        service="beeper"
+        displayName="Beeper"
+        description="Beeper"
+        configFields={[
+          { name: "email", label: "Beeper email", type: "text", required: false },
+          { name: "login_code", label: "Sign-in code", type: "text", required: false },
+        ]}
+        onSuccess={onSuccess}
+      />,
+    );
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(document.getElementById("email") as HTMLInputElement, {
+      target: { value: "me@example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Configuration" }));
+    await waitFor(() => {
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "One more step",
+        description: "Beeper emailed a sign-in code to me@example.com.",
+      });
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    fireEvent.change(document.getElementById("login_code") as HTMLInputElement, {
+      target: { value: "123456" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Configuration" }));
+    await waitFor(() => {
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "Success!",
+        description: "Signed in to Beeper as @me:beeper.com.",
+      });
+      expect(onSuccess).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    });
+    const lastBody = JSON.parse((global.fetch as any).mock.calls[2][1].body);
+    expect(lastBody.credentials).toEqual({ email: "me@example.com", login_code: "123456" });
+  });
 });

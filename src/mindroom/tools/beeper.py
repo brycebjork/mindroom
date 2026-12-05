@@ -28,8 +28,32 @@ if TYPE_CHECKING:
             label="API address",
             type="url",
             required=False,
+            default="http://mindroom-beeper:23373",
+            description="Address of mindroom-beeper, Beeper Desktop, or Beeper Server",
+        ),
+        ConfigField(
+            name="email",
+            label="Beeper email",
+            type="text",
+            required=False,
             default=None,
-            description="Address of Beeper Desktop or Beeper Server, such as http://beeper:23373",
+            description="Email of your Beeper account; saving it asks Beeper to email you a sign-in code (mindroom-beeper only)",
+        ),
+        ConfigField(
+            name="login_code",
+            label="Sign-in code",
+            type="text",
+            required=False,
+            default=None,
+            description="Code from Beeper's sign-in email; save it together with your recovery key. Not stored.",
+        ),
+        ConfigField(
+            name="recovery_key",
+            label="Recovery key",
+            type="password",
+            required=False,
+            default=None,
+            description="Your Beeper recovery key (Beeper > Settings > Security), used once to verify MindRoom's device. Not stored.",
         ),
         ConfigField(
             name="access_token",
@@ -38,14 +62,18 @@ if TYPE_CHECKING:
             type="password",
             required=False,
             default=None,
-            description="Token from Beeper's Settings > Integrations > Approved connections",
+            description=(
+                "Filled in when you sign in through mindroom-beeper; for Beeper Desktop or Beeper Server, "
+                "paste a token from Settings > Integrations > Approved connections"
+            ),
         ),
     ],
     dependencies=["httpx"],
     docs_url="https://docs.mindroom.chat/tools/messaging-and-social/#beeper",
     helper_text=(
-        "Run [Beeper Desktop](https://www.beeper.com/download) or a headless Beeper Server where MindRoom can reach it, "
-        "create a token under Settings > Integrations > Approved connections, and paste the address and token here."
+        "With mindroom-beeper: enter your Beeper email and save, then enter the code Beeper emails you and your "
+        "recovery key and save again. With [Beeper Desktop](https://www.beeper.com/download) or Beeper Server: "
+        "leave the email empty and paste its address and a token from Settings > Integrations > Approved connections."
     ),
     function_names=(
         "edit_message",

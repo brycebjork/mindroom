@@ -348,11 +348,32 @@ export function EnhancedConfigDialog({
         );
       }
 
+      // Some services take a second step in the same dialog (such as a code
+      // sent by email): "pending" keeps the dialog open with the server's message.
+      const result = (await response.json().catch(() => ({}))) as {
+        status?: unknown;
+        message?: unknown;
+      };
+      const serverMessage =
+        typeof result.message === "string" && result.message.length > 0
+          ? result.message
+          : null;
+      if (result.status === "pending") {
+        toast({
+          title: "One more step",
+          description: serverMessage ?? "Fill in the remaining fields and save again.",
+        });
+        return;
+      }
+
       toast({
         title: "Success!",
-        description: `${displayName} has been ${
-          isEditing ? "updated" : "configured"
-        } successfully.`,
+        description:
+          serverMessage && !serverMessage.startsWith("Credentials saved for ")
+            ? serverMessage
+            : `${displayName} has been ${
+                isEditing ? "updated" : "configured"
+              } successfully.`,
       });
 
       onSuccess?.();

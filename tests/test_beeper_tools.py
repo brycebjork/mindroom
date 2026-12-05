@@ -77,7 +77,7 @@ async def test_missing_settings_explain_setup(monkeypatch: pytest.MonkeyPatch) -
     requests = _json_api(monkeypatch, 200, [])
     blank_token = " "  # noqa: S105
     for tools in (BeeperTools(access_token=TOKEN), BeeperTools(base_url=BASE_URL, access_token=blank_token)):
-        assert "Settings > Integrations" in await tools.list_accounts()
+        assert "Tools > Beeper" in await tools.list_accounts()
     assert requests == []
 
 

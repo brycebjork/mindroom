@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from mindroom.api import config_lifecycle
 from mindroom.api.credential_responses import filter_credentials_for_response, filter_oauth_client_config_for_response
+from mindroom.api.credential_save_hooks import apply_credential_save_hook
 from mindroom.api.credentials_oauth_policy import (
     OAuthCredentialServices,
     dashboard_credentials_for_save,
@@ -301,10 +302,11 @@ async def set_credentials(
     previous_embedder_runtime = _active_embedder_runtime(http_request, access)
 
     creds = access.credentials_for_save(service, payload.credentials, existing_credentials or {})
+    creds, status, message = await apply_credential_save_hook(service, creds, existing_credentials or {})
     access.save(service, creds)
     _handle_runtime_credential_change(previous_embedder_runtime)
 
-    return {"status": "success", "service": service, "message": f"Credentials saved for {service}"}
+    return {"status": status, "service": service, "message": message or f"Credentials saved for {service}"}
 
 
 @router.post("/{service}/api-key")
