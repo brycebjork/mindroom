@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -35,20 +36,27 @@ class _Cloud:
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     devices: list[Any] = field(default_factory=list)
     reject_session: bool = False
+    code_device: str | None = None
+    login_base_urls: list[str | None] = field(default_factory=list)
 
 
 class _FakeApiClient:
     cloud: _Cloud
 
-    def __init__(self, username: str, session: Any = None) -> None:  # noqa: ANN401, ARG002  # the real client's signature
+    def __init__(self, username: str, base_url: str | None = None, session: Any = None) -> None:  # noqa: ANN401, ARG002  # the real client's signature
         self.username = username
+        self.requested_base_url = base_url
+        self._device_identifier = secrets.token_urlsafe(16)  # random per client, like python-roborock
 
     async def request_code_v4(self) -> None:
         self.cloud.calls.append(("request_code", self.username))
+        self.cloud.code_device = self._device_identifier
 
     async def code_login_v4(self, code: str) -> Any:  # noqa: ANN401
         self.cloud.calls.append(("code_login", code))
-        if code != CODE:
+        self.cloud.login_base_urls.append(self.requested_base_url)
+        # Like Roborock, accept a code only from the device id that requested it.
+        if code != CODE or self._device_identifier != self.cloud.code_device:
             msg = "Invalid code"
             raise RoborockInvalidCode(msg)
         return roborock.UserData.from_dict(USER_DATA)
@@ -276,6 +284,7 @@ async def test_saved_code_signs_in_once_and_the_session_is_reused(
 
     assert first["vacuums"][0]["activity"] == "cleaning"
     assert [call[0] for call in cloud.calls].count("code_login") == 1
+    assert cloud.login_base_urls == [BASE_URL]
     assert ("connect", EMAIL, BASE_URL) in cloud.calls
     stored = _stored(credentials)
     assert stored["user_data"]["token"] == "t"  # noqa: S105  # fake token
@@ -332,9 +341,12 @@ async def test_status_summarizes_activity_in_the_users_time_zone(
     assert downstairs["run_in_progress"] is True
     assert downstairs["battery_percent"] == 74
     assert downstairs["current_run_minutes"] == 21
+    assert "last_run_minutes" not in downstairs
     assert downstairs["last_clean_ended"] == "2025-12-05T09:00-07:00"
     assert "error" not in downstairs
     assert upstairs["activity"] == "docked"
+    assert upstairs["last_run_minutes"] == 21
+    assert "current_run_minutes" not in upstairs
     assert cloud.calls[-1] == ("close",)
 
 
@@ -476,3 +488,26 @@ async def test_disconnected_vacuum_is_reported(cloud: _Cloud, credentials: Crede
 
     assert status["vacuums"][0]["activity"] == "unreachable"
     assert command.startswith("Qrevo did not connect through Roborock's cloud.")
+
+
+@pytest.mark.usefixtures("cloud")
+@pytest.mark.asyncio
+async def test_code_without_a_request_from_this_tool_is_refused_once(credentials: CredentialsManager) -> None:
+    """A code the tool did not ask for (for example from an app sign-in) fails once, then a new one is requested."""
+    first = await _tools(credentials, code=CODE).get_vacuum_status()
+    second = await _tools(credentials, code=CODE).get_vacuum_status()
+
+    assert first.startswith("Roborock did not accept that verification code")
+    assert second.startswith("Roborock emailed a verification code")
+
+
+@pytest.mark.asyncio
+async def test_map_without_rooms_says_why(credentials: CredentialsManager, cloud: _Cloud) -> None:
+    """An empty room list explains that rooms are set up in the Roborock app."""
+    _signed_in(credentials)
+    cloud.devices[0].v1_properties.rooms.rooms = []
+
+    result = json.loads(await _tools(credentials).list_rooms())
+
+    assert result["rooms"] == []
+    assert "Roborock app" in result["note"]

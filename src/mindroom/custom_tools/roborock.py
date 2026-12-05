@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -233,11 +234,24 @@ class RoborockTools(Toolkit):
                     user_data=UserData.from_dict(record["user_data"]),
                     base_url=record.get("base_url"),
                 )
-            client = RoborockApiClient(username=self._email, session=session)
+            client = self._api_client(session, record)
             code_fingerprint = _fingerprint(self._code)
             if self._code and code_fingerprint != record.get("used_code_sha256"):
                 return await self._sign_in_with_code(client, record, code_fingerprint)
             return await self._request_code(client, record)
+
+    def _api_client(self, session: aiohttp.ClientSession, record: dict[str, Any]) -> RoborockApiClient:
+        """Return a client that sends the device id and region the pending code was requested with.
+
+        Roborock accepts an emailed code only from the device id that asked for it.
+        python-roborock picks a random device id per client and has no parameter for it,
+        so the id is kept in the record and set on each client.
+        """
+        identifier = record.get("device_identifier") or secrets.token_urlsafe(16)
+        record["device_identifier"] = identifier
+        client = RoborockApiClient(username=self._email, base_url=record.get("code_base_url"), session=session)
+        client._device_identifier = identifier  # see the docstring
+        return client
 
     async def _sign_in_with_code(
         self,
@@ -251,7 +265,9 @@ class RoborockTools(Toolkit):
             user_data = await client.code_login_v4(self._code)
             base_url = await client.base_url
         except RoborockInvalidCode:
-            self._save({key: value for key, value in record.items() if key != "code_requested_at"})
+            self._save(
+                {key: value for key, value in record.items() if key not in {"code_requested_at", "code_base_url"}},
+            )
             msg = (
                 "Roborock did not accept that verification code, or it expired. Ask again to have Roborock email a "
                 "new code, then save the new code in the Roborock tool's settings."
@@ -268,7 +284,7 @@ class RoborockTools(Toolkit):
             self._save(record)
             msg = "Roborock has no account for that email. Check the email in the Roborock tool's settings."
             raise _RoborockError(msg) from None
-        record = {key: value for key, value in record.items() if key != "code_requested_at"}
+        record = {key: value for key, value in record.items() if key not in {"code_requested_at", "code_base_url"}}
         self._save({**record, "user_data": user_data.as_dict(), "base_url": base_url})
         return UserParams(username=self._email, user_data=user_data, base_url=base_url)
 
@@ -279,13 +295,14 @@ class RoborockTools(Toolkit):
             raise _RoborockError(_CODE_PENDING.format(email=self._email))
         try:
             await client.request_code_v4()
+            code_base_url = await client.base_url
         except RoborockAccountDoesNotExist:
             msg = "Roborock has no account for that email. Check the email in the Roborock tool's settings."
             raise _RoborockError(msg) from None
         except (RoborockTooFrequentCodeRequests, RoborockRateLimit):
             msg = "Roborock is refusing more verification codes for now. Wait an hour, then ask again."
             raise _RoborockError(msg) from None
-        self._save({**record, "code_requested_at": time.time()})
+        self._save({**record, "code_requested_at": time.time(), "code_base_url": code_base_url})
         raise _RoborockError(_CODE_SENT.format(email=self._email))
 
     # Connection.
@@ -401,18 +418,21 @@ class RoborockTools(Toolkit):
         state = _name(status.state)
         in_cleaning = _name(status.in_cleaning)
         dock_error = _name(status.dock_error_status)
+        activity = _activity(state, in_cleaning)
+        # The robot keeps the finished run's time and area until the next run starts.
+        run_label = "current_run" if activity in {"cleaning", "paused", "returning_to_dock"} else "last_run"
         row.update(
             _compact(
                 {
-                    "activity": _activity(state, in_cleaning),
+                    "activity": activity,
                     "state": state,
                     "run_in_progress": in_cleaning not in (None, "complete", "unknown"),
                     "run_type": in_cleaning if in_cleaning not in (None, "complete", "unknown") else None,
                     "battery_percent": status.battery,
                     "charging": status.is_battery_charging,
                     "progress_percent": status.clean_percent,
-                    "current_run_minutes": round(status.clean_time / 60) if status.clean_time is not None else None,
-                    "current_run_area_m2": status.square_meter_clean_area,
+                    f"{run_label}_minutes": round(status.clean_time / 60) if status.clean_time is not None else None,
+                    f"{run_label}_area_m2": status.square_meter_clean_area,
                     "error": status.error_code_name if status.error_code_name not in (None, "none") else None,
                     "dock_error": dock_error if dock_error not in (None, "ok", "none") else None,
                     "dock_state": _name(getattr(status, "dock_state", None)),
@@ -531,6 +551,12 @@ class RoborockTools(Toolkit):
             device, properties = self._one(devices, vacuum)
             await properties.rooms.refresh()
             rooms = [{"room_id": room.segment_id, "name": room.name} for room in properties.rooms.rooms or []]
+            if not rooms:
+                return {
+                    "vacuum": device.name,
+                    "rooms": [],
+                    "note": "The vacuum's current map has no rooms. Divide and name rooms on the map in the Roborock app.",
+                }
             return {"vacuum": device.name, "rooms": rooms}
 
         return await self._with_devices(use)
@@ -538,7 +564,9 @@ class RoborockTools(Toolkit):
     # Controls.
 
     async def _command(
-        self, vacuum: str | None, send: Callable[[RoborockDevice, PropertiesApi], Awaitable[str]]
+        self,
+        vacuum: str | None,
+        send: Callable[[RoborockDevice, PropertiesApi], Awaitable[str]],
     ) -> str:
         async def use(devices: list[RoborockDevice]) -> Any:  # noqa: ANN401
             device, properties = self._one(devices, vacuum)
