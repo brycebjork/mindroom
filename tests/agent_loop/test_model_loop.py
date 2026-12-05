@@ -15,6 +15,7 @@ from structlog.testing import capture_logs
 from mindroom.agent_loop.model_loop import (
     EMPTY_REQUEST,
     NO_HOOKS,
+    ContinueText,
     EndRun,
     LoopEnded,
     LoopHooks,
@@ -22,7 +23,7 @@ from mindroom.agent_loop.model_loop import (
     SendRequest,
     StreamSteerHook,
 )
-from mindroom.agent_loop.output_limit import CUT_OFF_TOOL_CALL_RESULT, output_limit_policy
+from mindroom.agent_loop.output_limit import _CUT_OFF_TOOL_CALL_RESULT, output_limit_policy
 from mindroom.agent_loop.run import resume_agent, resumed_record, run_agent
 from mindroom.agent_loop.tools import MAX_CONSECUTIVE_TOOL_FAILURES
 from mindroom.config.agent import AgentConfig
@@ -566,13 +567,13 @@ async def test_a_cut_off_response_records_and_announces_its_calls_without_runnin
 
     tool_messages = [message for message in messages if message.role == "tool"]
     assert [(m.tool_call_id, m.content, m.tool_call_error) for m in tool_messages] == [
-        ("c1", CUT_OFF_TOOL_CALL_RESULT, True),
-        ("c2", CUT_OFF_TOOL_CALL_RESULT, True),
+        ("c1", _CUT_OFF_TOOL_CALL_RESULT, True),
+        ("c2", _CUT_OFF_TOOL_CALL_RESULT, True),
     ]
     assert record.tools is not None
     assert [(tool.tool_call_id, tool.tool_name, tool.is_error, tool.result) for tool in record.tools] == [
-        ("c1", "add", True, CUT_OFF_TOOL_CALL_RESULT),
-        ("c2", "echo", True, CUT_OFF_TOOL_CALL_RESULT),
+        ("c1", "add", True, _CUT_OFF_TOOL_CALL_RESULT),
+        ("c2", "echo", True, _CUT_OFF_TOOL_CALL_RESULT),
     ]
     tool_events = [
         (type(event).__name__, event.call.tool_call_id)
@@ -622,7 +623,7 @@ async def test_the_tool_call_limit_refuses_counted_calls_and_caps_the_requests()
     ]
     assert len(model.requests) == 3
     assert len(model.turns) == 1
-    assert events[-1] == LoopEnded(paused=False)
+    assert events[-1] == LoopEnded(paused=False, stop_reason="max_tool_calls")
     assert [entry for entry in logs if entry["event"] == "tool_call_limit_reached"] == [
         {
             "event": "tool_call_limit_reached",
@@ -632,6 +633,32 @@ async def test_the_tool_call_limit_refuses_counted_calls_and_caps_the_requests()
             "model_requests": 3,
         },
     ]
+
+
+async def test_final_text_at_the_tool_request_cap_completes_without_a_limit_warning() -> None:
+    """A continuation hook cannot turn a finished text reply into a tool-budget stop."""
+    model = ScriptedModel(
+        [calls(tool_call("add", "c1", a=1, b=1)), calls(tool_call("add", "c2", a=2, b=2)), answer("Done")],
+    )
+    messages = _prompt()
+    notice = Message(role="user", content="Please continue.")
+
+    async def continue_after_text(state: LoopState, _turn: TurnCompleted) -> ContinueText:
+        assert state._request_limit == "max_tool_calls"
+        return ContinueText(notice)
+
+    with capture_logs() as logs:
+        events, record = await run_loop(
+            spec(model, toolkit(add), max_tool_calls_per_turn=1),
+            messages,
+            hooks=LoopHooks(continue_after_text=(continue_after_text,)),
+        )
+
+    assert record.content == "Done"
+    assert events[-1] == LoopEnded(paused=False)
+    assert len(model.requests) == 3
+    assert notice not in messages
+    assert not any(entry["event"] == "tool_call_limit_reached" for entry in logs)
 
 
 @pytest.mark.parametrize("gate", [None, ToolGate.POLICY], ids=["immediate", "approved"])

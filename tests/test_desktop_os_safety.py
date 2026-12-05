@@ -26,8 +26,8 @@ from mindroom.desktop.accessibility import (
     DesktopRect,
     DesktopWindowInfo,
     KeyboardTarget,
-    MacAccessibilityBackend,
-    ScreenshotOnlyAccessibilityBackend,
+    _MacAccessibilityBackend,
+    _ScreenshotOnlyAccessibilityBackend,
     app_targetable,
 )
 from mindroom.desktop.bridge import DesktopBridge, DesktopBridgePolicy, DesktopControllerPolicy, controller_journal_key
@@ -35,15 +35,15 @@ from mindroom.desktop.displays import DisplayGeometry
 from mindroom.desktop.input import normalize_key_chord
 from mindroom.desktop.macos_ax_activation import AXEnablementTracker
 from mindroom.desktop.os_safety import (
-    MINDROOM_SYNTHETIC_EVENT_USER_DATA,
-    PROTECTED_SECURITY_APP_IDS,
+    _MINDROOM_SYNTHETIC_EVENT_USER_DATA,
+    _PROTECTED_SECURITY_APP_IDS,
     SCREEN_LOCKED_ERROR,
     USER_INTERRUPTED_ERROR,
     DisplaySleepAssertion,
     EscapeInterruptMonitor,
+    _is_physical_escape_event,
     find_visible_protected_security_app,
     is_macos_screen_locked,
-    is_physical_escape_event,
     is_protected_system_app,
     per_app_guidance_hint,
     protected_security_app_error,
@@ -102,9 +102,9 @@ def _stub_bridge_transport(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 async def _handle(bridge: DesktopBridge, event: AuthenticatedToDeviceEvent) -> None:
     await bridge.on_to_device_event(event)
-    await bridge.execute_pending(shell_starts=False)
-    await bridge.execute_pending(shell_starts=True)
-    await bridge.deliver_pending()
+    await bridge._execute_pending(shell_starts=False)
+    await bridge._execute_pending(shell_starts=True)
+    await bridge._deliver_pending()
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ def test_protected_security_app_ids_and_targetability() -> None:
         "com.apple.Passwords",
         "com.apple.keychainaccess",
     }
-    assert expected == PROTECTED_SECURITY_APP_IDS
+    assert expected == _PROTECTED_SECURITY_APP_IDS
     for app_id in expected:
         assert is_protected_system_app(app_id) is True
         assert is_protected_system_app(app_id.lower()) is True
@@ -330,7 +330,7 @@ def test_find_visible_protected_security_app_handles_non_dict_mapping_bounds() -
     ("blocked_app", "error_label", "computer_scope"),
     [
         pytest.param("COM.1PASSWORD.1PASSWORD", "password manager", False, id="saved-1password"),
-        *((app_id, "macOS security app", True) for app_id in sorted(PROTECTED_SECURITY_APP_IDS)),
+        *((app_id, "macOS security app", True) for app_id in sorted(_PROTECTED_SECURITY_APP_IDS)),
         *(
             (app_id, "password manager", True)
             for app_id in (
@@ -460,7 +460,7 @@ def test_provider_and_accessibility_block_primary_screen_capture_and_input(monke
     visible_protected: str | None = None
     monkeypatch.setattr("mindroom.desktop.os_safety.find_visible_protected_security_app", lambda: visible_protected)
 
-    backend = ScreenshotOnlyAccessibilityBackend(frozenset({PRIMARY_SCREEN_APP_ID}), lambda: (800, 600))
+    backend = _ScreenshotOnlyAccessibilityBackend(frozenset({PRIMARY_SCREEN_APP_ID}), lambda: (800, 600))
     state = backend.get_app_state(PRIMARY_SCREEN_APP_ID)
 
     # 1. Accessibility prepare_capture / prepare_fallback / prepare_keyboard fail closed.
@@ -689,6 +689,7 @@ async def test_bridge_holds_display_sleep_assertion_only_during_control_executio
             element_index: int,
             click_count: int = 1,
             modifiers: list[str] | tuple[str, ...] = (),
+            is_interrupted: Callable[[], bool] | None = None,
         ) -> None:
             events.append("click_element")
             super().click_element(
@@ -697,6 +698,7 @@ async def test_bridge_holds_display_sleep_assertion_only_during_control_executio
                 element_index=element_index,
                 click_count=click_count,
                 modifiers=modifiers,
+                is_interrupted=is_interrupted,
             )
 
         def launch_app(self, app_id: str) -> None:
@@ -1031,25 +1033,28 @@ def test_is_physical_escape_event_filters_synthetic_and_non_escape() -> None:
     """Only physical Escape key-down events trigger; MindRoom synthetic and other keys are ignored."""
     quartz, _ = _fake_escape_quartz()
     physical_esc = {9: 53, 42: 0, 41: 0, 45: 1}
-    assert is_physical_escape_event(quartz, quartz.kCGEventKeyDown, physical_esc, own_pid=9999) is True
+    assert _is_physical_escape_event(quartz, quartz.kCGEventKeyDown, physical_esc, own_pid=9999) is True
 
     # Tagged synthetic Esc is ignored.
     tagged_esc = dict(physical_esc)
     tag_macos_synthetic_event(quartz, tagged_esc)
-    assert tagged_esc[42] == MINDROOM_SYNTHETIC_EVENT_USER_DATA
-    assert is_physical_escape_event(quartz, quartz.kCGEventKeyDown, tagged_esc, own_pid=9999) is False
+    assert tagged_esc[42] == _MINDROOM_SYNTHETIC_EVENT_USER_DATA
+    assert _is_physical_escape_event(quartz, quartz.kCGEventKeyDown, tagged_esc, own_pid=9999) is False
 
     # Same-PID synthetic Esc (e.g. pyautogui) is ignored.
     assert (
-        is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 53, 42: 0, 41: 9999, 45: 1}, own_pid=9999) is False
+        _is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 53, 42: 0, 41: 9999, 45: 1}, own_pid=9999)
+        is False
     )
     # Private event-source synthetic Esc is ignored.
     assert (
-        is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 53, 42: 0, 41: 0, 45: -1}, own_pid=9999) is False
+        _is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 53, 42: 0, 41: 0, 45: -1}, own_pid=9999) is False
     )
     # Non-Esc key or key-up is ignored.
-    assert is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 36, 42: 0, 41: 0, 45: 1}, own_pid=9999) is False
-    assert is_physical_escape_event(quartz, 11, physical_esc, own_pid=9999) is False
+    assert (
+        _is_physical_escape_event(quartz, quartz.kCGEventKeyDown, {9: 36, 42: 0, 41: 0, 45: 1}, own_pid=9999) is False
+    )
+    assert _is_physical_escape_event(quartz, 11, physical_esc, own_pid=9999) is False
 
 
 def test_escape_interrupt_monitor_default_tap_debounce_restart_race_and_unavailable(
@@ -1153,6 +1158,7 @@ def _make_escape_bridge(
             element_index: int,
             click_count: int = 1,
             modifiers: list[str] | tuple[str, ...] = (),
+            is_interrupted: Callable[[], bool] | None = None,
         ) -> None:
             armed_during_click.append(bool(bridge_ref[0].local_status()["escape_kill_switch_armed"]))
             super().click_element(
@@ -1161,6 +1167,7 @@ def _make_escape_bridge(
                 element_index=element_index,
                 click_count=click_count,
                 modifiers=modifiers,
+                is_interrupted=is_interrupted,
             )
             if interrupt_on_click and callable(captured_callback[0]):
                 captured_callback[0]()
@@ -1195,7 +1202,7 @@ async def test_bridge_escape_kill_switch_never_arms_idle_and_reports_unarmed_hon
     assert bridge.local_status()["escape_kill_switch_armed"] is False
     assert callable(captured_callback[0])
     captured_callback[0]()
-    assert bridge.user_interrupted is False
+    assert bridge._user_interrupted is False
     assert bridge.local_status()["control_available"] is True
     assert bridge.local_status()["control_scope"] == "computer"
 
@@ -1272,7 +1279,7 @@ async def test_bridge_escape_kill_switch_aborts_in_flight_batch_and_resumes_afte
     assert batch_resp.result["completed_steps"] == 1
     assert batch_resp.result["total_steps"] == 2
     assert len([call for call in provider.calls if call[0] == "click_element"]) == 1
-    assert bridge.user_interrupted is True
+    assert bridge._user_interrupted is True
     assert bridge.local_status()["control_available"] is True
     assert bridge.local_status()["control_scope"] == scope
     assert bridge.local_status()["escape_kill_switch_armed"] is False
@@ -1298,7 +1305,7 @@ async def test_bridge_escape_kill_switch_aborts_in_flight_batch_and_resumes_afte
     transport.reset_mock()
     await _handle(bridge, _event(_command("get_app_state", request_id="r5", sequence=5)))
     assert _response(transport).ok is True
-    assert bridge.user_interrupted is False
+    assert bridge._user_interrupted is False
 
     # Control resumes with the existing grant.
     transport.reset_mock()
@@ -1501,9 +1508,10 @@ async def test_bridge_escape_aborts_in_flight_multichunk_type_text_before_next_c
     assert resp.result["interrupted_by_user"] is True
     assert resp.result["requires_requery"] is True
     assert resp.result["action_outcome"] == "unknown"
-    assert bridge.user_interrupted is True
+    assert bridge._user_interrupted is True
 
-    # 2. Re-observe primary-screen (clears user_interrupted) and test _type_macos_unicode (20-char chunks; 50 chars = 3 chunks).
+    # 2. Re-observe primary-screen, clear user_interrupted, then interrupt the HID route after 16 UTF-16 units.
+    first_chunk = "X" * 14 + "🙂"
     transport.reset_mock()
     await _handle(
         bridge,
@@ -1517,7 +1525,7 @@ async def test_bridge_escape_aborts_in_flight_multichunk_type_text_before_next_c
         ),
     )
     ps_state_id = _response(transport).result["state"]["state_id"]
-    assert bridge.user_interrupted is False
+    assert bridge._user_interrupted is False
 
     transport.reset_mock()
     await _handle(
@@ -1530,13 +1538,13 @@ async def test_bridge_escape_aborts_in_flight_multichunk_type_text_before_next_c
                 parameters={
                     "app": PRIMARY_SCREEN_APP_ID,
                     "state_id": ps_state_id,
-                    "text": "X" * 20 + "Y" * 20 + "Z" * 10,
+                    "text": first_chunk + "Y" * 16 + "Z" * 16,
                 },
             ),
         ),
     )
     ps_resp = _response(transport)
-    assert [ev["text"] for ev in hid_posted] == ["X" * 20, "X" * 20]
+    assert [ev["text"] for ev in hid_posted] == [first_chunk, first_chunk]
     assert ps_resp.ok is False
     assert ps_resp.error == USER_INTERRUPTED_ERROR
     assert ps_resp.result["interrupted_by_user"] is True
@@ -2477,7 +2485,7 @@ def test_select_text_rejects_numeric_offsets_on_redacted_fields_and_allows_plain
     for ref in ("bearer_field", "api_key_field", "plain_field"):
         services.settable_attributes[ref] = {"value", "focused", "AXSelectedTextRange"}
 
-    backend = object.__new__(MacAccessibilityBackend)
+    backend = object.__new__(_MacAccessibilityBackend)
     backend._allowed_app_ids = frozenset({"com.example.Editor"})
     backend._screen_size = lambda: (1920, 1080)
     backend._services = services
@@ -2608,7 +2616,7 @@ async def test_bridge_stop_keeps_escape_monitor_and_sleep_assertion_armed_until_
                 ),
             ),
         )
-        exec_task = asyncio.create_task(bridge.execute_pending(shell_starts=False))
+        exec_task = asyncio.create_task(bridge._execute_pending(shell_starts=False))
         await asyncio.wait_for(worker_entered.wait(), timeout=5.0)
 
         stop_task = asyncio.create_task(bridge.stop())
@@ -2651,6 +2659,7 @@ async def test_bridge_batch_screen_lock_skips_follow_up_and_observe_fails_closed
             element_index: int,
             click_count: int = 1,
             modifiers: list[str] | tuple[str, ...] = (),
+            is_interrupted: Callable[[], bool] | None = None,
         ) -> None:
             nonlocal locked
             super().click_element(
@@ -2659,6 +2668,7 @@ async def test_bridge_batch_screen_lock_skips_follow_up_and_observe_fails_closed
                 element_index=element_index,
                 click_count=click_count,
                 modifiers=modifiers,
+                is_interrupted=is_interrupted,
             )
             locked = True
 
@@ -2759,6 +2769,7 @@ def _make_multi_controller_escape_bridge(
             element_index: int,
             click_count: int = 1,
             modifiers: list[str] | tuple[str, ...] = (),
+            is_interrupted: Callable[[], bool] | None = None,
         ) -> None:
             super().click_element(
                 app_id=app_id,
@@ -2766,6 +2777,7 @@ def _make_multi_controller_escape_bridge(
                 element_index=element_index,
                 click_count=click_count,
                 modifiers=modifiers,
+                is_interrupted=is_interrupted,
             )
             if callable(captured_callback[0]):
                 captured_callback[0]()
@@ -2831,7 +2843,7 @@ async def test_bridge_escape_requery_gate_is_scoped_per_controller(
             },
         )
         assert (await send(ctrl_a, batch_cmd)).error == USER_INTERRUPTED_ERROR
-        assert bridge.user_interrupted is True
+        assert bridge._user_interrupted is True
         assert bridge.local_status()["controllers"][key_a]["interrupted_by_user"] is True
         assert "interrupted_by_user" not in bridge.local_status()["controllers"][key_b]
 
@@ -2862,7 +2874,7 @@ async def test_bridge_escape_requery_gate_is_scoped_per_controller(
 
         # Controller A's own get_app_state clears Controller A's gate so A can resume control.
         assert (await send(ctrl_a, _command("get_app_state", request_id="a-5", sequence=5))).ok is True
-        assert bridge.user_interrupted is False
+        assert bridge._user_interrupted is False
         assert "interrupted_by_user" not in bridge.local_status()["controllers"][key_a]
         assert (await send(ctrl_a, _command("launch_app", request_id="a-6", sequence=6))).ok is True
     finally:

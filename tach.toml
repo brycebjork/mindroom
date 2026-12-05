@@ -40,6 +40,11 @@ visibility = [
 path = "mindroom.knowledge.readers"
 depends_on = ["mindroom.knowledge.chunking"]
 
+# The indexer surfaces the exception's class name in its knowledge status diagnostic.
+[[interfaces]]
+from = ["mindroom.knowledge.readers"]
+expose = ["KnowledgeReadError", "ensure_reader_available", "read_knowledge_file"]
+
 [[modules]]
 path = "mindroom.knowledge.chunking"
 depends_on = ["mindroom.knowledge.memory_entries"]
@@ -984,6 +989,7 @@ depends_on = [
     "mindroom.background_tasks",
     "mindroom.error_handling",
     "mindroom.logging_config",
+    "mindroom.usage.storage",
 ]
 visibility = [
     "mindroom.agent_cli.delegation",
@@ -1201,6 +1207,7 @@ depends_on = [
     "mindroom.session_storage.store",
 ]
 visibility = [
+    "mindroom.headless",
     "mindroom.knowledge_graph.legacy_ingestion",
     "mindroom.memory.legacy_auto_flush",
     "mindroom.helper_usage",
@@ -2041,6 +2048,7 @@ visibility = [
     "mindroom.desktop.credentials",
     "mindroom.desktop.pairing_receiver",
     "mindroom.egress_broker",
+    "mindroom.egress_broker.secrets",
     "mindroom.github_client",
     "mindroom.knowledge.git_source",
     "mindroom.knowledge.refresh_policy",
@@ -2780,6 +2788,8 @@ depends_on = [
     "mindroom.api.oauth",
     "mindroom.egress_broker",
     "mindroom.egress_broker.env",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
 ]
 
 [[modules]]
@@ -2793,6 +2803,8 @@ depends_on = [
     "mindroom.credentials.manager",
     "mindroom.egress_broker",
     "mindroom.egress_broker.env",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
     "mindroom.oauth.service",
     "mindroom.workers.backend",
     "mindroom.logging_config",
@@ -3119,6 +3131,8 @@ depends_on = [
     "mindroom.config.egress_presets",
     "mindroom.config.main",
     "mindroom.egress_broker",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
     "mindroom.oauth.credential_lifecycle",
     "mindroom.tool_system.plugins",
     "mindroom.credentials.manager",
@@ -3332,6 +3346,11 @@ depends_on = [
     "mindroom.requester_identity",
 ]
 
+# Keep the nested script check response component name stable in OpenAPI.
+[[interfaces]]
+from = ["mindroom.api.room_triggers"]
+expose = ["ScriptCheckSummary", "client_router", "router"]
+
 [[modules]]
 path = "mindroom.voice_calls"
 depends_on = [
@@ -3368,7 +3387,8 @@ path = "mindroom.api.secret_requests"
 depends_on = [
     "mindroom.api.config_lifecycle",
     "mindroom.api.egress_status",
-    "mindroom.egress_broker",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
     "mindroom.plugin_http",
     "mindroom.logging_config",
     "mindroom.secret_requests",
@@ -3712,6 +3732,39 @@ depends_on = [
     "mindroom.script_sdk",
     "mindroom.script_runs.launch_contract",
     "mindroom.script_runs.transport",
+]
+
+[[interfaces]]
+from = ["mindroom.workflow"]
+expose = [
+    "AgentError",
+    "PartialFailure",
+    "Session",
+    "ShellResult",
+    "ToolError",
+    "WorkflowError",
+    "agent",
+    "ask_user",
+    "describe_tool",
+    "foreach",
+    "inbox",
+    "list_tools",
+    "log",
+    "now",
+    "parallel",
+    "phase",
+    "random",
+    "record_inline_calls",
+    "run",
+    "run_workflow",
+    "search_tools",
+    "send",
+    "shell",
+    "sleep",
+    "sleep_until",
+    "spawn",
+    "state",
+    "tool",
 ]
 
 [[modules]]
@@ -6692,6 +6745,81 @@ visibility = [
     "mindroom.prompt_templates",
 ]
 
+[[interfaces]]
+from = ["mindroom.prompts"]
+expose = [
+    "AGENT_IDENTITY_CONTEXT_TEMPLATE",
+    "AVATAR_AGENT_SYSTEM_PROMPT",
+    "AVATAR_CHARACTER_STYLE",
+    "AVATAR_ROOM_STYLE",
+    "AVATAR_ROOM_SYSTEM_PROMPT",
+    "AVATAR_TEAM_SYSTEM_PROMPT",
+    "BACKGROUND_JOBS_CONTINUED_NOTICE",
+    "BACKGROUND_JOBS_ENDED_NOTICE",
+    "BACKGROUND_JOBS_FOLLOW_UP_PROMPT",
+    "BACKGROUND_JOBS_SILENT_FOLLOW_UP_PROMPT",
+    "CODEX_DEFAULT_INSTRUCTIONS",
+    "COMPACTION_SUMMARY_PROMPT",
+    "CROSS_ROOM_THREAD_FORK_CONTEXT_TEMPLATE",
+    "CURRENT_MESSAGE_PROMPT_INTRO",
+    "DATETIME_CONTEXT_TEMPLATE",
+    "DELEGATE_BACKGROUND_JOB_INSTRUCTIONS",
+    "DELEGATE_TOOLKIT_INSTRUCTIONS_TEMPLATE",
+    "DREAMING_PROMPT_TEMPLATE",
+    "DREAMING_VERIFY_TEMPLATE",
+    "DYNAMIC_TOOLING_INSTRUCTION_TEMPLATE",
+    "EGRESS_CREDENTIALS_PROMPT",
+    "EXPLORATION_FIX_EXCEPTION",
+    "EXPLORATION_FIX_STEP",
+    "EXPLORATION_PROMPT_TEMPLATE",
+    "FILE_MEMORY_ENTRYPOINT_HEADER_TEMPLATE",
+    "FILE_MEMORY_ENTRYPOINT_KEPT_COPY_NOTICE",
+    "HEADLESS_AGENT_IDENTITY_CONTEXT_TEMPLATE",
+    "HIDDEN_TOOL_CALLS_PROMPT",
+    "INLINE_MEDIA_FALLBACK_PROMPT",
+    "INTERACTIVE_QUESTION_PROMPT",
+    "IN_PROGRESS_PARTIAL_REPLY_HEADER",
+    "MEMORY_AUTO_FLUSH_EXTRACT_PROMPT_TEMPLATE",
+    "MEMORY_CONTEXT_PROMPT_TEMPLATE",
+    "MEMORY_EXISTING_SNIPPETS_TEMPLATE",
+    "MEMORY_NO_EXISTING_SNIPPETS",
+    "NATIVE_TOOL_SEARCH_INSTRUCTION_TEMPLATE",
+    "OPENAI_COMPAT_AGENT_IDENTITY_CONTEXT_TEMPLATE",
+    "OPENAI_COMPAT_HISTORY_GUIDANCE",
+    "OPENAI_COMPAT_TEAM_LEADER_IDENTITY_CONTEXT_TEMPLATE",
+    "OUTPUT_REDIRECT_PROMPT",
+    "PERSONALITY_CONTEXT_SECTION_HEADING",
+    "PRELOAD_FILE_CUT_MARKER_TEMPLATE",
+    "PROMPT_CURATION_PROMPT_TEMPLATE",
+    "PROMPT_CURATION_RECHECK_TEMPLATE",
+    "PROMPT_DEFAULTS",
+    "PROMPT_DEFAULT_NAMES",
+    "PROMPT_TEMPLATE_FIELDS",
+    "QUEUED_MESSAGE_NOTICE_TEXT",
+    "ROOM_INSTRUCTIONS_TEMPLATE",
+    "ROUTER_AGENT_SELECTION_PROMPT_TEMPLATE",
+    "ROUTER_THREAD_CONTEXT_HEADER",
+    "SECRET_TOOLS_PROMPT",
+    "SKILLS_TOOL_USAGE_PROMPT",
+    "SKILL_REVIEW_PROMPT",
+    "SUBAGENT_IDENTITY_CONTEXT_TEMPLATE",
+    "SUBAGENT_RESTART_CONTINUATION_PROMPT",
+    "SUBAGENT_UPDATE_FOLLOW_UP_PROMPT",
+    "TEAM_LEADER_IDENTITY_CONTEXT_TEMPLATE",
+    "TEAM_MODE_SELECTION_PROMPT_TEMPLATE",
+    "TEMPORARY_SECRETS_PROMPT",
+    "THREAD_FORK_CONTEXT_TEMPLATE",
+    "THREAD_HISTORY_OMITTED_MARKER_TEMPLATE",
+    "THREAD_SUMMARY_CURRENT_TITLE_TEMPLATE",
+    "THREAD_SUMMARY_INSTRUCTIONS",
+    "THREAD_SUMMARY_KEEP_INSTRUCTIONS",
+    "THREAD_SUMMARY_REJECTED_TITLE_TEMPLATE",
+    "THREAD_SUMMARY_ROOM_INSTRUCTIONS_TEMPLATE",
+    "THREAD_SUMMARY_USER_PROMPT_TEMPLATE",
+    "VOICE_TRANSCRIPTION_NORMALIZER_PROMPT_TEMPLATE",
+    "WORKSPACE_SKILL_AUTHORING_PROMPT",
+]
+
 [[modules]]
 path = "mindroom.topic_generator"
 depends_on = [
@@ -9102,6 +9230,7 @@ depends_on = [
     "mindroom.tool_system.plugin_imports",
     "mindroom.tool_system.plugin_room_access",
     "mindroom.tool_system.plugins",
+    "mindroom.tool_system.progress",
     "mindroom.tool_system.registration",
     "mindroom.tool_system.runtime_context",
     "mindroom.tool_system.tool_function",
@@ -9157,6 +9286,16 @@ depends_on = [
 ]
 # Plugins' own test suites import it; MindRoom never does.
 visibility = []
+
+[[interfaces]]
+from = ["mindroom.plugin_testing"]
+expose = [
+    "LoadedPlugin",
+    "Room",
+    "SentMessage",
+    "TurnRefused",
+    "load_plugin",
+]
 
 [[modules]]
 path = "mindroom.plugin_check"
@@ -9247,11 +9386,12 @@ path = "mindroom.egress_broker"
 depends_on = [
     "mindroom.atomic_file",
     "mindroom.config.egress_broker",
-    "mindroom.config.egress_presets",
     "mindroom.constants",
-    "mindroom.credentials.policy",
     "mindroom.egress_broker.ca",
     "mindroom.egress_broker.env",
+    "mindroom.egress_broker.rules",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
     "mindroom.github_app_auth",
     "mindroom.oauth.credential_lifecycle",
     "mindroom.tool_system.placement",
@@ -9280,12 +9420,82 @@ visibility = [
     "mindroom.api.egress_broker",
     "mindroom.api.egress_credentials",
     "mindroom.api.egress_status",
-    "mindroom.api.secret_requests",
     "mindroom.custom_tools.egress_credentials",
     "mindroom.orchestrator",
     "mindroom.tool_system.sandbox_proxy",
     "mindroom.tool_system.tool_hooks",
 ]
+
+[[modules]]
+path = "mindroom.egress_broker.rules"
+depends_on = ["mindroom.config.egress_broker", "mindroom.egress_broker.secrets"]
+visibility = ["mindroom.egress_broker", "mindroom.egress_broker.user_services"]
+
+[[modules]]
+path = "mindroom.egress_broker.secrets"
+depends_on = ["mindroom.credentials.manager", "mindroom.credentials.policy"]
+visibility = [
+    "mindroom.api.egress_broker",
+    "mindroom.api.egress_credentials",
+    "mindroom.api.egress_status",
+    "mindroom.api.secret_requests",
+    "mindroom.custom_tools.egress_credentials",
+    "mindroom.egress_broker",
+    "mindroom.egress_broker.rules",
+    "mindroom.egress_broker.user_services",
+]
+
+[[modules]]
+path = "mindroom.egress_broker.user_services"
+depends_on = [
+    "mindroom.config.egress_broker",
+    "mindroom.config.egress_presets",
+    "mindroom.egress_broker.rules",
+    "mindroom.egress_broker.secrets",
+    "mindroom.logging_config",
+]
+visibility = [
+    "mindroom.api.egress_broker",
+    "mindroom.api.egress_credentials",
+    "mindroom.api.egress_status",
+    "mindroom.api.secret_requests",
+    "mindroom.custom_tools.egress_credentials",
+    "mindroom.egress_broker",
+]
+
+# Keep the OpenAPI component name used by InactiveUserService.reason stable.
+[[interfaces]]
+from = ["mindroom.egress_broker.user_services"]
+expose = [
+    "MAX_RULES_PER_SERVICE",
+    "MAX_SERVICE_BYTES",
+    "PLACEHOLDER_NAME",
+    "PLACEHOLDER_NAME_WORDS",
+    "PLACEHOLDER_REFUSED_PREFIX",
+    "PLACEHOLDER_REFUSED_WORDS",
+    "PLACEHOLDER_VALUE",
+    "PLACEHOLDER_VALUE_MAX_LENGTH",
+    "InactiveReason",
+    "InactiveUserService",
+    "ServiceSource",
+    "UserServiceConflictError",
+    "add_user_service",
+    "consistent_read",
+    "delete_user_service",
+    "effective_config",
+    "inactive_user_services",
+    "load_user_services",
+    "save_user_service",
+    "service_source",
+    "services_for_agent",
+    "stored_user_service_names",
+    "user_service_hosts_error",
+]
+
+[[interfaces]]
+from = ["mindroom.egress_broker.user_services"]
+expose = ["load_authored_user_service"]
+visibility = ["mindroom.custom_tools.egress_credentials"]
 
 [[modules]]
 path = "mindroom.egress_broker.ca"
@@ -9340,6 +9550,8 @@ depends_on = [
     "mindroom.credentials.manager",
     "mindroom.egress_broker",
     "mindroom.egress_broker.env",
+    "mindroom.egress_broker.secrets",
+    "mindroom.egress_broker.user_services",
     "mindroom.runtime_resolution",
     "mindroom.secret_request_cards",
     "mindroom.tool_system.authoring",
@@ -9399,6 +9611,7 @@ depends_on = ["mindroom.agent_cli.shell_contract", "mindroom.constants", "mindro
 path = "mindroom.tool_system.progress"
 depends_on = ["mindroom.redaction"]
 visibility = [
+    "mindroom.plugin_api",
     "mindroom.custom_tools.code_mode",
     "mindroom.agent_cli.turn",
     "mindroom.tool_system.agent_tool_calls",
@@ -11010,7 +11223,6 @@ from = ["mindroom.scheduling.executor"]
 [[interfaces]]
 expose = [
     "KnowledgeAccessSupport",
-    "KnowledgeBaseAccessResolution",
     "KnowledgeManager",
     "KnowledgeRefreshScheduler",
     "format_knowledge_availability_notice",
@@ -11653,6 +11865,11 @@ expose = [
 visibility = ["mindroom.credentials.manager"]
 exclusive = true
 
+
+[[interfaces]]
+from = ["mindroom.tool_system.worker_routing"]
+expose = ["is_headless_session_id"]
+visibility = ["mindroom.headless"]
 
 [[interfaces]]
 from = ["mindroom.tool_system.worker_routing"]
@@ -12805,6 +13022,7 @@ visibility = ["mindroom.orchestrator"]
 [[modules]]
 path = "mindroom.delegation.execution"
 depends_on = [
+    "mindroom.agent_loop",
     "mindroom.delegation.audit",
     "mindroom.delegation.steering",
     "mindroom.tool_jobs.runtime",
@@ -13817,6 +14035,35 @@ depends_on = [
     "mindroom.terminal.resolution",
 ]
 
+[[interfaces]]
+from = ["mindroom.plugin_http"]
+expose = [
+    "AgentWorkspace",
+    "ClientUser",
+    "RoomHistory",
+    "RoomMessenger",
+    "RoomModes",
+    "RoomPower",
+    "RoomReader",
+    "TerminalError",
+    "WorkerRelay",
+    "WorkerTerminals",
+    "client_origins",
+    "client_rooms",
+    "client_stream",
+    "client_user_oauth_access_token",
+    "event_source_emitter",
+    "plugin_context",
+    "plugin_origin_url",
+    "require_client_user",
+    "require_platform_administrator",
+    "require_room_member",
+    "require_room_messenger",
+    "require_room_reader",
+    "stream_room_reader",
+    "worker_relay",
+]
+
 # The room access check the worker Computer and plugin routes share, and the agent workspaces it opens.
 [[modules]]
 path = "mindroom.room_agent_access"
@@ -14528,6 +14775,20 @@ visibility = [
     "mindroom.matrix_rtc.call_tools",
 ]
 
+# Plugin tests inspect how a tool's wait mode is classified.
+[[interfaces]]
+from = ["mindroom.tool_jobs.execution"]
+expose = [
+    "JobActor",
+    "agent_tool_middleware",
+    "approval_can_run_as_job",
+    "assembled_job_tools",
+    "job_definitions_hook",
+    "offered_definitions",
+    "wait_mode",
+    "with_job_admission",
+]
+
 [[modules]]
 path = "mindroom.tool_jobs.consumption"
 depends_on = [
@@ -15091,11 +15352,13 @@ depends_on = [
 path = "mindroom.usage.storage"
 depends_on = ["mindroom.history.types", "mindroom.llm"]
 visibility = [
+    "mindroom.response_turn",
     "mindroom.session_storage.legacy_agno3_conversion",
     "mindroom.session_storage.legacy_usage_ledger",
     "mindroom.session_storage.legacy_usage_totals",
     "mindroom.session_storage.store",
     "mindroom.helper_usage",
+    "mindroom.headless",
     "mindroom.history.mid_turn_compaction",
     "mindroom.history.run_checkpoint",
     "mindroom.history.summary_input",
@@ -18468,6 +18731,7 @@ depends_on = [
     "mindroom.agent_loop",
     "mindroom.approval.tool_owners",
     "mindroom.background_tasks",
+    "mindroom.config.tool_aliases",
     "mindroom.constants",
     "mindroom.desktop.client",
     "mindroom.logging_config",
@@ -19465,40 +19729,75 @@ depends_on = ["mindroom.constants"]
 [[modules]]
 path = "mindroom.headless"
 depends_on = [
-    "mindroom.agent_cli.minimal_mode_preflight",
+    "mindroom.session_storage.agent_storage",
+    "mindroom._headless_config",
+    "mindroom._headless_gateway",
+    "mindroom._headless_workflow",
+    "mindroom.agent_loop",
     "mindroom.agent_reply_membership",
     "mindroom.ai",
-    "mindroom.config.runtime",
-    "mindroom.config.resolution",
-    "mindroom.config.tool_aliases",
+    "mindroom.ai_run_metadata",
+    "mindroom.background_tasks",
     "mindroom.constants",
     "mindroom.delegation.lifecycle",
+    "mindroom.delegation.steering",
     "mindroom.entity_resolution",
     "mindroom.hooks",
     "mindroom.llm",
-    "mindroom.logging_config",
-    "mindroom.matrix.state",
     "mindroom.mcp.errors",
     "mindroom.mcp.manager",
     "mindroom.mcp.toolkit",
     "mindroom.providers.model_http_client",
     "mindroom.response_turn",
+    "mindroom.script_runs.manager",
+    "mindroom.tool_jobs.instances",
+    "mindroom.tool_system.agent_tools",
+    "mindroom.tool_system.output_files",
+    "mindroom.tool_system.runtime_context",
+    "mindroom.tool_system.worker_routing",
+    "mindroom.turn_model",
+    "mindroom.usage.storage",
+    "mindroom.workflow_runs.store",
+]
+
+[[modules]]
+path = "mindroom._headless_config"
+depends_on = [
+    "mindroom._headless_workflow",
+    "mindroom.agent_cli.minimal_mode_preflight",
+    "mindroom.config.resolution",
+    "mindroom.config.runtime",
+    "mindroom.config.tool_aliases",
+    "mindroom.constants",
+    "mindroom.hooks",
+    "mindroom.logging_config",
+    "mindroom.matrix.state",
     "mindroom.tool_system.agent_tools",
     "mindroom.tool_system.authoring",
-    "mindroom.tool_system.output_files",
     "mindroom.tool_system.placement",
     "mindroom.tool_system.plugins",
     "mindroom.tool_system.registry",
-    "mindroom.tool_system.runtime_context",
     "mindroom.tool_system.toolkits",
     "mindroom.tool_system.worker_routing",
-    "mindroom.turn_model",
-    "mindroom.background_tasks",
-    "mindroom._headless_gateway",
-    "mindroom._headless_workflow",
-    "mindroom.script_runs.manager",
-    "mindroom.tool_jobs.instances",
-    "mindroom.workflow_runs.store",
+]
+visibility = ["mindroom.headless"]
+
+[[interfaces]]
+from = ["mindroom.headless"]
+expose = [
+    "HeadlessConfigError",
+    "HeadlessError",
+    "HeadlessResult",
+    "HeadlessRun",
+    "HeadlessSession",
+    "HeadlessStopReason",
+    "HeadlessWorkflowNode",
+    "HeadlessWorkflowResult",
+    "HeadlessWorkflowUsage",
+    "RequestHeadersSpec",
+    "run_turn",
+    "run_workflow",
+    "validate_config",
 ]
 
 [[modules]]
@@ -20060,7 +20359,7 @@ depends_on = [
     "mindroom.workflow_runs.start",
     "mindroom.workflow_runs.store",
 ]
-visibility = ["mindroom.headless"]
+visibility = ["mindroom._headless_config", "mindroom.headless"]
 
 [[modules]]
 path = "mindroom.workflow_runs.start"

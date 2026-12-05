@@ -45,6 +45,16 @@ if TYPE_CHECKING:
     from mindroom.tool_system.runtime_context import ToolRuntimeContext
     from mindroom.turn_store import SourcePreparation
 
+__all__ = [
+    "PreparedResponseRuntime",
+    "ResponseRequest",
+    "correlation_id_for_request",
+    "merge_response_extra_content",
+    "reply_authorization_entity_names",
+    "requester_remains_authorized",
+    "response_typing_indicator",
+]
+
 
 def merge_response_extra_content(
     extra_content: Mapping[str, Any] | None,
@@ -122,6 +132,7 @@ class ResponseRequest:
     # The turn's own ID, which its hooks and tool calls carry; unlike the correlation ID, no other turn shares it.
     turn_id: str = field(default_factory=lambda: uuid4().hex)
     matrix_run_metadata: Mapping[str, Any] | None = None
+    recovered_model_calls: int = 0
     participating_agent_names: tuple[str, ...] = ()
     transient_enrichment_items: tuple[EnrichmentItem, ...] = ()
     system_enrichment_items: tuple[EnrichmentItem, ...] = ()

@@ -22,7 +22,7 @@ from mindroom.llm.events import RunFinished, ToolCompleted, ToolStarted
 from mindroom.llm.messages import Message
 from mindroom.llm.provider import TextDelta, TurnCompleted, UsageReported
 from mindroom.llm.runs import RunMetrics, RunRecord, RunStatus, TeamRunRecord
-from mindroom.teams.delegate_tools import MEMBER_PAUSED_RESULT, NO_MEMBER_RESPONSE
+from mindroom.teams.delegate_tools import _MEMBER_PAUSED_RESULT, _NO_MEMBER_RESPONSE
 from mindroom.teams.prompt import TEAM_MEMBER_NOT_FOUND_TEMPLATE, render_members_roster
 from mindroom.teams.runtime import MemberEvent, leader_tool_specs, team_usage
 from mindroom.teams.spec import MemberBuild, TeamMember, TeamMode
@@ -153,6 +153,7 @@ async def test_a_coordinate_run_with_a_member_tool_call_stores_the_team_and_memb
             ],
             tools=[execution(delegation, is_error=False, result="5")],
             metrics=run_metrics(*(("leader-model", step) for step in leader_usage)),
+            model_calls=2,
             metadata=_METADATA,
         ),
     )
@@ -177,6 +178,7 @@ async def test_a_coordinate_run_with_a_member_tool_call_stores_the_team_and_memb
             ],
             tools=[execution(addition, is_error=False, result=sum_result)],
             metrics=run_metrics(*(("writer-model", step) for step in writer_usage)),
+            model_calls=2,
         ),
     )
     # The team's metadata stays on the team's record; the member's record stores none of it.
@@ -268,6 +270,7 @@ async def test_a_failing_member_reaches_the_leader_as_its_error_text_and_stores_
             ],
             tools=[execution(delegation, is_error=False, result="Checker overloaded")],
             metrics=run_metrics(*(("leader-model", step) for step in leader_usage)),
+            model_calls=2,
             metadata=_METADATA,
         ),
     )
@@ -289,6 +292,7 @@ async def test_a_failing_member_reaches_the_leader_as_its_error_text_and_stores_
                 Message(role="user", content="Check that 2 + 3 = 5"),
             ],
             metrics=RunMetrics(),
+            model_calls=1,
         ),
     )
     assert store.statuses == [("checker", "ERROR"), ("squad", "COMPLETED")]
@@ -328,8 +332,9 @@ async def test_a_member_approval_pauses_the_team_with_the_member_run_embedded() 
         ],
         tools=[waiting],
         metrics=run_metrics(("checker-model", usage(85, 5))),
+        model_calls=1,
     )
-    paused_notice = MEMBER_PAUSED_RESULT.format(name="Checker")
+    paused_notice = _MEMBER_PAUSED_RESULT.format(name="Checker")
     assert settled(member) == settled(paused_member)
     assert settled(record) == settled(
         TeamRunRecord(
@@ -349,6 +354,7 @@ async def test_a_member_approval_pauses_the_team_with_the_member_run_embedded() 
             # The delegation names the member run it waits on.
             tools=[execution(delegation, is_error=False, result=paused_notice, child_run_id=member.run_id)],
             metrics=run_metrics(("leader-model", usage(430, 12))),
+            model_calls=1,
             metadata=_METADATA,
             member_responses=[paused_member],
         ),
@@ -410,6 +416,7 @@ async def test_a_collaborate_run_stores_labeled_member_results_in_member_order()
             ],
             tools=[execution(delegation, is_error=False, result=labeled)],
             metrics=run_metrics(*(("leader-model", step) for step in leader_usage)),
+            model_calls=2,
             metadata=metadata,
         ),
     )
@@ -434,6 +441,7 @@ async def test_a_collaborate_run_stores_labeled_member_results_in_member_order()
                     reply(text, model=f"{agent_id}-model", metrics=metrics),
                 ],
                 metrics=run_metrics((f"{agent_id}-model", metrics)),
+                model_calls=1,
             ),
         )
         for member, (agent_id, (text, metrics)) in zip(members, answers.items(), strict=True)
@@ -611,7 +619,7 @@ async def test_a_member_s_external_call_pauses_the_team_with_the_member_s_raw_ca
     assert f"{requirement.member_agent_id}:{requirement.tool_execution.tool_call_id}" == "checker:call-sub"
     assert requirement.member_run_id == member.run_id
     assert record.tools is not None
-    assert record.tools[0].result == MEMBER_PAUSED_RESULT.format(name="Checker")
+    assert record.tools[0].result == _MEMBER_PAUSED_RESULT.format(name="Checker")
     assert record.content is None
 
 
@@ -671,7 +679,7 @@ async def test_cancelling_the_team_stores_the_member_s_cancelled_row_before_the_
         pytest.param(
             [_blank()],
             [_silent()],
-            f"Agent Writer: {NO_MEMBER_RESPONSE}\n\nAgent Checker: {NO_MEMBER_RESPONSE}",
+            f"Agent Writer: {_NO_MEMBER_RESPONSE}\n\nAgent Checker: {_NO_MEMBER_RESPONSE}",
             id="empty",
         ),
         pytest.param(
@@ -947,8 +955,8 @@ async def test_a_member_whose_build_failed_is_built_again_on_its_next_delegation
 @pytest.mark.parametrize(
     ("writer_turns", "expected"),
     [
-        pytest.param([answer("")], NO_MEMBER_RESPONSE, id="empty"),
-        pytest.param([_blank()], NO_MEMBER_RESPONSE, id="blank"),
+        pytest.param([answer("")], _NO_MEMBER_RESPONSE, id="empty"),
+        pytest.param([_blank()], _NO_MEMBER_RESPONSE, id="blank"),
         pytest.param([calls(tool_call("echo", "call-x", text="x")), _silent()], "x", id="tool-only"),
     ],
 )

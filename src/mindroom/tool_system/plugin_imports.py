@@ -23,10 +23,19 @@ from mindroom.tool_system.registry import PLUGIN_MODULE_PREFIX, record_plugin_ro
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+__all__ = [
+    "DNS_LABEL",
+    "PLUGIN_API_VERSION",
+    "PluginValidationError",
+    "SkippedPlugin",
+    "agno_migration_error",
+    "declared_tool_metadata",
+]
+
 logger = get_logger(__name__)
 
 # The (major, minor) plugin API version `mindroom.plugin_api` exports; docs/plugins.md says when to bump it.
-PLUGIN_API_VERSION = (1, 54)
+PLUGIN_API_VERSION = (1, 55)
 _PLUGIN_API_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)")
 _PLUGIN_MANIFEST = "mindroom.plugin.json"
 # One DNS label, as a plugin origin's host takes its plugin's name and a label the plugin picks.

@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     )
     from mindroom.tool_system.output_files import ToolOutputFilePolicy
 
+__all__ = ["LiveTurnTools"]
 
 # Bound one response's orchestrator-side CLI state against runaway Bash loops.
 # The catalog separately refuses calls past the agent's per-turn tool-call budget.
@@ -920,8 +921,7 @@ class LiveTurnTools(TurnToolBridge):
                 msg = "CLI approval contains an unsupported non-confirmation requirement"
                 raise RuntimeError(msg)
             runtime = self.catalog.runtime_context
-            handler = runtime.cli_approval_handler if runtime is not None else None
-            if handler is None or parent is None:
+            if runtime is None or (handler := runtime.cli_approval_handler) is None or parent is None:
                 msg = "CLI approval requires its response owner"
                 raise RuntimeError(msg)
             # Native iterator has closed; no catalog mutation lock spans human time.
@@ -929,7 +929,7 @@ class LiveTurnTools(TurnToolBridge):
             presentation = CollectedStreamPresentation(
                 show_tool_calls=True,
                 track_hidden_tools=True,
-                preview_limits=self.catalog.config.defaults.tool_trace_preview.to_limits(),
+                preview_limits=runtime.current_config.defaults.tool_trace_preview.to_limits(),
             )
             presentation.start_tool(waiting.tool_execution.call, origin=ToolCallOrigin(parent, binding.key.toolkit))
             resolved = await self._approved(
@@ -1033,15 +1033,14 @@ class LiveTurnTools(TurnToolBridge):
                 yield AgentToolCallStep("completed", binding.key, result.call)
                 return
             runtime = self.catalog.runtime_context
-            handler = runtime.cli_approval_handler if runtime is not None else None
-            if handler is None:
+            if runtime is None or (handler := runtime.cli_approval_handler) is None:
                 msg = "CLI approval requires its response owner"
                 raise RuntimeError(msg)
             await self.checkpoint.persist_approval(parent)
             presentation = CollectedStreamPresentation(
                 show_tool_calls=True,
                 track_hidden_tools=True,
-                preview_limits=self.catalog.config.defaults.tool_trace_preview.to_limits(),
+                preview_limits=runtime.current_config.defaults.tool_trace_preview.to_limits(),
             )
             for tool in result.tools:
                 child_toolkit = result.toolkit_owners.get(

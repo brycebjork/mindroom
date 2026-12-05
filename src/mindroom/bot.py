@@ -1772,6 +1772,15 @@ class AgentBot:
             admission_fence=self._runtime_view.admission_fence,
             is_accepting_work=lambda: self.accepting_work,
             policy_config_provider=self.orchestrator.effective_policy_config,
+            retitle_thread=lambda room_id, thread_id, event_id, body: (
+                self._post_response_effects_support.retitle_thread(
+                    room_id,
+                    thread_id,
+                    event_id=event_id,
+                    body=body,
+                    use_global_ai_policy=False,
+                )
+            ),
         )
 
         if call_manager is None:
@@ -2475,9 +2484,9 @@ class AgentBot:
     def _report_personal_room_membership_change(self, room_id: str, event_id: str) -> None:
         """Forward a room's membership event to every bot; the one that observes onboarding owns personal-room retries."""
         for bot in self.orchestrator.agent_bots.values():
-            bot.personal_room_membership_changed(room_id, event_id)
+            bot._personal_room_membership_changed(room_id, event_id)
 
-    def personal_room_membership_changed(self, room_id: str, event_id: str) -> None:
+    def _personal_room_membership_changed(self, room_id: str, event_id: str) -> None:
         """Retry at once onboarding that the personal room's imported roster blocked, as its membership changed."""
         self._personal_room_lifecycle.membership_changed(room_id, event_id)
 

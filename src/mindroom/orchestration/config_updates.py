@@ -21,6 +21,16 @@ if TYPE_CHECKING:
     from mindroom.bot import AgentBot
     from mindroom.config.main import Config
 
+__all__ = [
+    "ConfigUpdatePlan",
+    "build_config_update_plan",
+    "catalog_change_restarts",
+    "catalog_refresh_restarts",
+    "configured_entity_names",
+    "mcp_dependents",
+    "plugin_change_paths",
+]
+
 logger = get_logger(__name__)
 
 _ENTITY_CONSTRUCTION_PROMPTS = frozenset(
@@ -81,6 +91,7 @@ _AGENT_LIVE_FIELDS = frozenset(
         "markdown",
         "max_tool_calls_from_history",
         "max_tool_calls_per_turn",
+        "max_model_calls_per_turn",
         "mcp_gateway_shared_credentials",
         "memory_backend",
         "memory_search",
@@ -116,6 +127,7 @@ _TEAM_LIVE_FIELDS = frozenset(
         "compaction",
         "max_tool_calls_from_history",
         "max_tool_calls_per_turn",
+        "max_model_calls_per_turn",
         "mode",
         "model",
         "num_history_messages",
