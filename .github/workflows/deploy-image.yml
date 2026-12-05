@@ -1,8 +1,10 @@
 name: Build deployment image
-# Publishes the image the production server runs. The server has no public
-# inbound access, so it polls ghcr.io for the `main` tag and deploys new digests.
-# Each image is signed keylessly with Sigstore; the server deploys only images
-# whose signature names this workflow file running on refs/heads/main.
+# Publishes the image the production server runs. Each image is signed keylessly
+# with Sigstore; the server deploys only images whose signature names this workflow
+# file running on refs/heads/main. Since 2026-12-05 the server follows
+# brycebjork/mindroom-deployment (GitOps): the propose-deploy job pins the new
+# digest in its images.lock with a pull request that merges itself once that
+# repository's validate check passes (which verifies the signature again).
 
 on:
   push:
@@ -25,6 +27,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/mindroom
     steps:
@@ -79,3 +83,35 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+  propose-deploy:
+    # Needs the DEPLOYMENT_BOT_TOKEN secret: a fine-grained token for brycebjork/mindroom-deployment with
+    # contents and pull requests read/write. Without it the job is skipped and nothing is deployed.
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      HAS_TOKEN: ${{ secrets.DEPLOYMENT_BOT_TOKEN != '' }}
+    steps:
+      - name: Pin the new digest in mindroom-deployment
+        if: env.HAS_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.DEPLOYMENT_BOT_TOKEN }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ $DIGEST == sha256:* ]] || { echo "no digest from the build"; exit 1; }
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/brycebjork/mindroom-deployment.git" deploy
+          cd deploy
+          sed -i "s|^MINDROOM_IMAGE=.*|MINDROOM_IMAGE=ghcr.io/brycebjork/mindroom@${DIGEST}|" images.lock
+          git diff --quiet && { echo "already pinned"; exit 0; }
+          branch="bump/mindroom-${SHA:0:12}"
+          git config user.name "mindroom deploy bot"; git config user.email "noreply@github.com"
+          git checkout -q -b "$branch"
+          git commit -qam "Deploy MindRoom ${SHA:0:12}" -m "Signed build of brycebjork/mindroom@${SHA}: ghcr.io/brycebjork/mindroom@${DIGEST}"
+          git push -q origin "$branch"
+          gh pr create --repo brycebjork/mindroom-deployment --base main --head "$branch" \
+            --title "Deploy MindRoom ${SHA:0:12}" \
+            --body "Signed build of https://github.com/brycebjork/mindroom/commit/${SHA}. Merges by itself when validate passes (it re-verifies the signature); the server deploys it within two minutes."
+          gh pr merge --repo brycebjork/mindroom-deployment "$branch" --auto --squash
