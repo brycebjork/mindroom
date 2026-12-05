@@ -21,6 +21,60 @@ if TYPE_CHECKING:
     from mindroom.agent_policy import ResolvedAgentPolicy
     from mindroom.constants import RuntimePaths
 
+__all__ = [
+    "SHARED_DIRECTORIES_DIRNAME",
+    "WORKER_CREDENTIALS_DIRNAME",
+    "WORKER_SHARED_CREDENTIALS_DIRNAME",
+    "ResolvedWorkerKeyScope",
+    "ResolvedWorkerTarget",
+    "SerializedToolExecutionIdentity",
+    "ToolExecutionIdentity",
+    "WorkerScope",
+    "agent_state_root_path",
+    "agent_workspace_relative_path",
+    "agent_workspace_root_path",
+    "bind_detached_execution_identity",
+    "build_agent_toolkit_worker_target",
+    "build_requester_execution_identity",
+    "build_tool_execution_identity",
+    "build_worker_target_from_runtime_env",
+    "detached_execution_identity",
+    "dump_worker_target",
+    "durable_conversation_scope",
+    "is_headless_session_id",
+    "load_worker_target",
+    "named_worker_key",
+    "normal_worker_key",
+    "normalize_worker_key_part",
+    "parse_tool_execution_identity_payload",
+    "pinned_worker_kind",
+    "pinned_worker_state_scope_key",
+    "private_instance_scope_root_path",
+    "private_instances_root_path",
+    "private_root_name",
+    "requires_explicit_private_agent_visibility",
+    "resolve_agent_owned_path",
+    "resolve_agent_state_storage_path",
+    "resolve_unscoped_worker_key",
+    "resolve_worker_key",
+    "resolve_worker_target",
+    "resolved_worker_key_scope",
+    "serialize_tool_execution_identity",
+    "shared_storage_root",
+    "subagent_worker_key",
+    "supports_tool_name_for_worker_scope",
+    "unsupported_shared_only_integration_message",
+    "unsupported_shared_only_integration_names",
+    "visible_workspace_roots",
+    "worker_dir_name",
+    "worker_id_for_key",
+    "worker_key_agent_name",
+    "worker_log_id",
+    "worker_root_path",
+    "worker_scope_allows_shared_only_integrations",
+    "written_by_other_workers",
+]
+
 WorkerScope = Literal["shared", "user", "user_agent"]
 ResolvedWorkerKeyScope = Literal["shared", "user", "user_agent", "unscoped"]
 _ExecutionChannel = Literal["matrix", "openai_compat", "headless", "mcp"]
@@ -65,6 +119,11 @@ class ToolExecutionIdentity:
         return self.transport_agent_name or self.agent_name
 
 
+def is_headless_session_id(value: object) -> bool:
+    """Whether this is a durable headless conversation identifier."""
+    return isinstance(value, str) and re.fullmatch(r"headless:[0-9a-f]{32}", value) is not None
+
+
 def durable_conversation_scope(identity: ToolExecutionIdentity) -> str:
     """Key for the legacy durable owner column, never a room capability for a detached owner."""
     if identity.room_id is not None:
@@ -75,7 +134,7 @@ def durable_conversation_scope(identity: ToolExecutionIdentity) -> str:
         and identity.thread_id is None
         and identity.resolved_thread_id is None
         and identity.session_id is not None
-        and re.fullmatch(r"headless:[0-9a-f]{32}", identity.session_id)
+        and is_headless_session_id(identity.session_id)
     ):
         return identity.session_id
     msg = "Durable execution requires a conversation or a verified headless session."

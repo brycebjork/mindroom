@@ -22,6 +22,8 @@ from mindroom.tool_system.runtime_context import (
 )
 from mindroom.turn_restrictions import AUTOMATION_WRITE_CAPABILITY
 
+__all__ = ["SchedulerTools"]
+
 
 def _scheduling_context(*, needs_room: bool = True) -> ToolRuntimeContext:
     """Return this call's runtime context, or fail the call where scheduling cannot run.
@@ -167,7 +169,7 @@ class SchedulerTools(Toolkit):
                 room_id=context.room_id,
                 runtime_paths=context.runtime_paths,
                 thread_id=context.resolved_thread_id,
-                config=context.config,
+                config=context.current_config,
             )
 
         if action == "cancel":

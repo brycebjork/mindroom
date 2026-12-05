@@ -31,6 +31,35 @@ if TYPE_CHECKING:
     from mindroom.config.models import FileAccess, IdleCompactionConfig, ToolDeferMode
     from mindroom.config.room_activity import RoomActivityConfig
 
+__all__ = [
+    "AgentToolFacts",
+    "ResolvedAgent",
+    "ResolvedScope",
+    "agent_automations",
+    "agent_knowledge_base_ids",
+    "agent_policy",
+    "agent_tool_facts",
+    "authored_compaction_model_fields",
+    "authored_tool_entries",
+    "automation_block_reason",
+    "cheap_model",
+    "configured_entity",
+    "edits_knowledge_graph",
+    "entity_model_name",
+    "entity_timezone",
+    "expanded_tool_names",
+    "file_access",
+    "memory_backend",
+    "memory_search",
+    "resolve_agent",
+    "resolve_scope",
+    "room_activity",
+    "show_reasoning",
+    "show_tool_calls",
+    "team_memory_backend",
+    "uses_knowledge_graph",
+]
+
 # A deployment's approved-egress switch gives every agent that takes the default tools this tool.
 _APPROVED_EGRESS_TOOL_NAME = "approved_egress"
 
@@ -429,6 +458,7 @@ class ResolvedScope:
 
     history_settings: ResolvedHistorySettings
     max_tool_calls_per_turn: int
+    max_model_calls_per_turn: int | None
     file_access: FileAccess
     memory_backend: MemoryBackend
     timezone: str
@@ -451,9 +481,13 @@ def resolve_scope(config: Config, name: str | None) -> ResolvedScope:
     """Return what one agent, team, or the router gets in common with every scope; None is the defaults scope."""
     entity = configured_entity(config, name) if name is not None and name != ROUTER_AGENT_NAME else None
     own_calls = entity.max_tool_calls_per_turn if entity is not None else None
+    own_model_calls = entity.max_model_calls_per_turn if entity is not None else None
     return ResolvedScope(
         history_settings=_history_settings(config, entity),
         max_tool_calls_per_turn=own_calls if own_calls is not None else config.defaults.max_tool_calls_per_turn,
+        max_model_calls_per_turn=(
+            own_model_calls if own_model_calls is not None else config.defaults.max_model_calls_per_turn
+        ),
         file_access=file_access(config, name),
         memory_backend=memory_backend(config, name),
         timezone=entity_timezone(config, name),

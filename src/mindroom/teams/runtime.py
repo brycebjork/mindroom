@@ -67,7 +67,7 @@ class MemberEvent:
 
 
 type TeamRunEvent = RunEvent | MemberEvent
-type Emit = Callable[[TeamRunEvent], None]
+type _Emit = Callable[[TeamRunEvent], None]
 # One call a paused team waits for: the member whose run issued it, or None for the leader's own, and the call id.
 # Members' providers number their calls independently, so a call id alone does not name a call of the team.
 type TeamCallKey = tuple[str | None, str]
@@ -136,6 +136,7 @@ def continue_team(
     # A resume that fails or is cancelled stores this record over the paused team row on purpose, as an agent's does
     # (``_store_interrupted`` in ``agent_loop/run.py``): the resume ends its approval anyway.
     record = resumed_record(paused)
+    record.model_calls = paused.model_calls_before_resume
     # The members resume first, each from its own record, so the leader's record waits only on its own calls.
     record.member_responses = []
     plans = _plan_member_resumes(spec, paused, decisions)
@@ -319,7 +320,7 @@ class _MemberRuns:
 
     record: TeamRunRecord
     ctx: RunContext
-    emit: Emit
+    emit: _Emit
     persist: Persist[AnyRunRecord]
     on_usage_updated: Callable[[], None] | None = None
     active_members: dict[str, RunRecord] = field(default_factory=dict)
@@ -455,7 +456,7 @@ async def _drive_team(
     ``entry`` is the work the run does with its members before the loop, and ``resumed`` the leader's decided calls.
     """
 
-    async def produce(emit: Emit) -> None:
+    async def produce(emit: _Emit) -> None:
         members: _MemberRuns
 
         def notify_usage(
@@ -520,7 +521,6 @@ async def _drive_team(
 
 
 __all__ = [
-    "Emit",
     "MemberEvent",
     "TeamCallKey",
     "TeamDecisions",

@@ -20,7 +20,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from mindroom import ai, loop_hooks, response_turn
-from mindroom.agent_loop.output_limit import CUT_OFF_TOOL_CALL_RESULT
+from mindroom.agent_loop.output_limit import _CUT_OFF_TOOL_CALL_RESULT
 from mindroom.ai import ai_response, stream_agent_response
 from mindroom.ai_runtime import queued_message_signal_context
 from mindroom.approval.receipt_readers import approval_receipt_context
@@ -48,7 +48,7 @@ from mindroom.hooks import (
     ToolBeforeCallContext,
     hook,
 )
-from mindroom.llm.errors import MODEL_SAFEGUARD_REFUSAL_MESSAGE, ModelSafeguardRefusal, RateLimited
+from mindroom.llm.errors import _MODEL_SAFEGUARD_REFUSAL_MESSAGE, ModelSafeguardRefusal, RateLimited
 from mindroom.llm.events import RunFinished
 from mindroom.llm.messages import Message, is_queued_notice_message, system_text
 from mindroom.llm.provider import (
@@ -440,6 +440,42 @@ async def test_a_collected_reply_returns_the_streamed_text_with_its_tool_trace(
     assert text.strip() == "🔧 `touch` [1]\n\nDone."
     assert probe.calls == ["a"]
     assert _stored(reply).status is RunStatus.completed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("prose", [None, "Working on it."])
+async def test_matrix_reply_stops_cleanly_at_the_configured_model_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe: type[_ProbeToolkit],
+    streaming: bool,
+    prose: str | None,
+) -> None:
+    """The turn keeps its text and settled tool batch without retrying an empty final reply."""
+    reply = _reply(tmp_path, monkeypatch, [calls(tool_call("touch", "c1", label="a"), content=prose)])
+    expected_text = prose or ""
+    reply.config.agents["assistant"].max_model_calls_per_turn = 1
+    with capture_logs() as logs:
+        if streaming:
+            chunks = await _stream(reply, show_tool_calls=False)
+            assert "".join(streamed_text(chunks)) == expected_text
+        else:
+            with tool_runtime_context(reply.runtime):
+                result = await ai_response(_ctx(reply, show_tool_calls=False), reply.runtime_paths, reply.config)
+            assert (result.text, result.model_calls, result.stop_reason) == (expected_text, 1, "max_model_calls")
+            assert result.failed is None
+    assert probe.calls == ["a"]
+    assert len(reply.model.requests) == 1
+    assert _stored(reply).status is RunStatus.completed
+    [warning] = [entry for entry in logs if entry["event"] == "model_call_limit_reached"]
+    assert (warning["entity"], warning["budget"], warning["calls"], warning["log_level"]) == (
+        "assistant",
+        1,
+        1,
+        "warning",
+    )
+    assert not any(entry["event"] == "model_returned_empty_response" for entry in logs)
 
 
 @pytest.mark.asyncio
@@ -1814,7 +1850,7 @@ async def test_a_cut_off_response_answers_its_calls_without_running_them(
     assert "".join(streamed_text(chunks)) == "Split into parts."
     answered = [message for message in reply.model.requests[1].messages if message.role == "tool"]
     assert [(message.tool_call_id, message.content, message.tool_call_error) for message in answered] == [
-        ("call_1", CUT_OFF_TOOL_CALL_RESULT, True),
+        ("call_1", _CUT_OFF_TOOL_CALL_RESULT, True),
     ]
 
 
@@ -1861,7 +1897,7 @@ async def test_a_safeguard_refusal_is_stored_and_reported_as_an_error(
     assert streamed_text(chunks)
     [failed] = replaced
     assert failed.status is RunStatus.error
-    assert (failed.content, failed.error) == (None, MODEL_SAFEGUARD_REFUSAL_MESSAGE)
+    assert (failed.content, failed.error) == (None, _MODEL_SAFEGUARD_REFUSAL_MESSAGE)
 
 
 @pytest.mark.asyncio

@@ -53,6 +53,16 @@ from mindroom.config.validation import (
 )
 from mindroom.tool_system.worker_routing import WorkerScope, agent_workspace_relative_path
 
+__all__ = [
+    "AgentConfig",
+    "AgentPrivateConfig",
+    "AgentPrivateKnowledgeConfig",
+    "AgentThreadExportConfig",
+    "RoomConfig",
+    "RoomReplyMode",
+    "TeamConfig",
+]
+
 _PrivateWorkerScope = Literal["user", "user_agent"]
 # `auto` lets the best-fitting or a room's only responder answer a message that mentions no one; `mentions` does not.
 RoomReplyMode = Literal["auto", "mentions"]
@@ -440,6 +450,12 @@ class AgentConfig(BaseModel):
         ge=1,
         description="Maximum tool calls one turn may execute (per-agent override)",
     )
+    max_model_calls_per_turn: int | None = Field(
+        default=None,
+        ge=1,
+        strict=True,
+        description="Maximum logical model requests started per turn (per-agent override)",
+    )
     show_tool_calls: bool | None = Field(
         default=None,
         description="Whether to show tool call details inline in responses (per-agent override)",
@@ -632,6 +648,12 @@ class TeamConfig(BaseModel):
         default=None,
         ge=1,
         description="Maximum tool calls the team coordinator may execute in one turn, delegations included (per-team override)",
+    )
+    max_model_calls_per_turn: int | None = Field(
+        default=None,
+        ge=1,
+        strict=True,
+        description="Maximum logical model requests started by the team leader per turn (per-team override)",
     )
 
     @field_validator("agents")

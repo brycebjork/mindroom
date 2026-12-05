@@ -45,6 +45,15 @@ if TYPE_CHECKING:
     from mindroom.reactive_triggers.management import TriggerRecord
     from mindroom.thread_tags import ThreadTagRecord
 
+__all__ = [
+    "QUESTION_WAITS_MS",
+    "active_room_thread_trigger_counts",
+    "latest_reply_question_ts",
+    "room_thread_facts",
+    "suppressed_lifecycle_thread_ids",
+    "thread_workflow",
+]
+
 logger = get_logger(__name__)
 
 # The client's QUESTION_WAITS_MS: an unanswered question stops counting after seven days.
@@ -56,12 +65,12 @@ def _classify_thread_workflow(status: Mapping[str, Any], now: int) -> dict[str, 
     """Group a thread by the case file's status keys (absent: false, 0 or unknown), with `why` or known `back_at`."""
     if status.get("is_resolved"):
         return {"workflow": "done"}
-    if (snoozed_until_ts := status.get("snoozed_until_ts")) is not None and snoozed_until_ts > now:
-        return {"workflow": "later", "back_at": snoozed_until_ts}
     if status.get("has_background_approval"):
         return {"workflow": "needs_you", "why": "approval"}
     if status.get("is_streaming") or status.get("has_background_job"):
         return {"workflow": "working"}
+    if (snoozed_until_ts := status.get("snoozed_until_ts")) is not None and snoozed_until_ts > now:
+        return {"workflow": "later", "back_at": snoozed_until_ts}
     if (
         not status.get("is_unread")
         and not status.get("pending_approval")

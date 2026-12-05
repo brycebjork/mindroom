@@ -51,6 +51,37 @@ from mindroom.model_defaults import OPENAI_EMBEDDING_SMALL
 from mindroom.providers.names import PROVIDER_ROUTES, provider_route
 from mindroom.tool_system.worker_routing import WorkerScope  # noqa: TC001
 
+__all__ = [
+    "TOOL_PRESETS",
+    "BackgroundToolJobsConfig",
+    "CoalescingConfig",
+    "CompactionConfig",
+    "CompactionOverrideConfig",
+    "DebugConfig",
+    "DefaultsConfig",
+    "EffectiveToolConfig",
+    "EmbedderConfig",
+    "FileAccess",
+    "IdleCompactionConfig",
+    "IdleCompactionOverrideConfig",
+    "ModelConfig",
+    "ModelPricing",
+    "ModelTable",
+    "ReasoningConfig",
+    "RouterConfig",
+    "StreamingConfig",
+    "ToolConfigEntry",
+    "ToolDeferMode",
+    "ToolTracePreviewConfig",
+    "fallback_references",
+    "lazy_loading_prohibited_reason",
+    "normalize_api_key_setting",
+    "reject_unmergeable_spellings",
+    "split_model_reference",
+    "unsupported_level_message",
+    "validate_unique_tool_entries",
+]
+
 FileAccess = Literal["workspace", "unrestricted"]
 ToolDeferMode = Literal["code_mode"] | bool
 
@@ -712,6 +743,12 @@ class DefaultsConfig(BaseModel):
             "Maximum tool calls one agent or team turn may execute; further calls return a tool error, "
             "and the turn ends with its text so far after this many plus two model requests"
         ),
+    )
+    max_model_calls_per_turn: int | None = Field(
+        default=None,
+        ge=1,
+        strict=True,
+        description="Maximum logical model requests started by one agent or team leader per turn (None = unlimited)",
     )
     show_tool_calls: bool = Field(
         default=True,

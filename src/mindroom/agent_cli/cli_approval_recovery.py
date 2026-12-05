@@ -65,6 +65,8 @@ if TYPE_CHECKING:
     from mindroom.tool_system.runtime_context import ToolRuntimeContext
     from mindroom.tool_system.tool_function import ToolValue
 
+__all__ = ["CliFollowUpTurn", "continue_cli_approval"]
+
 
 @dataclass(frozen=True)
 class CliFollowUpTurn:
@@ -161,7 +163,7 @@ async def continue_cli_approval(  # noqa: C901, PLR0912, PLR0915 - one claimed r
         response_text=paused_answer.text,
         tool_trace=list(paused_answer.tool_trace),
         track_hidden_tools=True,
-        preview_limits=runtime_context.config.defaults.tool_trace_preview.to_limits(),
+        preview_limits=runtime_context.current_config.defaults.tool_trace_preview.to_limits(),
     )
     messages = persisted.messages
     current_start = next((index for index in range(len(messages) - 1, -1, -1) if messages[index].role == "user"), 0)

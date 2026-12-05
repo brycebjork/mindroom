@@ -89,6 +89,7 @@ from mindroom.final_delivery import (
     TurnEnding,
     TurnProgress,
     approval_failure,
+    model_call_limit_notice,
 )
 from mindroom.history.session_context import create_scope_session_storage, resolve_bound_team_scope
 from mindroom.history.turn_recorder import TurnRecorder
@@ -166,6 +167,8 @@ if TYPE_CHECKING:
     from mindroom.streaming import ProgressPublisher, ProgressStream
     from mindroom.tool_system.events import ToolTraceEntry
     from mindroom.tool_system.worker_routing import ToolExecutionIdentity
+
+__all__ = ["ApprovalContinuationRunner"]
 
 # The note a settled failure shows below its reply; an error's carries its reason.
 _FAILURE_NOTES = {
@@ -971,6 +974,7 @@ class ApprovalContinuationRunner:
                         ),
                         extra_content=merge_response_extra_content(result.metadata_content, claimed.attachment_ids),
                         live_checkpoint=progress.live_checkpoint if progress is not None else None,
+                        empty_reply_text=model_call_limit_notice(recorder, quiet=request.quiet),
                     ),
                 ),
                 current,
