@@ -138,6 +138,7 @@ from mindroom.tools.reddit import reddit_tools
 from mindroom.tools.redshift import redshift_tools
 from mindroom.tools.replicate import replicate_tools
 from mindroom.tools.resend import resend_tools
+from mindroom.tools.roborock import roborock_tools
 from mindroom.tools.scheduler import scheduler_tools
 from mindroom.tools.scrapegraph import scrapegraph_tools
 from mindroom.tools.script import script_tools

@@ -1,6 +1,6 @@
 # Location, Commerce, & Home
 
-These tools let an agent look up places and weather, analyze a Shopify store, and control a Home Assistant smart home.
+These tools let an agent look up places and weather, analyze a Shopify store, control a Home Assistant smart home, and check on Roborock vacuums.
 
 | Tool | Service | Functions |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ These tools let an agent look up places and weather, analyze a Shopify store, an
 | [`openweather`](#openweather) | OpenWeather | Current weather, forecast, air pollution, location geocoding |
 | [`shopify`](#shopify) | Shopify Admin API | Shop info, products, orders, customers, inventory, sales analytics |
 | [`homeassistant`](#homeassistant) | Home Assistant | Entity states, device control, scenes, automations, service calls |
+| [`roborock`](#roborock) | Roborock | Vacuum status, cleaning history, consumables, rooms, start/pause/dock |
 
 ## Setup
 
@@ -168,6 +169,36 @@ A Home Assistant URL on a private, local, or loopback network, such as `http://h
 | `Private Home Assistant URLs require explicit opt-in. ...` | Enable **Allow private or local URL** and reconnect. |
 | `Connection timeout - check if Home Assistant is accessible` | Make sure the MindRoom server can reach the Home Assistant URL. |
 | `Invalid client id` on Home Assistant's sign-in page | Give MindRoom's address a DNS name, as the **OAuth** method above describes, or connect with an access token. |
+
+## `roborock`
+
+`roborock` checks on and controls Roborock robot vacuums through Roborock's cloud, with the community [python-roborock](https://github.com/python-roborock/python-roborock) client that Home Assistant also uses.
+It reads with `get_vacuum_status(vacuum=None)`, `get_cleaning_history(vacuum=None, limit=5)`, `get_consumables(vacuum=None)`, and `list_rooms(vacuum=None)`, and controls with `start_cleaning(vacuum=None, rooms=None)`, `pause_cleaning(vacuum=None)`, `return_to_dock(vacuum=None)`, and `locate_vacuum(vacuum=None)`.
+`get_vacuum_status` sums up each vacuum as one `activity` (`cleaning`, `paused`, `returning_to_dock`, `docked`, `idle`, `dock_maintenance`, `error`, `offline`, or `unreachable`) next to the raw state, battery, progress, current run, errors, and dock and tank state.
+`start_cleaning` resumes a paused run, and with `rooms` (names or ids from `list_rooms`) it cleans only those rooms.
+Times are in the agent's time zone.
+`vacuum` is the name from the Roborock app and can be left out when the account has one vacuum.
+Full status and controls cover V1 devices (the S, Q, Qrevo, and Saros vacuums); other Roborock devices are only listed.
+
+Roborock has no public API, so the tool signs in like the Roborock app, with a code Roborock emails to the account.
+Save the Roborock app account's email as `email` in the dashboard, or set `ROBOROCK_EMAIL`, then ask the agent about the vacuum once: Roborock emails a code, and the result says so.
+Save that code as `verification_code` and ask again.
+The session Roborock returns is kept in the `roborock_access` credential service, so the code is needed only once; a session Roborock later ends asks for a new code the same way.
+The tool asks Roborock for a code at most once every 10 minutes and tries each saved code once.
+Each call connects through Roborock's cloud and disconnects afterwards, so the vacuum does not need to be on the same network as MindRoom; a call takes a few seconds.
+A Mi Home (Xiaomi) account does not work; it has to be a Roborock app account.
+
+| Option | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `email` | `text` | `null` | Roborock app account email. |
+| `verification_code` | `text` | `null` | Code Roborock emails on the first sign-in. |
+
+```python
+get_vacuum_status()
+get_cleaning_history(limit=3)
+start_cleaning(rooms=["Kitchen", "Hallway"])
+return_to_dock()
+```
 
 ## Related Docs
 

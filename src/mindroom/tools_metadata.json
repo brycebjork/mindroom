@@ -14701,6 +14701,69 @@
     {
       "agent_override_fields": null,
       "auth_provider": null,
+      "category": "smart_home",
+      "config_fields": [
+        {
+          "authored_override": true,
+          "default": null,
+          "description": "Email address of your Roborock app account",
+          "env": [
+            "ROBOROCK_EMAIL"
+          ],
+          "label": "Email",
+          "name": "email",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "text",
+          "validation": null
+        },
+        {
+          "authored_override": true,
+          "default": null,
+          "description": "Code Roborock emails when the tool first signs in",
+          "env": [],
+          "label": "Verification code",
+          "name": "verification_code",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "text",
+          "validation": null
+        }
+      ],
+      "consumes_workspace_paths": false,
+      "default_execution_target": "primary",
+      "dependencies": [
+        "python-roborock"
+      ],
+      "description": "See whether Roborock vacuums are cleaning, check battery, history, and consumables, and start, pause, or dock them",
+      "display_name": "Roborock",
+      "docs_url": "https://docs.mindroom.chat/tools/smart-home/#roborock",
+      "executes_code": false,
+      "file_access": "none",
+      "function_names": [
+        "get_cleaning_history",
+        "get_consumables",
+        "get_vacuum_status",
+        "list_rooms",
+        "locate_vacuum",
+        "pause_cleaning",
+        "return_to_dock",
+        "start_cleaning"
+      ],
+      "helper_text": "Signs in like the Roborock app, since Roborock has no public API. Save your email, ask the agent about the vacuum once so Roborock emails a code, then save the code here and ask again.",
+      "icon": "FaRobot",
+      "icon_color": "text-orange-500",
+      "name": "roborock",
+      "requires_conversation": false,
+      "requires_room_context": false,
+      "setup_type": "api_key",
+      "status": "requires_config"
+    },
+    {
+      "agent_override_fields": null,
+      "auth_provider": null,
       "category": "social",
       "config_fields": [
         {
