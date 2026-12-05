@@ -7,8 +7,8 @@
       "config_fields": [
         {
           "authored_override": true,
-          "default": null,
-          "description": "Address of Beeper Desktop or Beeper Server, such as http://beeper:23373",
+          "default": "http://mindroom-beeper:23373",
+          "description": "Address of mindroom-beeper, Beeper Desktop, or Beeper Server",
           "env": [
             "BEEPER_BASE_URL"
           ],
@@ -21,9 +21,48 @@
           "validation": null
         },
         {
+          "authored_override": true,
+          "default": null,
+          "description": "Email of your Beeper account; saving it asks Beeper to email you a sign-in code (mindroom-beeper only)",
+          "env": [],
+          "label": "Beeper email",
+          "name": "email",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "text",
+          "validation": null
+        },
+        {
+          "authored_override": true,
+          "default": null,
+          "description": "Code from Beeper's sign-in email; save it together with your recovery key. Not stored.",
+          "env": [],
+          "label": "Sign-in code",
+          "name": "login_code",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "text",
+          "validation": null
+        },
+        {
           "authored_override": false,
           "default": null,
-          "description": "Token from Beeper's Settings > Integrations > Approved connections",
+          "description": "Your Beeper recovery key (Beeper > Settings > Security), used once to verify MindRoom's device. Not stored.",
+          "env": [],
+          "label": "Recovery key",
+          "name": "recovery_key",
+          "options": null,
+          "placeholder": null,
+          "required": false,
+          "type": "password",
+          "validation": null
+        },
+        {
+          "authored_override": false,
+          "default": null,
+          "description": "Filled in when you sign in through mindroom-beeper; for Beeper Desktop or Beeper Server, paste a token from Settings > Integrations > Approved connections",
           "env": [
             "BEEPER_ACCESS_TOKEN"
           ],
@@ -61,7 +100,7 @@
         "start_chat",
         "update_chat"
       ],
-      "helper_text": "Run [Beeper Desktop](https://www.beeper.com/download) or a headless Beeper Server where MindRoom can reach it, create a token under Settings > Integrations > Approved connections, and paste the address and token here.",
+      "helper_text": "With mindroom-beeper: enter your Beeper email and save, then enter the code Beeper emails you and your recovery key and save again. With [Beeper Desktop](https://www.beeper.com/download) or Beeper Server: leave the email empty and paste its address and a token from Settings > Integrations > Approved connections.",
       "icon": "MessageCircleMore",
       "icon_color": "text-indigo-500",
       "name": "beeper",

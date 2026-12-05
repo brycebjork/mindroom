@@ -13,7 +13,7 @@ Use it to pick a tool, configure its credentials, and understand why a tool is u
 | --- | --- | --- |
 | [`gmail`](#gmail) | Reading, searching, drafting, sending, and labeling mail in a Gmail mailbox | Google Gmail OAuth |
 | [`slack`](slack.md) | Searching, reading, posting, and reacting in Slack as the connected person or in a project's channels, and answering mentions of the MindRoom app | Slack app with OAuth |
-| [`beeper`](#beeper) | Your own chats on WhatsApp, Signal, Telegram, Instagram, and the other networks connected to Beeper, read and sent as you | Beeper Desktop or Beeper Server address and access token |
+| [`beeper`](#beeper) | Your own chats on WhatsApp, Signal, Telegram, Instagram, and the other networks connected to Beeper, read and sent as you | Beeper email, sign-in code and recovery key (mindroom-beeper), or a Beeper Desktop address and access token |
 | [`discord`](#discord) | Discord channel messages, channel info and history, and message deletion | Bot token |
 | [`telegram`](#telegram) | Text and media sent by a Telegram bot to one fixed chat | Bot token and chat ID |
 | [`whatsapp`](#whatsapp) | WhatsApp Business text, template, interactive, and media messages | Access token and phone number ID |
@@ -87,15 +87,24 @@ It acts as you with `send_message(chat_id, text, reply_to_message_id)`, `edit_me
 `set_draft` puts text in the chat's message box for you to review and send from Beeper.
 The tool cannot delete messages.
 
-The API is served by Beeper Desktop, which must be running, or by a headless Beeper Server, which the official [Beeper CLI](https://github.com/beeper/cli) installs with `beeper setup --server --install`.
-It listens on `localhost:23373`, so MindRoom must run on the same machine or reach it over a private network such as a Docker network or Tailscale; never expose it to the internet, since anyone with the token can read and send your messages.
-Create an access token in Beeper under Settings > Integrations, with the `+` next to Approved connections.
+The API is served by [mindroom-beeper](https://github.com/brycebjork/mindroom-beeper), a small headless service that signs in to Beeper as its own device, or by Beeper Desktop, which must be running, or by a headless Beeper Server, which the official [Beeper CLI](https://github.com/beeper/cli) installs with `beeper setup --server --install`.
+Whichever serves it must be reachable from MindRoom only over a private network such as a Docker network or Tailscale; never expose it to the internet, since anyone with the token can read and send your messages.
 iMessage works only through Beeper on macOS.
+
+To sign in with mindroom-beeper, open the tool's settings in the dashboard, keep the API address `http://mindroom-beeper:23373`, enter the email of your Beeper account, and save.
+Beeper emails a sign-in code; enter it with your Beeper recovery key (Beeper > Settings > Security) and save again within 30 minutes.
+MindRoom signs the service in, stores the access token it returns, and stores neither the code nor the recovery key.
+Saving a different email signs the old account out first.
+
+With Beeper Desktop or Beeper Server, leave the email empty, enter its address, and paste an access token from Settings > Integrations, with the `+` next to Approved connections.
 
 | Option | Type | Required | Default | Notes |
 | --- | --- | --- | --- | --- |
-| `base_url` | `url` | no | `null` | Address of Beeper Desktop or Beeper Server, such as `http://beeper:23373`, or `BEEPER_BASE_URL`; required in practice. |
-| `access_token` | `password` | no | `null` | Access token, or `BEEPER_ACCESS_TOKEN`; required in practice. |
+| `base_url` | `url` | no | `http://mindroom-beeper:23373` | Address of mindroom-beeper, Beeper Desktop or Beeper Server, or `BEEPER_BASE_URL`. |
+| `email` | `text` | no | `null` | Email of your Beeper account; saving it asks Beeper for a sign-in code (mindroom-beeper only). |
+| `login_code` | `text` | no | `null` | Code from Beeper's sign-in email, saved together with `recovery_key`; never stored. |
+| `recovery_key` | `password` | no | `null` | Your Beeper recovery key, used once to verify MindRoom's device; never stored. |
+| `access_token` | `password` | no | `null` | Filled in by the mindroom-beeper sign-in, or a Beeper Desktop token, or `BEEPER_ACCESS_TOKEN`. |
 
 ## [`discord`]
 

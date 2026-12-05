@@ -123,8 +123,16 @@ class BeeperTools(Toolkit):
         "when unsure, put the text in the chat with `set_draft` so the user can send it from Beeper."
     )
 
-    def __init__(self, base_url: str | None = None, access_token: str | None = None) -> None:
-        """Store the Beeper API address and access token."""
+    def __init__(
+        self,
+        base_url: str | None = None,
+        access_token: str | None = None,
+        email: str | None = None,
+        login_code: str | None = None,
+        recovery_key: str | None = None,
+    ) -> None:
+        """Store the Beeper API address and access token; the sign-in fields are only used by the dashboard."""
+        del email, login_code, recovery_key
         self._base_url = (base_url or "").strip().rstrip("/")
         self._access_token = (access_token or "").strip()
         super().__init__()
@@ -132,8 +140,8 @@ class BeeperTools(Toolkit):
     def _client(self) -> httpx.AsyncClient:
         if not self._base_url or not self._access_token:
             msg = (
-                "Beeper is not configured: save the address of Beeper Desktop or Beeper Server, such as "
-                "http://beeper:23373, and an access token from its Settings > Integrations in the tool's settings."
+                "Beeper is not signed in: in the dashboard, open Tools > Beeper, enter the Beeper email and save, "
+                "then the emailed code and the recovery key; or save the address and token of Beeper Desktop."
             )
             raise _BeeperError(msg)
         return httpx.AsyncClient(
@@ -169,8 +177,8 @@ class BeeperTools(Toolkit):
         detail = _error_detail(response)
         if status == httpx.codes.UNAUTHORIZED:
             msg = (
-                "Beeper rejected the access token. Create a new one in Beeper's Settings > Integrations "
-                "and save it in the tool's settings."
+                "Beeper rejected the access token. Sign in again in the dashboard (Tools > Beeper), "
+                "or create a new token in Beeper Desktop's Settings > Integrations."
             )
         elif status == httpx.codes.FORBIDDEN:
             msg = f"Beeper refused the request{detail}; the access token may only allow reading."
